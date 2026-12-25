@@ -51,8 +51,9 @@
 #   where what is read after it was given back is seen; and that a
 #   stream ends where the host has no more of chance to give;
 # - tests/same-bits.schwa works out the functions of f64s of
-#   ggg/math.schwa at many numbers, and the hash of their bits must be
-#   the one written here, by Node and with no engine;
+#   ggg/math.schwa and ggg/hyperbolic.schwa at many numbers, and the
+#   hash of their bits must be the one written here, by Node and with
+#   no engine;
 # - tests/read-forms.schwa reads every file of schwa in the tree with the
 #   compiler's own reader, and what it reads must be what the reader of
 #   the compiler that Chez runs reads of the same file (tests/forms.ss),
@@ -97,6 +98,9 @@
 #   to keep no more pieces (tests/forever.mjs). And the tests above pass
 #   with a compiler that gives back at every answer what nothing holds,
 #   and spoils it (tests/swept.sh);
+# - the scripts that build, run and test a project in a folder of its own
+#   say what went wrong: a test that fails, a file that is not there; and
+#   every file of a folder is checked (tests/tools.mjs);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -196,6 +200,12 @@
 #   shaders in SPIR-V, and run so; a frame of it held to the other
 #   host's, byte for byte; and textures that no GPU makes, which stop
 #   the app that asks and not the host (tests/oversized.schwa);
+# - and each of those hosts runs a program with no window: one that
+#   computes on the GPU, whose buffers are written between its runs and
+#   read once they are done, and which writes a file
+#   (tests/compute.schwa); it is made a binary with no engine in it too;
+#   and the programs above, that read and write files, trap, have
+#   threads and memory past 2 GB, do there what they do under Node;
 # - and that host two ways more, where what each needs is unpacked, an
 #   app's code being compiled ahead of time: by an engine that then only
 #   runs it, and with no engine, the module made into C; each for what a
@@ -371,7 +381,18 @@ read a file opened to write: 9 9 no such open file, or not one to use so
 read a folder: 4 21 it is a folder
 read a folder whole: 4 21 it is a folder
 write a file in a folder that is not there: 2 2 no such file or folder
-still so after a call that succeeds: 2"
+make a file that is there: 14 17 there is one already
+make a folder that is there: 14 17 there is one already
+make a folder in one that is not there: 2 2 no such file or folder
+make a folder where a file is: 14 17 there is one already
+make a folder in a file: 5 20 a part of the path is no folder
+give what is not there a name: 2 2 no such file or folder
+read a place in a file that is not open: 9 9 no such open file, or not one \
+to use so
+how long a file is that is not open: 9 9 no such open file, or not one to \
+use so
+how long a folder is: 4 0 it is a folder
+still so after a call that succeeds: 4"
   said="$("$@" why)"
   # whoever may read anything reads the file that nobody may
   if [ "$(id -u)" = 0 ]; then
@@ -401,6 +422,29 @@ two: -1 too big a file, head, listed as 2147483648" ]; then
     echo "FAIL $*: the sizes of big files: $said"
     exit 1
   fi
+  # and one of 5 GB, read from places in it; folders made, and names given
+  rm -rf out/streams/made
+  node -e "
+    const fs = require('fs');
+    const h = fs.openSync('out/streams/far', 'w');
+    fs.writeSync(h, 'the head');
+    fs.writeSync(h, 'the tail', 5 * 2 ** 30);"
+  said="$(echo x | "$@" places 2>&1)" || true
+  if [ "$said" != '8 "the tail"
+3 "e h"
+3 "ail"
+0 ""
+0 ""
+-1 ""
+4 the , of 5368709128
+a pipe: -1 -1
+again: -1
+old: new; new: -1' ] || [ ! -d out/streams/made/of/several ] ||
+     [ ! -d out/streams/made/more ]; then
+    echo "FAIL $*: places in a file, folders and names: $said"
+    exit 1
+  fi
+  rm -r out/streams/far out/streams/made
   "$@" yes 2> out/streams/err | head -c 10 > /dev/null
   if [ "$(cat out/streams/err)" != "stopped: the pipe's reader is gone" ]
   then
@@ -413,10 +457,10 @@ two: -1 too big a file, head, listed as 2147483648" ]; then
 # command that the arguments say: every function of the host's that it
 # gives an address there does what it is to.
 high() {
+  rm -rf out/high
   mkdir -p out/high
-  rm -f out/high/*
   if ! said="$("$@" "a text, zwölf" 2>&1)" ||
-     [ "$(echo "$said" | grep -c ': yes$')" != 9 ]; then
+     [ "$(echo "$said" | grep -c ': yes$')" != 11 ]; then
     echo "FAIL $*: with memory past 2 GB:"
     echo "$said"
     exit 1
@@ -446,6 +490,45 @@ traps() {
     exit 1
   fi
 }
+
+# A program that computes on the GPU with no window
+# (tests/compute.schwa), run by the command that follows the first
+# argument: what it says, the file that it writes, and the statuses it
+# ends with. A trap names its functions as the first argument has them,
+# or none if that is "".
+computes() {
+  named="$1"
+  shift
+  rm -f out/compute.bin
+  said="$("$@" out/compute.bin 2>&1)" && status=0 || status=$?
+  if [ "$status" != 0 ] || [ "$said" != "steps: 0 cells are wrong
+past its end: 0 0
+by the module: 2 3 1 groups, 48 cells
+by a shader: 3 1 2 groups, 48 cells" ] ||
+     [ "$(wc -c < out/compute.bin | tr -d ' ')" != 16384 ]; then
+    echo "FAIL $*: a program that computes: status $status: $said"
+    exit 1
+  fi
+  said="$("$@" out/compute.bin trap 2>&1)" && status=0 || status=$?
+  if [ "$status" != 70 ] ||
+     ! echo "$said" | grep -q "^compute: .*nreachable" ||
+     { [ -n "$named" ] && ! echo "$said" | grep -qx "  in $named"; }; then
+    echo "FAIL $*: its trap: status $status: $said"
+    exit 1
+  fi
+  said="$("$@" out/compute.bin status 2>&1)" && status=0 || status=$?
+  if [ "$status" != 7 ]; then
+    echo "FAIL $*: a status of 7 is said as $status: $said"
+    exit 1
+  fi
+  said="$("$@" out/compute.bin bad 2>&1)" && status=0 || status=$?
+  if [ "$status" != 70 ] ||
+     ! echo "$said" | grep -q "a shader is run that does not compute"; then
+    echo "FAIL $*: a shader that there is not: status $status: $said"
+    exit 1
+  fi
+}
+computed="a-trap-named-so < main"
 
 # Runs tests/misuse.schwa, built with checks, by a runner: each of the
 # mistakes is to stop it in the function that is named for it.
@@ -585,6 +668,13 @@ say a mistake"
 never looks at: $said"
     exit 1
   fi
+  # one that uses the GPU is told what makes a binary that has it
+  said="$(./build program tests/compute.schwa 2>&1)" && status=0 || status=$?
+  case "$status $said" in
+    "1 build: tests/compute.schwa uses the GPU, "*": ./build native"*) ;;
+    *) echo "FAIL ./build program takes a program that uses the GPU: \
+$status, $said"; exit 1 ;;
+  esac
   FOR=wasm+checks ./build program tests/misuse.schwa > /dev/null
   misuses out/misuse-program
   ./build program tests/misuse.schwa --debug > /dev/null
@@ -701,7 +791,7 @@ echo "a stream, a download and TLS do the same built with checks"
 
 # the functions of f64s, the same bits by Node and, where wasm2c is,
 # with no engine: a change to any of them changes the hash here too
-bits=270567699986551547
+bits=-6797931260893878521
 node tools/run.mjs out/schwac.wasm tests/same-bits.schwa out/same-bits.wasm \
   > /dev/null
 said="$(node tools/run.mjs out/same-bits.wasm)"
@@ -1096,6 +1186,8 @@ node tools/test.mjs out/checks.wasm > /dev/null || {
   exit 1
 }
 echo "a test of 4000 checks is built, and the frame is not used up"
+
+node tests/tools.mjs
 
 # a mistake that thousands of others follow from is the one that is said:
 # a layout whose field has no type, and 3000 functions that use it
@@ -1716,6 +1808,10 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
     exit 1
   fi
   tests/frames.sh ggg
+  # a program, which has no window: one that computes on the GPU
+  node tools/run.mjs out/schwac.wasm tests/compute.schwa out/compute.wasm \
+    wgsl > /dev/null
+  computes "$computed" out/ggg compute --
   # an app run with arguments, which are what follows --, options of
   # the host's among them; and --help, which says what the host takes
   node tools/run.mjs out/schwac.wasm tests/app-args.schwa out/app-args.wasm \
@@ -2089,6 +2185,10 @@ compiler's SPIR-V than of tint's: out/solid-vulkan.png, out/solid-tint.png"
     out/spirv/misuse-app.wasm spirv+checks > /dev/null
   app_misuses "the host on Vulkan" out/ggg-vulkan misuse-app --hidden \
     --mute --ms 600 --
+  # a program, which has no window
+  node tools/run.mjs out/schwac.wasm tests/compute.schwa \
+    out/spirv/compute.wasm spirv > /dev/null
+  computes "$computed" out/ggg-vulkan compute --
   vulkaned pictures --ms 2000
   if ! echo "$said" | grep -q \
     "$pictures_said"
@@ -2210,6 +2310,9 @@ say: $line"
     FOR=wgsl+checks ./build native misuse-app > /dev/null
     app_misuses "an app with no engine" out/misuse-app-native --hidden \
       --mute --ms 600 --
+    # and a program, which has no window
+    ./build native tests/compute.schwa > /dev/null
+    computes "" out/compute-native
     alone solid --ms 1200 --shot out/solid-native.png
     if ! cmp -s out/solid-vulkan.png out/solid-native.png; then
       echo "FAIL an app with no engine draws another frame than the \
@@ -2231,7 +2334,8 @@ engine's: out/solid-vulkan.png, out/solid-native.png"
 is released"
     fi
     echo "an app is a program with no engine in it, its module made \
-into C: it says and draws the same$threaded"
+into C: it says and draws the same, and so does one that computes with \
+no window$threaded"
   else
     echo "an app as a program with no engine was not tried: wabt or \
 simde is not unpacked"
@@ -2390,6 +2494,29 @@ pane, with shaders that it wrote in MSL:"
     echo "$said" | head -6
     exit 1
   fi
+  # programs, which have no window: one that computes on the GPU, and
+  # those that do what a program does under Node
+  node tools/run.mjs out/schwac.wasm tests/compute.schwa \
+    out/msl/compute.wasm msl > /dev/null
+  computes "$computed" out/ggg-metal compute --
+  streams out/ggg-metal out/streams.wasm --
+  high out/ggg-metal out/high-host.wasm --
+  misuses out/ggg-metal out/misuse.wasm --
+  named="innermost < between < outermost < main"
+  traps "out/ggg-metal out/traps.wasm --" "$named" "$named" deeper
+  said="$(out/ggg-metal out/rows.wasm --)"
+  if [ "$said" != "$rows" ]; then
+    echo "FAIL rows of a picture by threads, by the host on Metal: $said"
+    exit 1
+  fi
+  said="$(out/ggg-metal out/traps.wasm -- thread 2>&1)" && status=0 ||
+    status=$?
+  if [ "$status" != 70 ] || ! echo "$said" | grep -qx \
+    "  in innermost < between < outermost < in-thread < thread-run"; then
+    echo "FAIL a trap in a thread, by the host on Metal: status $status: \
+$said"
+    exit 1
+  fi
   natively=""
   # and with no engine: the module made into C by wasm2c, and compiled
   # with this host into one program
@@ -2408,14 +2535,18 @@ pane, with shaders that it wrote in MSL:"
 the engine's: out/solid-metal.png, out/solid-metal-native.png"
       exit 1
     fi
+    ./build native-metal tests/compute.schwa > /dev/null
+    computes "" out/compute-metal
     natively="; and an app is a program with no engine in it there too, \
-which draws the same"
+which draws the same, and so is one that computes with no window"
   fi
   echo "the same host on Metal itself, with nothing between it and a \
 Mac's GPU, runs the apps of the MSL that the compiler writes: it draws a \
 frame as the host by Dawn does, to the byte; it holds the pointer for an \
 app, and tells a key once; and the console's session draws there, by \
-shaders written in MSL as it runs$natively"
+shaders written in MSL as it runs; and it runs a program with no window, \
+which computes on the GPU and has files, threads and traps as under \
+Node$natively"
 else
   echo "the host on Metal was not tried: this is no Mac, or its \
 libraries or a screen are missing"

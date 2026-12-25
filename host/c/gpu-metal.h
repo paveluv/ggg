@@ -160,9 +160,11 @@ MTLPixelFormat gpu_format_named(const char *word, const char **kind);
 Own *gpu_own(Layer *of, uint32_t id);
 void gpu_unbound(Layer *of);
 void gpu_take_over(Layer *of);
-// What the GPU was given is done in order: a buffer's bytes are written
-// by the host itself, and so once what was given before is done.
+// What the GPU was given is done in order. The host waits until all of
+// it is, or asks whether it is, before it writes itself what the GPU may
+// yet read.
 void gpu_settled(void);
+bool gpu_idle(void);
 void gpu_given(id<MTLCommandBuffer> commands);
 bool gpu_pipeline(Shader *by, const MTLPixelFormat *formats, size_t nformats,
                   MTLPixelFormat depth, const char *depthKind,

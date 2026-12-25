@@ -1,0 +1,115 @@
+;;; tests/compute.schwa — a program that computes on the GPU, with no
+;;; window: its buffers are written between one run and the next, as
+;;; training gives the GPU new data at each step, and read once it has
+;;; waited; how many groups are run is what a buffer says by then,
+;;; whoever wrote it; and what was computed is written to a file, whose
+;;; name is its argument. It says what it found, and tests/programs.sh
+;;; looks at that and at the file. The host in C runs it (host/README.md).
+;;; With a second argument it fails: `trap` stops in a function named
+;;; so, `status` returns 7, and `bad` runs a shader that there is not.
+
+(module (tests compute)
+  (import (ggg base) (ggg host) (ggg file) (ggg gpu) (ggg shader)
+          (ggg program)))
+
+(const cells 4096)
+(const steps 300)
+
+(shader-memory given i32)               ; the step's own number
+(shader-memory sums i32)                ; a number for each cell
+(shader-memory said i32)                ; how many groups there were
+
+;; What each step gives goes into every cell's number so that only this
+;; order of the steps gives what is there at the end.
+(func (step-cell [x i32] [y i32])
+  (let ([sum (+ sums x)])
+    (set! (^ sum) (+ (* 3 (^ sum)) (+ (^ given) x)))))
+
+(shader stepping step-cell)
+
+;; How many groups are run, and how many cells were.
+(func (group-cell [x i32] [y i32] [z i32])
+  (let ([n (shader-workgroups)])
+    (i32.store said (lane n 0))
+    (i32.store (+ said 1) (lane n 1))
+    (i32.store (+ said 2) (lane n 2))
+    (drop (i32.atomic.rmw.add (+ said 3) 1))))
+
+(shader grouping group-cell (group 2 2 2))
+
+;; Writes how many groups the next run is of.
+(func (plan-cell [x i32] [y i32])
+  (i32.store sums 3)
+  (i32.store (+ sums 1) 1)
+  (i32.store (+ sums 2) 2))
+
+(shader planning plan-cell (group 1 1))
+
+(buffer room i32 cells)
+
+(func (said-groups [from (@ str)] [counts i32] [at i32])
+  (let ([out (gpu-buffer 4)])
+    (gpu-bind said out)
+    (gpu-compute-by grouping counts at 0.0 0.0 0.0 0.0)
+    (drop (gpu-take-of out i32 room 4))
+    (gpu-free out)
+    (host-log (string-of (str from) ": " (int (^ room)) " "
+                         (int (^ (+ room 1))) " " (int (^ (+ room 2)))
+                         " groups, " (int (^ (+ room 3))) " cells"))))
+
+(func (a-trap-named-so)
+  (unreachable))
+
+(impl (main) -> i32
+  (let ([number (gpu-buffer 1)]
+        [all (gpu-buffer cells)]
+        [want 0])
+    (gpu-bind given number)
+    (gpu-bind sums all)
+    ;; the buffer is written while the GPU is at the steps before
+    (for (k 0 steps)
+      (i32.store room (* k k))
+      (gpu-write number 0 (i32 room) 1)
+      (gpu-compute stepping cells 1 0.0 0.0 0.0 0.0)
+      (set! want (+ (* 3 want) (* k k))))
+    (unless (gpu-take-of all i32 room cells)
+      (host-log "nothing was read") (return 1))
+    ;; the first cell has the steps' own, and each after it more by what
+    ;; its place gave at each step
+    (let ([each 0] [wrong 0])
+      (for (k 0 steps) (set! each (+ (* 3 each) 1)))
+      (for (k 0 cells)
+        (unless (= (^ (+ room k)) (+ want (* each k))) (inc! wrong)))
+      (host-log (string-of "steps: " (int wrong) " cells are wrong")))
+    ;; the cells as a file
+    (when (> (arg-count) 0)
+      (let ([h (file-open (arg none 0) open-write)])
+        (when (or (< h 1)
+                  (!= (file-put h ((@ u8) room) (* 4 cells)) (* 4 cells))
+                  (!= (file-close h) 0))
+          (host-log (string-of "the file: " (str (file-error-text
+                                                   (file-error)))))
+          (return 1))))
+    ;; what no buffer has, or this one has not, is not read
+    (host-log (string-of "past its end: "
+                         (int (gpu-take all (- cells 1) (i32 room) 2)) " "
+                         (int (gpu-take 99 0 (i32 room) 1))))
+    ;; groups by the numbers in a buffer: written by the module while the
+    ;; GPU has the run before to do, and by a shader
+    (let ([counts (gpu-buffer 8)])
+      (for (k 0 20) (gpu-compute stepping cells 1 0.0 0.0 0.0 0.0))
+      (i32.store room 2)
+      (i32.store (+ room 1) 3)
+      (i32.store (+ room 2) 1)
+      (gpu-write counts 4 (i32 room) 3)
+      (said-groups "by the module" counts 4)
+      (gpu-bind sums counts)
+      (gpu-compute planning 1 1 0.0 0.0 0.0 0.0)
+      (said-groups "by a shader" counts 0))
+    (when (> (arg-count) 1)
+      (let ([what (arg none 1)])
+        (cond
+          [(str=? what "trap") (a-trap-named-so)]
+          [(str=? what "bad") (gpu-compute 99 1 1 0.0 0.0 0.0 0.0)]
+          [else (return 7)]))))
+  0)

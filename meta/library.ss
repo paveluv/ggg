@@ -102,7 +102,12 @@
                [from (lib-label (cdar imports))]
                [said (format "~s is imported from ~a, and can't be defined: "
                              (as-read name) from)])
-          (if (eq? (hashtable-ref (lib-exports (cdar imports)) name #f) old)
+          ;; of an (only ...) that names it and an import of the whole,
+          ;; the first is what the definition doesn't go before
+          (if (and (eq? (hashtable-ref (lib-exports (cdar imports)) name #f)
+                        old)
+                   (or (eq? (car spec) 'only)
+                       (not (noted? *listed-names* *lib* name))))
               (case (car spec)
                 [(only) (format "~a(only ~a ...) names it" said from)]
                 [(except) (format "~aname it in (except ~a ...)" said from)]
@@ -111,6 +116,72 @@
                                ...)"
                               said from (as-read name) from)])
               (loop (cdr imports)))))))
+
+;;; Which of two meanings a name has in a file, one of them by an import,
+;;; is as build.schwa says: what the file defines itself, and what an
+;;; (only ...) names, go before what a library imported whole gives; and
+;;; a name that two such give is neither's, and is refused where it is
+;;; used. These are of a library that is a file's: the names that its
+;;; forms define, those that an (only ...) names, and those that are
+;;; neither's.
+(define *own-names* (make-eq-hashtable))
+(define *listed-names* (make-eq-hashtable))
+(define *both-names* (make-eq-hashtable))
+
+(define (noted? table lib name)
+  (let ([names (hashtable-ref table lib #f)])
+    (and names (hashtable-ref names name #f))))
+
+;; The words of the forms that define the name after them.
+(define naming-words
+  '(func const consts var buffer data layout macro hook signature alias
+    struct array tag table memory string-file shader shader-func
+    shader-memory shader-texture elem-aside data-aside host-func host-tag
+    host-table host-memory host-var))
+
+;; Notes the names that a form of a file defines as the file's own.
+(define (own-names! lib form)
+  (define (note! x)
+    (when (symbol? x)
+      (hashtable-set! (hashtable-ref *own-names* lib #f) x #t)))
+  (when (and (pair? form) (pair? (cdr form)))
+    (cond
+      [(eq? (car form) 'begin)
+       (let loop ([forms (cdr form)])
+         (when (pair? forms)
+           (own-names! lib (car forms))
+           (loop (cdr forms))))]
+      [(eq? (car form) 'consts)
+       (let loop ([names (cddr form)])
+         (when (and (pair? names) (symbol? (car names)))
+           (note! (car names))
+           (loop (cdr names))))]
+      [(memq (car form) naming-words)
+       (let ([x (if (and (eq? (cadr form) 'inline) (pair? (cddr form)))
+                    (caddr form)
+                    (cadr form))])
+         (note! (if (pair? x) (car x) x)))])))
+
+;; Whether an import of a file gives way for a name that it brings, as
+;; d, to what the file has of it: `whole?` is whether it is of a library
+;; whole. If two give it and neither goes before, it is neither's.
+(define (gives-way? lib name d whole?)
+  (let ([old (hashtable-ref (lib-scope lib) name #f)])
+    (cond
+      [(not whole?)
+       (when (and old (not (eq? old d)) (not (eq? (def-lib old) lib))
+                  (not (noted? *listed-names* lib name)))
+         (hashtable-delete! (lib-scope lib) name))
+       (hashtable-delete! (hashtable-ref *both-names* lib #f) name)
+       #f]
+      [(noted? *both-names* lib name) #t]
+      [(noted? *own-names* lib name) (not (hook-declared? d))]
+      [(or (not old) (eq? old d) (eq? (def-lib old) lib)) #f]
+      [else
+       (unless (noted? *listed-names* lib name)
+         (hashtable-delete! (lib-scope lib) name)
+         (hashtable-set! (hashtable-ref *both-names* lib #f) name #t))
+       #t])))
 
 ;; Gives a library's code a name that an import brings.
 (define (import-name! lib name d)
@@ -124,10 +195,12 @@
 (define (import! lib spec)
   (let-values ([(name kind names prefix) (import-spec spec)])
     (let* ([from (load-library! name)]
-           [_ (when (lib-module? from)
+           ;; what is in a module's top file is for no other file, but a
+           ;; test may look into that as it does into a library
+           [_ (when (and (lib-module? from) (not (eq? kind 'internals)))
                 (schwa-error "~a is a module's top file, which nothing \
-                              imports"
-                             (lib-label from)))]
+                              imports but a test, as (internals ~a)"
+                             (lib-label from) (lib-label from)))]
            ;; what a test sees inside of gives it what it exports too:
            ;; names of other libraries are among them, that it doesn't
            ;; define
@@ -158,11 +231,44 @@
                            (lambda (was) (append was (list (cons spec from))))
                            '()))
       (let-values ([(keys defs) (hashtable-entries table)])
+        (define whole? (not (eq? kind 'only)))
+        ;; whether it is a file's, with no prefix: what the file has goes
+        ;; before it
+        (define by-file?
+          (and (not prefix) (hashtable-ref *own-names* lib #f) #t))
         (define (wanted? n)
           (case kind
             [(only) (memq n listed)]
             [(except) (not (memq n listed))]
             [else #t]))
+        ;; those that the import gives: what gives way is asked once, for
+        ;; it takes away what is neither's
+        (define given
+          (begin
+            ;; a layout that the file defines too goes with all its fields
+            (when (and by-file? whole?)
+              (vector-for-each
+               (lambda (n d)
+                 (when (noted? *own-names* lib n)
+                   (for-each
+                    (lambda (field)
+                      (hashtable-set! (hashtable-ref *own-names* lib #f)
+                                      field #t))
+                    (cond
+                      [(layout-def? d) (layout-def-names d)]
+                      [(structdef? d) (structdef-names d)]
+                      [else '()]))))
+               keys defs))
+            (let loop ([i 0] [given '()])
+              (if (= i (vector-length keys))
+                  given
+                  (let ([n (vector-ref keys i)] [d (vector-ref defs i)])
+                    (loop (+ i 1)
+                          (if (and (wanted? n)
+                                   (not (and by-file?
+                                             (gives-way? lib n d whole?))))
+                              (cons (cons n d) given)
+                              given)))))))
         ;; the name that the import gives a library's name
         (define (as n)
           (if prefix
@@ -174,18 +280,44 @@
         ;; of several the first by its letters, whatever order the
         ;; table has them in
         (let ([clash #f])
-          (vector-for-each
-           (lambda (n d)
-             (when (and (wanted? n) (import-clash? lib (as n) d)
+          (for-each
+           (lambda (g)
+             (when (and (import-clash? lib (as (car g)) (cdr g))
                         (or (not clash)
-                            (string<? (symbol->string n)
+                            (string<? (symbol->string (car g))
                                       (symbol->string (car clash)))))
-               (set! clash (cons n d))))
-           keys defs)
+               (set! clash g)))
+           given)
           (when clash (import-name! lib (as (car clash)) (cdr clash))))
-        (vector-for-each
-         (lambda (n d) (when (wanted? n) (import-name! lib (as n) d)))
-         keys defs)))))
+        (for-each
+         (lambda (g)
+           (when (and by-file? (not whole?))
+             (hashtable-set! (hashtable-ref *listed-names* lib #f)
+                             (car g) #t))
+           (import-name! lib (as (car g)) (cdr g)))
+         given)))))
+
+;; What an import, as it was said, brings of a name, or #f.
+(define (brought spec from name)
+  (let ([kind (and (pair? spec) (car spec))])
+    (and (not (and (eq? kind 'except) (memq name (cddr spec))))
+         (or (hashtable-ref (lib-exports from) name #f)
+             (and (eq? kind 'internals)
+                  (hashtable-ref (lib-defs from) name #f))))))
+
+;; Of a name that two libraries, imported whole, both give: which.
+(define (given-by-two lib name)
+  (let loop ([imports (hashtable-ref *imports* lib '())] [one #f] [means #f])
+    (if (null? imports)
+        ""
+        (let* ([from (cdar imports)]
+               [d (brought (caar imports) from name)])
+          (cond
+            [(or (not d) (eq? d means)) (loop (cdr imports) one means)]
+            [one (format ": ~a and ~a both export it: import (except ~a ~a)"
+                         (lib-label one) (lib-label from) (lib-label from)
+                         name)]
+            [else (loop (cdr imports) from d)])))))
 
 (define (export! lib name)
   (define (give! name)
@@ -247,6 +379,15 @@
          [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
          [(clause? c 'import) (void)]
          [(and (equal? c '(uninterruptible)) (not module?)) (void)]
+         [(and (pair? c) (hashtable-ref *definers* (car c) #f))
+          (let ([line (inner-line (list c))])
+            (fluid-let ([*cur-where*
+                         (if line
+                             (format "~a:~a" (library-path name) line)
+                             *cur-where*)])
+              (schwa-error "the header's last ) is missing: ~a is no part \
+                            of a ~a's header"
+                           (car c) (if module? 'module 'library))))]
          [else
           (schwa-error "~s is no part of a ~a's header" c
                        (if module? 'module 'library))]))
@@ -284,6 +425,7 @@
                   (if line (format "~a:~a" path line) path))]
          [clauses
           (fluid-let ([*cur-where* where])
+            (when (pair? forms) (note-sources! (car forms)))
             (cond
               [(null? forms)
                (fluid-let ([*cur-where* (format "~a:1" path)])
@@ -295,10 +437,22 @@
                              nor (module name ...)")]
               ;; this compiler looks for a library in the tree's root
               ;; alone, so the name that it was loaded by says where the file is
+              [(and (pair? (cadr header))
+                    (memq (caadr header) '(import export layer)))
+               (schwa-error "the file's header has no name: it is (module \
+                             (folder name) ...), of ~a"
+                            path)]
               [(not (equal? (cadr header) name))
                (schwa-error "the file's header names ~s, which is not \
-                             where the file is"
-                            (cadr header))]
+                             where the file is~a"
+                            (cadr header)
+                            (if (and (pair? (cadr header))
+                                     (list? (cadr header))
+                                     (for-all symbol? (cadr header)))
+                                (format ": ~a in the folder that names \
+                                         begin from, and this is ~a"
+                                        (library-path (cadr header)) path)
+                                ""))]
               [else (cddr header)]))]
          [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
@@ -316,7 +470,13 @@
                   [*cur-forms* '()]
                   [*cur-where* where])
         (lib-layer-set! lib (header-layer name module? clauses))
+        (for-each (lambda (table)
+                    (hashtable-set! table lib (make-eq-hashtable)))
+                  (list *own-names* *listed-names* *both-names*))
+        (for-each (lambda (x) (own-names! lib (form-datum x))) (cdr forms))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
+        ;; what a session is typed later is no file's
+        (hashtable-delete! *own-names* lib)
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         ;; a layout that a field named a place of, and nothing defined
         (let ([p (find (lambda (p) (eq? (layout-def-lib (car p)) lib))

@@ -1,24 +1,28 @@
 ;;; ggg/file.schwa — files, whole: a file is read as one string, and a
-;;; string written as one file; and a folder's names are listed at once,
-;;; each with its size and when it was last changed. A path is a string,
+;;; string written as one file; a folder's names are listed at once, each
+;;; with its size and when it was last changed; and a folder is made, with
+;;; those that it is in. A path is a string,
 ;;; as the host has it. In a browser an app in a thread of its own reads
 ;;; what the page's server has, and none lists a folder.
 ;;;
 ;;; And files open, a program's (ggg/host.schwa): its standard input
 ;;; read as it comes, a string written to its standard output or error,
-;;; a file written a piece at a time; and why what failed failed.
+;;; a file written a piece at a time, or read from any place in it; and
+;;; why what failed failed.
 
 (library (ggg file)
   (layer 10)
-  (import (ggg heap) (ggg base) (ggg host))
-  (export file-string file-save
+  (import (ggg heap) (ggg base) (ggg host)
+          (only (ggg sort) before sort! str-before?))
+  (export file-string file-save file-save-bytes
           folder listed folder-list folder-at folder-free! listed-folder?
-          path-join
-          std-in std-out std-err open-read open-write open-append
-          file-put-str file-rest file-error-text
+          folder-make path-join
+          std-in std-out std-err open-read open-write open-append open-new
+          file-put-str file-rest file-end file-error-text
           failed-otherwise no-such-file no-permission is-a-folder
           not-a-folder no-room too-many-open broken-pipe bad-handle
-          name-too-long file-busy device-failed file-too-big))
+          name-too-long file-busy device-failed file-too-big
+          already-there))
 
 ;; Returns what the file at a path holds, as a string in memory that
 ;; `who` gives (heap.schwa), or none if it can't be read.
@@ -34,7 +38,12 @@
 
 ;; Writes a string as the file at a path, and returns whether it could.
 (func (file-save [path (@ str)] [s (@ str)]) -> i32
-  (= (file-write path (str-span s)) 0))
+  (file-save-bytes path (str-span s)))
+
+;; Writes the n bytes at `at` as the file at a path, and returns whether
+;; it could.
+(func (file-save-bytes [path (@ str)] [at (@ u8)] [n i32]) -> i32
+  (= (file-write path at n) 0))
 
 ;;; ---------------------------------------------------------------- open
 ;;; A file open is a handle (ggg/host.schwa): file-open, file-take,
@@ -47,14 +56,23 @@
 (const std-err 3)
 
 ;; How file-open opens a file: to read it; to write it, emptied or
-;; made; to write after what it holds, or made.
+;; made; to write after what it holds, or made; to write one that is made
+;; now, and that fails as already-there where the path has anything.
 (const open-read 0)
 (const open-write 1)
 (const open-append 2)
+(const open-new 3)
 
 ;; Writes a string to an open file, and returns whether all of it went.
 (func (file-put-str [h i32] [s (@ str)]) -> i32
   (= (file-put h (str-span s)) (str-len s)))
+
+;; How many bytes an open file has now, or -1 of what is no file: a pipe,
+;; or a folder. With (file-take-from h from at n), the host's, a file of
+;; any size is read where it is wanted: the last 22 bytes of it, say, from
+;; (- (file-end h) 22).
+(func (file-end [h i32]) -> i64
+  (i64 (file-how-long h)))
 
 ;; Reads what is left of an open file, to its end, and returns it as a
 ;; string in memory that `who` gives; or none if a read failed. It reads
@@ -97,6 +115,7 @@
 (const file-busy 11)
 (const device-failed 12)
 (const file-too-big 13)
+(const already-there 14)
 
 ;; The words for why a function of the files' failed, as file-error
 ;; says it.
@@ -115,6 +134,7 @@
     [(file-busy) "busy"]
     [(device-failed) "the device failed"]
     [(file-too-big) "too big a file"]
+    [(already-there) "there is one already"]
     [else "it failed"]))
 
 ;;; ---------------------------------------------------------------- folders
@@ -166,7 +186,8 @@
             (set! (folder.room f) room)
             (each (e (folder-at f 0) (folder.count f))
               (set! (listed.name e) ((@ str) (+ at (i32 (listed.name e))))))
-            (listed-sort! (folder-at f 0) (folder.count f))
+            (sort! (folder-at f 0) (folder.count f)
+                   (function before listed-before))
             (return f)))
         (mem-free who at room)
         (set! room n)))))
@@ -174,6 +195,33 @@
 ;; Gives back the memory of a folder's list, which `who` gave.
 (func (folder-free! [who (@? arena)] [f (@ folder)])
   (mem-free who (i32 f) (folder.room f)))
+
+;; Makes the folder at a path, and each on the way to it that isn't there,
+;; and returns whether it is there now: one that was there already is no
+;; failure, and where something else has the path, file-error says
+;; already-there.
+(func (folder-make [path (@ str)]) -> i32
+  (when (folder-made? path) (return 1))
+  (when (!= (file-error) no-such-file) (return 0))
+  ;; the folder it is in: up to the last slash that has a name after it
+  (let ([n (str-len path)] [at (str-bytes path)])
+    (while (and (> n 0) (= (^ (+ at (- n 1))) #\/)) (dec! n))
+    (while (and (> n 0) (!= (^ (+ at (- n 1))) #\/)) (dec! n))
+    (when (= n 0) (return 0))
+    (let ([in (str-make none at n)]
+          [made (folder-make in)])
+      (mem-free none (i32 in) (str-room n))
+      (and made (folder-made? path)))))
+
+;; Makes one folder in one that is there; whether it is there now, be it
+;; that another program made it in between.
+(func (folder-made? [path (@ str)]) -> i32
+  (when (= (file-make-folder path) 0) (return 1))
+  (unless (one-of (file-error) already-there is-a-folder) (return 0))
+  (when (and (< (file-size path) 0) (= (file-error) is-a-folder))
+    (return 1))
+  ;; and again for why, which file-size may have said anew
+  (= (file-make-folder path) 0))
 
 ;; Returns the path of a name in a folder, in memory that `who` gives: a
 ;; slash between the two, unless the folder's path ends in one or is "".
@@ -191,45 +239,6 @@
     (memory.copy (+ to (+ n slash)) (str-bytes name) (str-len name))
     s))
 
-;; Whether string a goes before string b, by their bytes: one that the
-;; other begins with goes first.
-(func (str-before? [a (@ str)] [b (@ str)]) -> i32
-  (for (i 0 (min (str-len a) (str-len b)))
-    (let ([x (str-byte a i)]
-          [y (str-byte b i)])
-      (when (!= x y) (return (< x y)))))
-  (< (str-len a) (str-len b)))
-
-;; Swaps two names of a list, with what is said of each.
-(func (listed-swap! [a (@ listed)] [b (@ listed)])
-  (let ([size (listed.size a)]
-        [time (listed.time a)]
-        [name (listed.name a)])
-    (set! (listed.size a) (listed.size b))
-    (set! (listed.time a) (listed.time b))
-    (set! (listed.name a) (listed.name b))
-    (set! (listed.size b) size)
-    (set! (listed.time b) time)
-    (set! (listed.name b) name)))
-
-;; Moves name `at` of the n from `first` down a heap of them, to where
-;; neither under it goes after it.
-(func (listed-sift! [first (@ listed)] [at i32] [n i32])
-  (forever
-    (let ([big at])
-      (for (under (+ (shl at 1) 1) (min (+ (shl at 1) 3) n))
-        (when (str-before? (listed.name (+ first big))
-                           (listed.name (+ first under)))
-          (set! big under)))
-      (when (= big at) (return))
-      (listed-swap! (+ first at) (+ first big))
-      (set! at big))))
-
-;; Puts the n names from `first` in order, by a heap: as quick for a
-;; folder of many names as it can be without more memory.
-(func (listed-sort! [first (@ listed)] [n i32])
-  (for (i (- (shr n 1) 1) -1 -1)
-    (listed-sift! first i n))
-  (for (end (- n 1) 0 -1)
-    (listed-swap! first (+ first end))
-    (listed-sift! first 0 end)))
+;; Whether one name of a list goes before another.
+(func (listed-before [a i32] [b i32]) -> i32
+  (str-before? (listed.name ((@ listed) a)) (listed.name ((@ listed) b))))

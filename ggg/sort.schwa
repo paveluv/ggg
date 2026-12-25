@@ -1,0 +1,167 @@
+;;; ggg/sort.schwa — things put in order: records of any size by a
+;;; function that says which goes before which, numbers from the least
+;;; up, and strings by their bytes.
+;;;
+;;;   (signature (before [a i32] [b i32]) -> i32)
+;;;   (sort! at n goes)         the n records from `at`, an (@ rec), by
+;;;                             `goes`, a value of that signature: whether
+;;;                             the record at a goes before the one at b
+;;;   (vec-sort! v goes)        a vector's elements
+;;;   (sort-f64! at n)          numbers; and sort-f32!, sort-i32!
+;;;   (sort-strs! at n)         places of strings, an (@ (@ str))
+;;;   (str-before? a b)         whether string a goes before string b
+;;;
+;;;   (func (sooner [a i32] [b i32]) -> i32
+;;;     (< (note.start ((@ note) a)) (note.start ((@ note) b))))
+;;;   (vec-sort! notes (function before sooner))
+;;;
+;;; What is equal, neither going before the other, stays as it was: so
+;;; what is sorted by one thing and then by another is in order by the
+;;; second, and by the first where that is the same. It is done by
+;;; merging runs that are in order already, to memory as large as what is
+;;; sorted and back; the heap gives that, and has it again after. What is
+;;; in order to begin with is found so by one look at each, and takes
+;;; none. A number that is no number (nan) goes before none and after
+;;; none, so where there is one the numbers about it are in no order.
+
+(library (ggg sort)
+  (layer 10)
+  (import (ggg base) (ggg heap) (ggg vec))
+  (export before sort! vec-sort! sort-f64! sort-f32! sort-i32! sort-strs!
+          str-before?))
+
+(signature (before [a i32] [b i32]) -> i32)
+
+(func inline (sort! [at (@ T)] [n i32] [goes before])
+  (any T)
+  (sort-records! (i32 at) n (size-of T) goes))
+
+(func inline (vec-sort! [v (@ (vec T))] [goes before])
+  (any T)
+  (sort-records! (i32 (vec.data v)) (vec-count v) (size-of T) goes))
+
+;;; ---------------------------------------------------------------- merging
+
+;; Puts n records of `size` bytes in order. Runs of 1, 2, 4 and so on,
+;; each in order, are merged by twos from one memory to the other.
+(func (sort-records! [at i32] [n i32] [size i32] [goes before])
+  (when (in-order? at n size goes) (return))
+  (let ([bytes (* n size)]
+        [room (mem-alloc none bytes)]
+        [from at]
+        [to room]
+        [run bytes])
+    (set! run size)
+    (while (<u run bytes)
+      (let ([left 0])
+        (while (<u left bytes)
+          (let ([mid (min-u (+ left run) bytes)]
+                [end (min-u (+ mid run) bytes)])
+            (merge! (+ from left) (+ from mid) (+ from end) (+ to left)
+                    size goes)
+            (set! left end))))
+      (let ([was from])
+        (set! from to)
+        (set! to was))
+      (set! run (shl run 1)))
+    (when (!= from at)
+      (memory.copy ((@ u8) at) ((@ u8) from) bytes))
+    (mem-free none room bytes)))
+
+(func (in-order? [at i32] [n i32] [size i32] [goes before]) -> i32
+  (for (i 1 n)
+    (let ([p (+ at (* i size))])
+      (when (before goes p (- p size)) (return 0))))
+  1)
+
+;; Merges the records from a up to `mid`, and those from there up to
+;; `end`, each in order, to `to`. Of two that are equal the first run's
+;; goes first.
+(func (merge! [a i32] [mid i32] [end i32] [to i32] [size i32]
+              [goes before])
+  (let ([b mid])
+    ;; two runs that are in order as they stand, as most are of what was
+    ;; nearly so, are one
+    (when (and (< mid end) (before goes mid (- mid size)))
+      (while (and (< a mid) (< b end))
+        (if (before goes b a)
+            (then (memory.copy ((@ u8) to) ((@ u8) b) size)
+                  (set! b (+ b size)))
+            (else (memory.copy ((@ u8) to) ((@ u8) a) size)
+                  (set! a (+ a size))))
+        (set! to (+ to size))))
+    (memory.copy ((@ u8) to) ((@ u8) a) (- mid a))
+    (memory.copy ((@ u8) (+ to (- mid a))) ((@ u8) b) (- end b))))
+
+;;; ---------------------------------------------------------------- numbers
+;;; The same of numbers, compared where they are. Runs of eight are begun
+;;; by putting each number where it goes among those before it.
+
+(const first-run 8)
+
+(macro (sort-numbers! at n T)
+  (let ([bytes (* n (size-of T))]
+        [run first-run]
+        [sorted 1])
+    (for (i 1 n)
+      (when (< (^ (+ at i)) (^ (+ at (- i 1))))
+        (set! sorted 0)
+        (break)))
+    (when sorted (return))
+    (for (first 0 n first-run)
+      (for (i (+ first 1) (min (+ first first-run) n))
+        (let ([x (^ (+ at i))]
+              [k i])
+          (while (and (> k first) (< x (^ (+ at (- k 1)))))
+            (set! (^ (+ at k)) (^ (+ at (- k 1))))
+            (dec! k))
+          (set! (^ (+ at k)) x))))
+    (when (<= n first-run) (return))
+    (let ([room (mem-alloc none bytes)]
+          [from at]
+          [to ((@ T) room)])
+      (while (< run n)
+        (for (left 0 n (* 2 run))
+          (let ([a (+ from left)]
+                [mid (+ from (min (+ left run) n))]
+                [end (+ from (min (+ left (* 2 run)) n))]
+                [b mid]
+                [p (+ to left)])
+            (while (and (< a mid) (< b end))
+              (let ([x (^ a)] [y (^ b)] [second (< y x)])
+                (set! (^ p) (select y x second))
+                (set! b (+ b second))
+                (set! a (+ a (- 1 second)))
+                (inc! p)))
+            (memory.copy p a (* (- mid a) (size-of T)))
+            (memory.copy (+ p (- mid a)) b (* (- end b) (size-of T)))))
+        (let ([was from])
+          (set! from to)
+          (set! to was))
+        (set! run (* 2 run)))
+      (when (!= from at) (memory.copy at from bytes))
+      (mem-free none room bytes))))
+
+(func (sort-f64! [at (@ f64)] [n i32]) (sort-numbers! at n f64))
+(func (sort-f32! [at (@ f32)] [n i32]) (sort-numbers! at n f32))
+(func (sort-i32! [at (@ i32)] [n i32]) (sort-numbers! at n i32))
+
+;;; ---------------------------------------------------------------- strings
+
+;; Whether string a goes before string b, by their bytes: one that the
+;; other begins with goes first. By UTF-8 that is the order of the
+;; characters' codes, and no language's own.
+(func (str-before? [a (@ str)] [b (@ str)]) -> i32
+  (str-must-be-set a)
+  (str-must-be-set b)
+  (for (i 0 (min (str-len a) (str-len b)))
+    (let ([x (str-byte a i)]
+          [y (str-byte b i)])
+      (when (!= x y) (return (< x y)))))
+  (< (str-len a) (str-len b)))
+
+(func (str-goes [a i32] [b i32]) -> i32
+  (str-before? (^ ((@ (@ str)) a)) (^ ((@ (@ str)) b))))
+
+(func (sort-strs! [at (@ (@ str))] [n i32])
+  (sort! at n (function before str-goes)))

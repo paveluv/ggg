@@ -61,7 +61,7 @@ out/load/app/sums.schwa:9: white is defined twice
 > :load (out load nothing)
 there is no library (out load nothing): no file out/load/nothing.schwa here
 > :load (ggg base)
-loaded (ggg base): 52 unchanged
+loaded (ggg base): 66 unchanged
 > :load (out load clash)
 out/load/clash.schwa:4 defines later again:
 then show no longer builds:
@@ -146,7 +146,7 @@ cpu-only: second (goes to the module's own memory)
 > :in (out load within spots) (layout spot [x i32])
 out/load/within/spots.schwa:8 defines spot-at again:
 then second no longer builds:
-second: spot.y is not defined
+second: spot.y is not defined: spot has the field x
   in (spot.y (spot-at 1))
 > (spot.y (spot-at 1))
 6
@@ -342,3 +342,27 @@ begun again in (out load paint): coats
 51
 > :load (meta prelude)
 (meta prelude) is schwa's own, and is not loaded again
+> :use 0
+> :child
+> :load (out load own)
+loaded (out load own left): 3 defined
+loaded (out load own right): 2 defined
+loaded (out load own): 2 defined
+> (length)
+13
+> (+ (str-len 1) (right))
+16
+> (twofold)
+twofold is not defined: (out load own left) and (out load own right) both
+export it: import (except (out load own right) twofold)
+  in (twofold)
+> :load (out load own)
+loaded (out load own left): 3 unchanged
+loaded (out load own right): 2 unchanged
+loaded (out load own): 2 unchanged
+> (length)
+13
+> (func (length) -> i32 (str-len 4))
+redefined length
+> (length)
+14

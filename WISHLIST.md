@@ -231,8 +231,8 @@ Considered, and nothing chosen:
   a field as `(@? T)`, with a `sure` where it is read.
 - The checks of "A build that checks", above: a read of a field of
   `(@ T)` that finds none there traps, in a build that asks for it.
-- "A table of rows, known as the module is built", below, wants the
-  same of the module's own data: a row's fields given at once.
+- The module's own data is so already: a record of `(data name layout
+  (value ...) ...)` is given a value for each field, or refused.
 
 ## Constants in any order
 
@@ -356,38 +356,6 @@ Where, as of 2026-12-03: the rule is in words alone, at the head of
 
 Considered: nothing yet. The compiler already follows what a shader's
 functions reach.
-
-## A table of rows, known as the module is built
-
-`data` is values of one type. A table whose rows have a function's
-value, floats and whole numbers, as the kinds of a game's things do,
-is a buffer that code fills as the module starts, a row at a call.
-
-Where, as of 2026-12-04: `games/tailwind/kinds.schwa` (14 rows: how a
-kind looks, its size, what it takes, its worth) and
-`games/tailwind/ground.schwa` (7 rows), each by a macro of its own
-that writes a row's stores, and a function that the game must call
-first.
-
-What it costs today: some two hundred bytes of stores in the module
-for each table, a call at the start, and a table that is 0 until
-then. No mistake has come of it.
-
-Seen again as the games were given places, 2026-12-06: a `data` of
-floats that is rows of a layout is read by a cast at each use,
-`((@ wave-row) waves-coral)`, the layout written beside the data and
-nothing holding the two together. In `games/fireflies.schwa`: the
-cracks (points), the pieces of the jar, where the crickets sit. In
-Tailwind: a cloud's puffs, and the three tables of waves, whose way
-and count are whole numbers written as floats and made whole at each
-read, since `data` is values of one type.
-
-And as the tables of strings were given their type, 2026-12-08
-(`(data names (@ str) ...)`, PLACES.md): `demos` in
-`apps/demos.schwa` is rows of two strings and three numbers, so it
-is `i32` still, with a cast where a string of it is read.
-
-Considered: nothing yet. A layout says a row's types already.
 
 ## A list read by its shape
 

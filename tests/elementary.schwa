@@ -9,6 +9,7 @@
 
 (module (tests elementary)
   (import (ggg base) (internals (ggg math)) (ggg math-fits)
+          (ggg hyperbolic)
           (tests elementary-values)))
 
 (const nan (/ 0.0 0.0))
@@ -75,6 +76,11 @@
   (check (< (worst-of-one log2-f64 log2-at log2-rows) 0.51))
   (check (< (worst-of-one log10-f64 log10-at log10-rows) 0.51))
   (check (< (worst-of-two pow-f64 pow-at pow-rows) 0.55)))
+
+(test hyperbolics
+  (check (< (worst-of-one sinh-f64 sinh-at sinh-rows) 0.65))
+  (check (< (worst-of-one cosh-f64 cosh-at cosh-rows) 0.65))
+  (check (< (worst-of-one tanh-f64 tanh-at tanh-rows) 0.65)))
 
 ;; The fused multiply-add is rounded once: what it gives is the f64
 ;; nearest a b + c, to the bit.
@@ -191,6 +197,72 @@
   (check (same? (sin-f64 1e22) -0.8522008497671888))
   (check (same? (cos-f64 1.7976931348623157e308) -0.9999876894265599)))
 
+(test hyperbolic-edges
+  (check (minus-zero? (sinh-f64 -0.0)))
+  (check (minus-zero? (tanh-f64 -0.0)))
+  (check (same? (sinh-f64 0.0) 0.0))
+  (check (same? (tanh-f64 0.0) 0.0))
+  (check (= (cosh-f64 -0.0) 1.0))
+  (check (same? (sinh-f64 -1e-300) -1e-300))
+  (check (same? (tanh-f64 1e-300) 1e-300))
+  (check (= (tanh-f64 22.0) 1.0))
+  (check (= (tanh-f64 -1e300) -1.0))
+  (check (= (tanh-f64 endless) 1.0))
+  (check (= (tanh-f64 (- endless)) -1.0))
+  (check (!= (tanh-f64 nan) (tanh-f64 nan)))
+  (check (!= (sinh-f64 nan) (sinh-f64 nan)))
+  (check (!= (cosh-f64 nan) (cosh-f64 nan)))
+  ;; past the f64s, and just not yet
+  (check (= (sinh-f64 -711.0) (- endless)))
+  (check (= (cosh-f64 -710.4758600739441) endless))
+  (check (= (sinh-f64 (- endless)) (- endless)))
+  (check (= (cosh-f64 (- endless)) endless))
+  (check (< (cosh-f64 710.4758600739439) endless))
+  ;; the same of x and -x, but for the sign
+  (for (i 0 2000)
+    (let ([x (* 0.013 (f64 i))])
+      (check (same? (sinh-f64 (- x)) (- (sinh-f64 x))))
+      (check (same? (tanh-f64 (- x)) (- (tanh-f64 x))))
+      (check (same? (cosh-f64 (- x)) (cosh-f64 x))))))
+
+;; Many of random-normal: the mean, the deviation, how skew and how flat
+;; they are, how many lie within 1, 2 and 3, and past 4 (63 of a
+;; million), each within some four times what so many leave to chance.
+;; And a seed plays the same ones again, to the bit.
+(test the-normal-distribution
+  (rng-seed! 7)
+  (let ([n 1000000] [m1 f64 0.0] [m2 f64 0.0] [m3 f64 0.0] [m4 f64 0.0]
+        [in-1 0] [in-2 0] [in-3 0] [past-4 0] [beside f64 0.0]
+        [before f64 0.0])
+    (for (i 0 n)
+      (let ([x (random-normal)] [x2 (* x x)])
+        (set! m1 (+ m1 x))
+        (set! m2 (+ m2 x2))
+        (set! m3 (+ m3 (* x2 x)))
+        (set! m4 (+ m4 (* x2 x2)))
+        (set! beside (+ beside (* x before)))
+        (set! before x)
+        (set! in-1 (+ in-1 (< x2 1.0)))
+        (set! in-2 (+ in-2 (< x2 4.0)))
+        (set! in-3 (+ in-3 (< x2 9.0)))
+        (set! past-4 (+ past-4 (> x2 16.0)))))
+    (let ([per (/ 1.0 (f64 n))])
+      (check (< (abs (* per m1)) 0.004))
+      (check (< (abs (- (* per m2) 1.0)) 0.006))
+      (check (< (abs (* per m3)) 0.016))
+      (check (< (abs (- (* per m4) 3.0)) 0.04))
+      (check (< (abs (* per beside)) 0.004))
+      (check (< (abs (- (* per (f64 in-1)) 0.6826895)) 0.0019))
+      (check (< (abs (- (* per (f64 in-2)) 0.9544997)) 0.0009))
+      (check (< (abs (- (* per (f64 in-3)) 0.9973002)) 0.0003))
+      (check (and (> past-4 31) (< past-4 95)))))
+  (rng-seed! 12)
+  (let ([a (random-normal)] [b (random-normal)])
+    (check (!= a b))
+    (rng-seed! 12)
+    (check (same? (random-normal) a))
+    (check (same? (random-normal) b))))
+
 (test atan2-edges
   (check (same? (atan2-f64 0.0 -0.0) pi))
   (check (same? (atan2-f64 -0.0 -0.0) (- pi)))
@@ -305,3 +377,6 @@
 (expose "log10" log10-f64)
 (expose "pow" pow-f64)
 (expose "fma" fma-f64)
+(expose "sinh" sinh-f64)
+(expose "cosh" cosh-f64)
+(expose "tanh" tanh-f64)

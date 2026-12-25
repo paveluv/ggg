@@ -601,13 +601,26 @@
       (check (= (clip.frames b) 3))
       (check (= (^ (+ ((@ f32) (clip.at b)) 5)) 1.25))
       (clip-free! none b))
-    ;; what is read as none: bytes of 8 bits, of 24, three sides, floats
-    ;; of 64 bits, a size of a frame that is not its sides', and what is
-    ;; no WAV
+    ;; what is read as none: bytes of 8 bits, floats of 24, three sides,
+    ;; floats of 64 bits, a size of a frame that is not its sides', and
+    ;; what is no WAV
     (half! 34 8) (half! 32 2)
     (check (= (wav-read none file n) none))
     (half! 34 24) (half! 32 6)
     (check (= (wav-read none file n) none))
+    ;; of whole numbers, those 24 bits are four frames
+    (word! 44 1)
+    (word! 82 #x7fffffff) (word! 86 #xc0000080)
+    (let ([whole (wav-read none file n)])
+      (check (!= whole none))
+      (when-some (b whole)
+        (let ([at ((@ f32) (clip.at b))])
+          (check (= (clip.kind b) clip-floats))
+          (check (= (clip.frames b) 4))
+          (check (= (^ at) (/ -1.0 8388608.0)))
+          (check (= (^ (+ at 1)) (/ 32895.0 8388608.0))))
+        (clip-free! none b)))
+    (word! 44 3)
     (half! 34 32) (half! 22 3) (half! 32 12)
     (check (= (wav-read none file n) none))
     (half! 22 2) (half! 32 16) (half! 34 64)

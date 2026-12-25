@@ -223,3 +223,20 @@ bad
 late
 (func (more [x i32]) -> i32 (* x seven)) (nowhere 1)
 (more seven)
+;; what a table holds is of its layout: it is made again when the layout is,
+;; and a layout that it has too few values for is refused; and a buffer and
+;; data of another type are others, though their bytes are the same
+(layout cell [a i32] [b u8])
+(data cells cell (1 2) (3 4))
+(buffer room cell 2)
+(func (second) -> i32 (cell.b (+ cells 1)))
+(second)
+(layout cell [a i32] [b u8] [c u8])
+(second)
+(layout cell [b u8] [a i32])
+(second)
+(cell.a room)
+(data signs u8 200)
+(^ signs)
+(data signs i8 -56)
+(^ signs)

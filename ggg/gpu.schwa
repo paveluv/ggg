@@ -10,8 +10,8 @@
 (library (ggg gpu)
   (layer 30)
   (export gpu-shading gpu-submit font-load font-glyph font-reset
-          gpu-buffer gpu-most-words gpu-write gpu-read gpu-free gpu-bind
-          gpu-bind-to gpu-buffer-of gpu-write-of
+          gpu-buffer gpu-most-words gpu-write gpu-read gpu-take gpu-free
+          gpu-bind gpu-bind-to gpu-buffer-of gpu-write-of gpu-take-of
           gpu-compute gpu-compute-deep gpu-compute-by gpu-draw gpu-draw-by
           gpu-draw-from gpu-draw-range gpu-draw-by-range
           gpu-time gpu-took gpu-frame gpu-frame-keep
@@ -82,7 +82,9 @@
 (host-func (gpu-most-words) -> i32 "gpu" "most-words")
 
 ;; Writes `words` words from `from`, in the module's memory, to a
-;; buffer, at its word `at` and on.
+;; buffer, at its word `at` and on. What the GPU was asked before it has
+;; the buffer as it was, and what it is asked after as it is then; and
+;; nothing waits: `from` may be written over at once.
 (host-func (gpu-write [buffer i32] [at i32] [from i32] [words i32])
   "gpu" "write")
 
@@ -93,19 +95,32 @@
 ;; memory (ggg/shell.schwa).
 (host-func (gpu-read [buffer i32] [at i32] [words i32]) "gpu" "read")
 
+;; The same read now: writes the words at `to`, in the module's memory,
+;; once the GPU has done all that it was asked so far, which it waits
+;; for. Returns 1, or 0 where the buffer has no such words. It is for a
+;; program (ggg/program.schwa), which the host in C runs with no window
+;; and with the GPU (host/README.md). A page may not wait: its host has
+;; none of this, and there it does nothing and returns 0.
+(host-func (gpu-take [buffer i32] [at i32] [to i32] [words i32]) -> i32
+  "gpu" "take")
+
 ;; Gives a buffer back.
 (host-func (gpu-free [buffer i32]) "gpu" "free")
 
 ;; A buffer is words to the host, and a shader's memory holds things:
 ;; (gpu-buffer-of bird most) makes a buffer of so many of a type, a
-;; layout's records or what a field can be, and (gpu-write-of buffer
-;; bird from n) writes n of them from `from` to the buffer's first on.
+;; layout's records or what a field can be; (gpu-write-of buffer bird
+;; from n) writes n of them from `from` to the buffer's first on; and
+;; (gpu-take-of buffer bird to n) reads n from the buffer's first on.
 ;; The words are worked out of the type, and not by hand.
 (macro (gpu-buffer-of type count)
   (gpu-buffer (* count (/ (size-of type) 4))))
 
 (macro (gpu-write-of buffer type from count)
   (gpu-write buffer 0 (i32 from) (* count (/ (size-of type) 4))))
+
+(macro (gpu-take-of buffer type to count)
+  (gpu-take buffer 0 (i32 to) (* count (/ (size-of type) 4))))
 
 ;; Says which buffer the shaders have as the memory of a name, a
 ;; string, from here on: those that compute as they are run, and those

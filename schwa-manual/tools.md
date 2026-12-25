@@ -49,6 +49,20 @@ node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
 A file's header says where it is, in one of those folders. The compiler
 that Chez runs has no `--lib`: it builds the tree, from its root.
 
+**To check every file of a folder**, run `node ~/ggg/tools/check.mjs` in
+it, or name files and folders after it. It writes no module. It says what
+is wrong with every module and every library, one that nothing imports
+too, and each mistake once. So it shows which programs a change of a
+library has broken. Its status is 1 if there is a mistake. A project of
+200 files takes some seconds. `--lib` is as for schwac, and `wgsl` is
+said where there are shaders. Of one file, `schwac --check f.schwa` does
+the same.
+
+**A build that fails takes the module there away**, so that nothing runs
+what it was. With `keep` after the two files, or with a `+` among the
+other words, the old module stays until the new one is made, and the new
+one takes its place at once.
+
 ## A program, made a binary
 
 `./build program f.schwa` makes `out/f-program`: the module written as C
@@ -190,13 +204,26 @@ with `node tools/test.mjs out/f.wasm`, whose status is 1 if one fails:
 
 A module in the folder `tests/`, `(module (tests strings) ...)`, may
 `(import (internals library))` for names that aren't exported, besides
-those that are; no other module may. A test's host is Node's: files are
+those that are; no other module may. `library` may be a module's top file
+too, which nothing else imports: a program's own functions are tested so.
+What counts is the name, which begins with `tests`: a study that looks
+into a library may be such a module with an `(impl (main) ...)`, run by
+`tools/run.mjs` with its arguments.
+
+A test's host is Node's: files are
 real, so a test may read its data from one, and what it logs is seen. A
 check that fails says its line and form, and of a comparison of two
 numbers what they were: `FAIL strings: line 141: (= (str-len "jar") 4)
-does not hold of 3 and 4`. It ends the test, and so stands in the test
+does not hold of 3 and 4`. A `check-near` that fails says the value, and
+how far it is from what it should be, below 0 where it is too small:
+`(check-near (level) 25.5 1.5): 23.1 is -2.4 from 25.5`. Of a check that
+calls a function of yours, such as `(near? x 25.5)`, it can't say what x
+was: compare in the check itself. A check that fails ends the test, and
+so stands in the test
 itself: in a function that a test calls it is refused, and such a
-function returns a truth, which the test checks. Each test begins with
+function returns a truth, which the test checks. A test that takes over a
+second is said with its time, and with `--times` after the module each
+is, the slowest first. Each test begins with
 the frame's memory as the first does: what one took and didn't give back
 is taken back for it. The numbers are left in three globals of a module
 that has tests, `check:a`, `check:b` and `check:type`, which
@@ -246,4 +273,7 @@ again: what the first try had set is taken back.
 A bracket that is wrong is said with its column and the bracket that
 it closes: `a ] at column 8 closes the ( at column 4`. Of a list that
 never ends, the first line after it that begins at or left of its
-column is named, as the place where it should probably have ended.
+column is named, as the place where it should probably have ended. Of a
+`)` too many the place is a guess, and the message says what it is made
+by: which list ends where, though the line after it is indented as a part
+of it.

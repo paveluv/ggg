@@ -4,7 +4,7 @@
 ;;; (tests/compile.sh).
 
 (module (tests fixtures cascade)
-  (import (ggg base) (tests fixtures refused)))
+  (import (ggg base) (only (ggg base) str-len) (tests fixtures refused)))
 
 ;; a library's export that a mistake left out
 (func (borrowed) -> i32
@@ -60,7 +60,7 @@
 (func (identified) -> i32
   (+ first-id second-id))
 
-;; a name that an import gives: the import's is what is called, as the
+;; a name that an import names: the import's is what is called, as the
 ;; definition would not have it be
 (func (str-len [s i32] [t i32]) -> i32
   s)

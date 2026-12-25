@@ -6,7 +6,7 @@
 (library (ggg args)
   (layer 10)
   (import (ggg heap) (ggg base) (ggg host))
-  (export arg-count arg))
+  (export arg-count arg arg-named))
 
 ;; Returns how many arguments the module was run with.
 (func (arg-count) -> i32
@@ -20,3 +20,21 @@
     (set! (str-len s) n)
     (args-read i (str-bytes s))
     s))
+
+;; Returns what follows NAME= in the argument that begins so, as a string
+;; in memory that `who` gives, or none if there is no such argument: of
+;; `rate=48000`, (arg-named who "rate") is "48000". Of several the last
+;; one counts, so that what is added to a command is what holds.
+(func (arg-named [who (@? arena)] [name (@ str)]) -> (@? str)
+  (str-must-be-set name)
+  (for (i (- (arg-count) 1) -1 -1)
+    (let ([a (arg none i)]
+          [n (str-len name)]
+          [found (@? str) none])
+      (when (and (> (str-len a) n) (= (str-byte a n) #\=)
+                 (str-is? name (str-bytes a) n))
+        (set! found (str-make who (+ (str-bytes a) (+ n 1))
+                              (- (str-len a) (+ n 1)))))
+      (mem-free none (i32 a) (str-room (str-len a)))
+      (when-some (s found) (return s))))
+  none)

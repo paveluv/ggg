@@ -284,7 +284,8 @@ arguments, and its standard input as a stream. It reads and writes
 whole files, lists folders, and opens, writes, appends to and closes
 files (`ggg/file.schwa`). It can tell why a call failed, run threads
 (`ggg/thread.schwa`, `ggg/pool.schwa`), and open network connections.
-It has no window, GPU or sound. A trap prints what it was and the
+It has no window, GPU or sound (`./build native-metal FILE` makes a
+binary that has the GPU, on a Mac). A trap prints what it was and the
 functions it was in, and the program exits with status 70. You need
 wabt 1.0.37 or later and a C compiler. A program with threads also
 needs the patched `wasm2c` that `./build wasm2c` makes.
@@ -505,9 +506,10 @@ shaders (`tools/measure.mjs`).
     on Vulkan itself, with no WGSL compiler in it: `gpu-vulkan.c` and
     `own-vulkan.c` replace the two GPU files. `./build host-metal` does
     the same on Metal, on a Mac (`gpu-metal.m` and `own-metal.m`).
-    `program.c` is the host of a command-line program that is made a
-    binary. `native/` stands in for an engine, where a module is made
-    into C and runs with no engine at all.
+    Each also runs a command-line program, with no window, that
+    computes on the GPU. `program.c` is the host of a command-line
+    program that is made a binary. `native/` stands in for an engine,
+    where a module is made into C and runs with no engine at all.
 - `demo/`: a built copy of the host's page and of the modules, ready to
   serve, with the libraries' sources, which the console's compiler
   reads. `./build demo` makes it.
@@ -517,7 +519,8 @@ shaders (`tools/measure.mjs`).
   ([bench/README.md](bench/README.md)).
 - `tests/`: the tests, which `./build test` runs.
 - `tools/`: scripts for Node, such as `tools/run.mjs`, which runs a
-  command-line program, and `tools/repl.mjs`, a session at the
+  command-line program, `tools/check.mjs`, which says the mistakes of
+  every file of a folder, and `tools/repl.mjs`, a session at the
   terminal.
 - `build`: the build script. Its header lists every command.
 - `out/`: what `./build` writes. Git ignores it.
@@ -606,8 +609,9 @@ begins with a header, and the rest of the file is its definitions:
 
 A test may import `(internals library)`. That gives it everything the
 library exports or defines, and lets it set the globals that the library
-defines. So no library has to export a name for a test's sake. Only a
-test may do this.
+defines. So no library has to export a name for a test's sake. The
+library may be a module's top file, which is imported in no other way.
+Only a test may do this.
 
 ## The layers
 
@@ -633,18 +637,24 @@ numbers here leave room between them.
   - `file` (`ggg/file.schwa`): a file read as a string, a string
     written as a file, and a folder's names, with their sizes and
     times. A program can also open files, read and write them a piece
-    at a time, and learn why an operation failed.
+    at a time, make folders, rename, and learn why an operation failed.
   - `args` (`ggg/args.schwa`): the arguments that a program or an app
-    is run with.
+    is run with, by their places or by names, `out=a.wav`.
+  - `say` (`ggg/say.schwa`): a line to the host's log, made of parts.
+  - `sort` (`ggg/sort.schwa`): records of any size, numbers and strings
+    put in order, equals left as they were.
   - `watch` (`ggg/watch.schwa`): how the apps that the host runs draw,
     for an app that watches them, as Monitor does.
+- **20**: `wav-file` (`ggg/wav-file.schwa`): WAV files of up to 4 GB
+  read and written a piece at a time.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
   of it. The top file of schwac adds `(ggg program)`, so that it runs
   as a program.
 - **30**:
   - `math` (`ggg/math.schwa`): the math that WebAssembly lacks: sines,
-    cosines, arctangents, logarithms, powers and random numbers. Its
+    cosines, arctangents, logarithms, powers and random numbers, evenly
+    drawn or of the normal distribution. Its
     f64 functions give the same bits on every engine. `sin4` and `cos4`
     take four angles at once, as a vector; a sine is some 2.4 times as
     fast that way as one at a time.
@@ -684,6 +694,8 @@ numbers here leave room between them.
   it, as records, and the shader that draws them, written as functions
   in the same file.
 - **40**:
+  - `hyperbolic` (`ggg/hyperbolic.schwa`): `sinh`, `cosh` and `tanh` of
+    f64s, as `math`'s functions are.
   - `gfx` (`ggg/gfx.schwa`): drawing: shapes, text, paints and clips,
     written as records.
   - `arcade` (`ggg/arcade.schwa`): an instrument that is told by
@@ -1228,7 +1240,10 @@ name)` is its size in bytes, and a buffer's too. `(data names (@ str)
 `names` is an `(@ (@ str))`, and `(^ (+ names 1))` is the second
 string. Data of places holds strings, places known at build time, or
 `none` under an `(@? T)`. In `i32` data a string is its address, read
-back with a cast: `((@ str) (i32.load p))`. `(data-aside name i32 1 2
+back with a cast: `((@ str) (i32.load p))`. `(data tracks track ("one"
+1.5 12) ("two" 2.5 7))` is data of a layout, a list for each record, of
+what its fields hold in their order: `tracks` is an `(@ track)`.
+`(data-aside name i32 1 2
 3)` keeps numbers aside instead, in no memory, until `(memory.init name
 to from n)` copies them to a place, as often as you like: for example,
 the first values of what a program resets to how it began. `(data.drop
@@ -2682,6 +2697,10 @@ shaders over them (`ggg/gpu.schwa`):
 - `(gpu-read buffer at words)` asks for words of a buffer back. A GPU
   answers when its work is done, so the words arrive later, at the
   shell's hook `app-read`, in the module's memory.
+- `(gpu-take buffer at to words)` waits for the GPU and reads the words
+  at once. It is for a command-line program, which the hosts in C run
+  with no window: `out/ggg-metal NAME -- ARGS...`. On a page, which may
+  not wait, it does nothing and returns 0.
 - `(gpu-most-words)` is the size of the biggest buffer the GPU allows,
   in words.
 - `(gpu-free buffer)` frees a buffer, or a texture.

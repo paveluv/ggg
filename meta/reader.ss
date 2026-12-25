@@ -46,6 +46,10 @@
       (let ([x (next)])
         (if x (loop (cons x forms)) (reverse forms))))))
 
+;; What is said of a form that is no definition and is indented as a part
+;; of the one before it, by where it is, "path:line".
+(define *outside* (make-hashtable string-hash string=?))
+
 (define (source-reader text path)
   (let ([end (bytevector-length text)]
         [file (make-source-file-descriptor
@@ -58,6 +62,18 @@
         [astray 0]
         [astray-bracket #f]
         [astray-line 0]
+        ;; the form last read, the column and the line where it begins,
+        ;; and its last byte and the line of that
+        [form #f]
+        [column 0]
+        [begins 0]
+        [last 0]
+        [ends 0]
+        ;; what is said of the first form that begins right of the one
+        ;; before it, as a part of it would, or #f; and where that one
+        ;; ended
+        [outside #f]
+        [outside-end 0]
         [deep 0])                       ; how many forms are being read,
                                         ; each in the one before
 
@@ -115,6 +131,37 @@
                    ended before it"
                   astray (bracket-text astray-bracket astray-line 0))
           ""))
+
+    ;; What a form is called: the name that it defines, or its line.
+    (define (called x line)
+      (let* ([name (and (pair? x) (pair? (cdr x)) (cadr x))]
+             [name (if (and (eq? name 'inline) (pair? (cddr x)))
+                       (caddr x)
+                       name)]
+             [name (if (pair? name) (car name) name)])
+        (cond
+          [(and name (memq (car x) '(module library))) "the header"]
+          [(and name (symbol? name))
+           (format "~s, which begins on line ~a," name line)]
+          [else (format "the form that begins on line ~a" line)])))
+
+    ;; Notes that a form begins at the next byte: if that is right of
+    ;; where the one before it does, it is written as a part of that one.
+    (define (form-begins!)
+      (let ([here (column-of at)])
+        (when (and form (not outside) (> here column))
+          (set! outside
+            (format "~a ends at column ~a of line ~a, and ~a"
+                    (called (car form) begins) (column-of last) ends
+                    (if (= line ends)
+                        "more of it follows"
+                        (format "line ~a is indented as a part of it"
+                                line))))
+          (set! outside-end ends)
+          (when path
+            (hashtable-set! *outside* (format "~a:~a" path line) outside)))
+        (set! column here)
+        (set! begins line)))
 
     ;; Where the form that begins at `start`, on line `first`, is: up to
     ;; the next byte.
@@ -248,6 +295,18 @@
                         [else (fail "#x takes hex digits")])])
               (loop (+ i 1) (+ (* value 16) d))))))
 
+    ;; Returns the number written in binary in the n bytes at `start`.
+    (define (binary-form start n)
+      (when (or (= n 0) (> n 64))
+        (fail "#b takes one to sixty-four binary digits"))
+      (let loop ([i 0] [value 0])
+        (if (= i n)
+            value
+            (let ([c (byte-char (+ start i))])
+              (unless (memv c '(#\0 #\1))
+                (fail "#b takes the digits 0 and 1"))
+              (loop (+ i 1) (+ (* value 2) (if (char=? c #\1) 1 0)))))))
+
     ;; Returns the character named in the n bytes at `start`: one that
     ;; is written as itself, or one of a few with names.
     (define (char-form start n)
@@ -272,6 +331,7 @@
              [(and (= n 2) (char=? c1 #\t)) #t]
              [(and (= n 2) (char=? c1 #\f)) #f]
              [(char=? c1 #\x) (hex-form (+ start 2) (- n 2))]
+             [(char=? c1 #\b) (binary-form (+ start 2) (- n 2))]
              [(char=? c1 #\\) (char-form (+ start 2) (- n 2))]
              [else (fail "a # begins nothing that is read")])]
           [(is? "+inf.0" start n) +inf.0]
@@ -406,6 +466,10 @@
            (step!)
            (read-list #\])]
           [(#\) #\])
+           (when (and (= deep 1) outside)
+             (fail-at outside-end
+                      (string-append "a ) too many, here or before: "
+                                     outside)))
            (fail (format "a ~a at column ~a closes what was never opened"
                          c (column-of at)))]
           [(#\")
@@ -425,4 +489,11 @@
       (skip!)
       (set! astray 0)
       (set! astray-bracket #f)
-      (and (peek) (read-any)))))
+      (and (peek)
+           (begin
+             (unless (memv (peek) '(#\) #\])) (form-begins!))
+             (let ([x (read-any)])
+               (set! form (list (form-datum x)))
+               (set! last (- at 1))
+               (set! ends line)
+               x))))))

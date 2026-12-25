@@ -779,7 +779,26 @@
             [(sigdef? d) 'i32]
             [(gc-type? d) d]
             [else (schwa-error "~s is not a type" (id-name t))]))]
+    [(type-hint t)
+     => (lambda (hint)
+          (schwa-error "~a is not a type~a" (short-form t) hint))]
     [else (not-a "" t " is not a type" wants-type '())]))
+
+;; What is said after a form that is no type, of one that is written as
+;; something else: several results, and a signature's name; or #f.
+(define (type-hint form)
+  (cond
+    [(not (and (pair? form) (list? form))) #f]
+    [(named? (car form) 'values)
+     (format ": several results are a list, ~a" (short-form (cdr form)))]
+    [(named? (car form) 'func)
+     (let ([x (find (lambda (x) (and (pair? x) (named? (car x) 'values)))
+                    (cdr form))])
+       (and x (type-hint x)))]
+    [(and (named? (car form) 'function) (= (length form) 2)
+          (id? (cadr form)) (sigdef? (lookup (cadr form))))
+     (format ": ~a by itself is the type" (id-name (cadr form)))]
+    [else #f]))
 
 ;;; ---------------------------------------------------------------- layers
 ;;; A library is of a layer, a whole number from 0 up, and names nothing
@@ -1730,6 +1749,9 @@
     (schwa-error "a number written out is no place in ~a: a place there \
                   is made of the memory's name"
                  (memdef-name (place-memory t))))
+  (when (and (place? t) (eq? t (str-type)))
+    (schwa-error "a number written out is no string~a"
+                 (digits-text t (default-type v))))
   ;; a place is made of no number written out
   (when (place? t)
     (schwa-error "a number written out is no place: (~a n) is the place \
@@ -1961,8 +1983,18 @@
              forms
              (append forms '((unreachable)))))]
       [(eq? nt 'void) (schwa-error "~a wants ~a, and has no value" who t)]
-      [else (schwa-error "~a wants ~a, has ~a" who (type-label t)
-                         (type-label nt))])))
+      [else (schwa-error "~a wants ~a, has ~a~a" who (type-label t)
+                         (type-label nt) (digits-text t nt))])))
+
+;; What is said of a number that is given for a string.
+(define (digits-text t nt)
+  (cond
+    [(not (eq? t (str-type))) ""]
+    [(memq nt '(i32 i64))
+     ": (int n) in a string-of is a whole number's digits"]
+    [(memq nt '(f32 f64))
+     ": (fixed-string x digits), of (ggg decimal), is a float as a string"]
+    [else ""]))
 
 ;; Returns the node's WAT as one form that leaves a t: coerces it.
 (define (co n t who)
@@ -1973,9 +2005,20 @@
 
 ;; Returns the node's WAT as statements.
 (define (stmt-forms n who)
-  (case (node-type n)
-    [(void never) (seq-forms n)]
-    [else (schwa-error "~a: a value is left unused (drop it)" who)]))
+  (when (leaves? n)
+    (schwa-error "~a: a value of type ~a is left unused (drop it)" who
+                 (leaves-text n)))
+  (seq-forms n))
+
+;; Whether a node leaves a value; and the type of it, as a message says
+;; it.
+(define (leaves? n)
+  (not (memq (node-type n) '(void never))))
+
+(define (leaves-text n)
+  (type-label (cond [(str? n) (str-type)]
+                    [(lit? n) (default-type (lit-value n))]
+                    [else (node-type n)])))
 
 ;; Returns statements, then a node, as one node.
 (define (make-seq stmts tail hint)
@@ -2073,15 +2116,173 @@
   '(+ - * / /u rem rem-u min max min-u max-u = != < <= > >= <u <=u >u
     >=u bit-and bit-or bit-xor shl shr shr-u copysign))
 
+;;; A number that is written out is of the type that it is wanted as, or
+;;; of the one that it stands beside. Where nothing says its type, as in a
+;;; let's [x 0.5], it is an i32 or an f32, and then an f64 beside it, some
+;;; lines further down, is a mistake. What is asked here is where that
+;;; came from: a choice between such numbers may be taken again, as the
+;;; type that is wanted after all, and of a variable the line is said.
+
+;; A let's variable that is given no type -> its [name value], and the
+;; variables that were in scope there.
+(define *unsaid* (make-weak-eq-hashtable))
+
+;; The word of schwa's own that a form begins with, or #f.
+(define (own-head form)
+  (and (pair? form) (id? (car form))
+       (let ([d (lookup (car form))])
+         ;; an operator that is no field's is schwa's own
+         (and (or (not d)
+                  (and (op? d) (not (hashtable-ref *field-offsets* d #f))
+                       (not (hashtable-ref *struct-fields* d #f))))
+              (id-name (car form))))))
+
+;; Whether an operator leaves what its operands are, a number.
+(define (arithmetic? word)
+  (memq word '(+ - * / /u rem rem-u min max min-u max-u copysign bit-and
+               bit-or bit-xor shl shr shr-u abs sqrt floor ceil trunc
+               nearest)))
+
+;; The type that an operator's operands are wanted as, where the operator
+;; is wanted as `want`: that one, if it is an f64, which no number
+;; written out is by itself; and a lane's, of what makes a vector.
+(define (operand-hint word want)
+  (cond
+    [(and (eq? want 'f64) (arithmetic? word)) 'f64]
+    [(eq? word 'f64x2) 'f64]
+    [(eq? word 'i64x2) 'i64]
+    [(memq word '(f32x4 f32x2 f32x3)) 'f32]
+    [else #f]))
+
+;; Whether a form is made of numbers written out and nothing else, so
+;; that it may be of any type that they may: a number, a constant that is
+;; one, arithmetic on them, or a choice between them, whatever chooses.
+;; `through?` says that a variable made so counts too.
+(define (bare? form vars through?)
+  (define (all? forms)
+    (for-all (lambda (f) (bare? f vars through?)) forms))
+  (define (branch? form)
+    (bare? (branch-last form) vars through?))
+  ;; whether the last of some forms is made so
+  (define (last? forms)
+    (and (pair? forms) (list? forms)
+         (branch? (car (last-pair forms)))))
+  (cond
+    [(number? form) #t]
+    [(id? form)
+     (let-values ([(what lib) (resolve form vars)])
+       (cond
+         [(pair? what) (and through? (unsaid? what))]
+         [(konst? what)
+          (and (number? (konst-value what))
+               (not (hashtable-ref *konst-types* what #f))
+               (not (hashtable-ref *data-sizes* what #f)))]
+         [else #f]))]
+    [(not (pair? form)) #f]
+    [(and (id? (car form)) (macro? (lookup (car form))))
+     (bare? (macro-expand (lookup (car form)) form) vars through?)]
+    [else
+     (let ([word (own-head form)] [rest (cdr form)])
+       (cond
+         [(or (not word) (null? rest)) #f]
+         [(arithmetic? word) (all? rest)]
+         [(eq? word 'if)
+          (and (= (length rest) 3) (branch? (cadr rest))
+               (branch? (caddr rest)))]
+         [(eq? word 'begin) (last? rest)]
+         [(eq? word 'case)
+          (and (pair? (cdr rest))
+               (for-all (lambda (c) (and (pair? c) (last? (cdr c))))
+                        (cdr rest)))]
+         [else #f]))]))
+
+;; What an if's branch leaves: the last form of (then form ...).
+(define (branch-last form)
+  (if (and (memq (own-head form) '(then else)) (list? form)
+           (pair? (cdr form)))
+      (car (last-pair form))
+      form))
+
+;; Whether a variable has the type that it has since nothing said one.
+(define (unsaid? b)
+  (let ([said (hashtable-ref *unsaid* b #f)])
+    (and said (bare? (cadr (car said)) (cdr said) #t))))
+
+;; Returns such a variable that a form is, or that its arithmetic is of;
+;; or #f.
+(define (unsaid-var form vars)
+  (cond
+    [(id? form)
+     (let-values ([(what lib) (resolve form vars)])
+       (and (pair? what) (unsaid? what) what))]
+    [(arithmetic? (own-head form))
+     (exists (lambda (f) (unsaid-var f vars)) (cdr form))]
+    [else #f]))
+
+;; Whether one type is an f32 where the other is an f64, or an i32 where
+;; it is an i64: the narrower is what a number written out is by itself.
+(define (narrower? a b)
+  (or (and (eq? a 'f32) (eq? b 'f64)) (and (eq? a 'i32) (eq? b 'i64))))
+
+;; What is said of such a variable that is a `narrow`, where a `wide` is.
+(define (unsaid-text b narrow wide)
+  (let ([line (inner-line (list (car (hashtable-ref *unsaid* b #f))))]
+        [name (id-name (car b))])
+    (format ": ~a~a is an ~a, as a number written out is where nothing \
+             says its type: [~a ~a ...] says ~a"
+            name (if line (format " (line ~a)" line) "") narrow name wide
+            wide)))
+
+;; Says so of what is given for a `t` and is an `nt`, where the form that
+;; is given is such a variable, or is worked out of one.
+(define (unsaid-given! who t nt form vars)
+  (when (narrower? nt t)
+    (let ([b (unsaid-var form vars)])
+      (when b
+        (schwa-error "~a wants ~a, has ~a~a" who t nt
+                     (unsaid-text b nt t))))))
+
+;; Makes an operator's operands, all of one type, agree where some are an
+;; f32 and some an f64, or i32 and i64: a choice between numbers written
+;; out that stands before the one that says the type is taken again as
+;; that type. Not where an operand sets a variable, which it might read.
+(define (agreed who nodes forms vars since)
+  (let* ([types (map (lambda (n) (if (or (str? n) (lit? n)) #f (node-type n)))
+                     nodes)]
+         [first (find (lambda (t) (memq t '(i32 i64 f32 f64))) types)]
+         [wide (find (lambda (t) (memq t '(i64 f64))) types)])
+    (if (or (not wide) (exists place? types))
+        nodes
+        (let each ([nodes nodes] [types types] [forms forms])
+          (if (null? nodes)
+              '()
+              (let ([n (if (narrower? (car types) wide)
+                           (if (and (= since *set-clock*)
+                                    (bare? (car forms) vars #f))
+                               (ex (car forms) vars wide)
+                               (let ([b (unsaid-var (car forms) vars)])
+                                 (when b
+                                   (schwa-error
+                                    "~a: ~a and ~a don't mix~a" who first
+                                    (if (eq? first (car types))
+                                        wide
+                                        (car types))
+                                    (unsaid-text b (car types) wide)))
+                                 (car nodes)))
+                           (car nodes))])
+                (cons n (each (cdr nodes) (cdr types) (cdr forms)))))))))
+
 ;; Expands an operator's operands, in the order written. Where they are
 ;; all of one type, the type of one is what those after it are wanted
 ;; as: a choice between numbers written out, (if far 1 2), is an i64
-;; beside an i64.
-(define (ex-operands name forms vars)
-  (let ([alike? (memq name alike-ops)])
-    (let loop ([forms forms] [hint #f] [done '()])
+;; beside an i64. `want` is the type that the operator is wanted as, or
+;; #f.
+(define (ex-operands name forms vars want)
+  (let ([alike? (memq name alike-ops)] [since *set-clock*] [all forms])
+    (let loop ([forms forms] [hint (operand-hint name want)] [done '()])
       (if (null? forms)
-          (reverse done)
+          (let ([nodes (reverse done)])
+            (if alike? (agreed name nodes all vars since) nodes))
           (let ([n (if (and (pair? done) (settles? name (car done)))
                        (car done)
                        (ex (car forms) vars hint))])
@@ -2301,13 +2502,25 @@
                       (if (and (place? (place-of t))
                                (string=? (reads-says name align) "(@ i32)"))
                           (format ": ^ sets it, and ~a" as-number)
-                          "")))
+                          (vector-place name t))))
        (holds-there! name at)
        (make-node (place-address at name) (place-word t))]
       [(and (not m) (memq t '(lit i32)))
        (schwa-error "~a takes ~a, and is given ~a" name
                     (reads-says name align) (type-label t))]
       [else at])))
+
+;; What is said of a place of numbers that is given for a vector's.
+(define (vector-place name t)
+  (let ([lanes (assq (place-of t)
+                     '((f32 . f32x4) (f64 . f64x2) (i32 . i32x4)
+                       (i64 . i64x2) (i16 . i16x8) (u16 . i16x8)
+                       (i8 . i8x16) (u8 . i8x16)))])
+    (if (and lanes (memq name '(v128.load v128.store)))
+        (format ": ((@ ~a) p) is the place of a vector there, which ^ reads \
+                 and sets"
+                (cdr lanes))
+        "")))
 
 ;; ((@ shot) a), or a name that the type was given: the place that an
 ;; address is, or that a place of something else is.
@@ -2382,7 +2595,7 @@
            (op-takes! name (op-proc what) (length (cdr form)))
            (let* ([since *set-clock*]
                   [operands (strings-placed
-                             name (ex-operands name (cdr form) vars))])
+                             name (ex-operands name (cdr form) vars hint))])
              (set! *op-since* since)
              (cond
                ;; a field's word takes a place as it takes an address
@@ -2397,7 +2610,8 @@
                [(exists (lambda (n) (place? (node-type n))) operands)
                 (apply-meta place-op (list name operands))]
                [else
-                (fluid-let ([*tee* (eq? form *tee-form*)])
+                (fluid-let ([*tee* (and (eq? form *tee-form*)
+                                        (or *tee-near* (not (eq? name '-))))])
                   (apply-meta (op-proc what) operands))]))]
           [(fn? what) (ex-call what (cdr form) vars)]
           [(sigdef? what) (ex-call-through what (cdr form) vars #f)]
@@ -2464,10 +2678,16 @@
       (let loop ([forms forms] [stmts '()])
         (if (null? (cdr forms))
             (make-seq (reverse stmts) (ex (car forms) vars hint) hint)
-            (loop (cdr forms)
-                  (append (reverse (stmt-forms (ex (car forms) vars #f)
-                                               "a body"))
-                          stmts))))))
+            (let* ([n (ex (car forms) vars #f)]
+                   [row
+                    ;; which of them it is: the innermost form that a
+                    ;; mistake is in
+                    (fluid-let ([*cur-forms*
+                                 (if (and (leaves? n) (pair? (car forms)))
+                                     (cons (car forms) *cur-forms*)
+                                     *cur-forms*)])
+                      (stmt-forms n "a body"))])
+              (loop (cdr forms) (append (reverse row) stmts)))))))
 
 ;; Expands a call's operands against the types it takes. An operand
 ;; gives one value, or if it has several, as a call of a function that
@@ -2516,6 +2736,7 @@
               [nt (node-type n)])
          (cond
            [(not (values-type? nt))
+            (unless first? (unsaid-given! who (car left) nt (car args) vars))
             (loop (cdr args) (cdr left)
                   (cons (co n (car left) who) forms))]
            [(> (length nt) (length left)) (miscount #t)]
@@ -3605,6 +3826,13 @@
   (fluid-let ([*borrowings* *borrowings*])
     (let-bindings form vars hint *borrowings*)))
 
+;; Keeps what a let says of a variable that it gives no type, which
+;; `var` is then: `b` is its [name value].
+(define (unsaid! var b vars)
+  (when (and (= (length b) 2) (not (type-name? (cadr b) vars)))
+    (hashtable-set! *unsaid* var (cons b vars)))
+  var)
+
 ;; A let's variables, bound one after another, and then its forms.
 ;; `around` is the lets' variables that were borrowing as it began; one
 ;; of its own that borrows is in `sets` where it was bound, as itself.
@@ -3629,7 +3857,12 @@
                           (resolve-type (cadr b)))]
                [init (cond [several? (caddr b)]
                            [bare? #f]
-                           [typed? (ex (caddr b) vars type)]
+                           [typed?
+                            (let ([n (ex (caddr b) vars type)])
+                              (when (id? name)
+                                (unsaid-given! (id-name name) type
+                                               (node-type n) (caddr b) vars))
+                              n)]
                            [else (materialize (ex (cadr b) vars #f) #f)])]
                [type (or type (node-type init))])
           (cond
@@ -3682,13 +3915,14 @@
                      (hashtable-set! *number-names* read w)
                      (set! *borrowings* (cons r *borrowings*))
                      (loop (cdr bindings)
-                           (cons (cons* name w type) vars)
+                           (cons (unsaid! (cons* name w type) b vars) vars)
                            (cons r sets)))
                    (let* ([wat-name (new-local! name type)]
                           [value (or value
                                      (and (come-again?) (zero-of type)))])
                      (loop (cdr bindings)
-                           (cons (cons* name wat-name type) vars)
+                           (cons (unsaid! (cons* name wat-name type) b vars)
+                                 vars)
                            (if value
                                (cons `(local.set ,(set-of! wat-name) ,value)
                                      sets)
@@ -3826,6 +4060,14 @@
         t
         hint)))
 
+;; Refuses an or that is one branch, where the other is a place.
+(define (or-of-places form n other)
+  (when (and (eq? (node-type n) 'i32) (place? (node-type other))
+             (eq? (own-head (branch-last form)) 'or))
+    (schwa-error "if: its branches are i32 and ~a: (or a b) is 1 or 0, and \
+                  (some-or a b) is the place a, or b where a is none"
+                 (type-label (node-type other)))))
+
 ;; An if of a test that is made already, and of its branches, one or
 ;; two. `yes` is what the first branch has in scope: more than the
 ;; second by a name, where the test gave one (if-some).
@@ -3840,7 +4082,10 @@
                    'void))
       (let* ([a (if-branch (car rest) #f yes hint)]
              [b (if-branch (cadr rest) #t vars (branch-hint a hint))]
-             [t (branch-type a b hint)])
+             [t (begin
+                  (or-of-places (car rest) a b)
+                  (or-of-places (cadr rest) b a)
+                  (branch-type a b hint))])
         (if (valued? t)
             (make-node `(if (result ,@(result-types t)) ,test
                             (then ,@(tail-forms a t "if"))
@@ -5487,8 +5732,9 @@
  (lambda (t)
    (hashtable-set! *special* (sym t ".load")
                    (lambda (form vars hint)
-                     (make-node (node-wat (ex (cons 'v128.load (cdr form))
-                                              vars hint))
+                     (make-node (node-wat (ex-pair (cons 'v128.load
+                                                         (cdr form))
+                                                   vars hint))
                                 t))))
  lanes-types)
 
@@ -5632,10 +5878,31 @@
 ;; those around the set, or of a jump back to a loop, those where the
 ;; loop begins, as the jump leaves the forms that gave more.
 (define (ex-given b value vars scope who)
-  (let* ([n (ex value vars (cddr b))]
-         [w (co n (cddr b) who)])
-    (fits-names! b scope (node-type n) vars)
-    w))
+  (let ([n (ex value vars (cddr b))])
+    (unsaid-given! who (cddr b) (node-type n) value vars)
+    (when (and (narrower? (cddr b) (node-type n)) (unsaid? b))
+      (schwa-error "~a wants ~a, has ~a~a" who (cddr b) (node-type n)
+                   (unsaid-text b (cddr b) (node-type n))))
+    (maybe-given! who b vars (node-type n))
+    (let ([w (co n (cddr b) who)])
+      (fits-names! b scope (node-type n) vars)
+      w)))
+
+;; Refuses what may be none, of a type t, for a name of a variable that
+;; is a place in there as a test found: says so, and which variable.
+(define (maybe-given! who b vars t)
+  (when (and (place? t) (place-maybe? t) (eq? (cddr b) (place-sure t)))
+    (let ([of (find (lambda (v) (and (eq? (cadr v) (cadr b))
+                                     (eq? (cddr v) t)))
+                    vars)])
+      (when of
+        (let* ([name (id-name (car of))] [same? (eq? name who)])
+          (schwa-error "~a wants ~a, has ~a: a test found ~a to be a place \
+                        here~a, and (while-some (~a ~a step) ...) goes on \
+                        until there is none"
+                       who (type-label (place-sure t)) (type-label t) name
+                       (if same? "" (format ", and ~a is that variable" who))
+                       (if same? 'x who) name))))))
 
 ;; Sets a variable or a global by its name.
 (define (ex-set-name place value vars)
@@ -5854,6 +6121,14 @@
          ;; a whole number that (i32 x) or (i64 x) gave a type is known
          ;; too, and is the number here
          [(lit? (untyped n #f)) (lit-value (untyped n #f))]
+         [(and (equal? who "a constant") (pair? (node-wat n))
+               (memq (car (node-wat n)) '(f32.const f64.const)))
+          (schwa-error "~a has a type, and a constant's number has none: it \
+                        is of the type that it is used as"
+                       (short-form form))]
+         [(equal? who "a constant")
+          (schwa-error "~a must be known as the module is built"
+                       (short-form form))]
          [else
           (schwa-error
            "~a must be known as the module is built, and ~a isn't"
@@ -6433,7 +6708,7 @@
       (schwa-error "^ takes a place, and is given ~a" (type-label t)))
     (when (thing-layout (place-of t))
       (schwa-error "^: ~a is a place of a record, which is read by its \
-                    fields"
+                    fields, and copied whole by memory.copy"
                    (type-label t)))
     (when (tvar? (place-of t)) (any-not-known (tvar-name (place-of t))))
     (when (place-maybe? t) (not-for-place '^ t))
@@ -6558,6 +6833,8 @@
 ;; compares in two variables, and says here which, and their type.
 (define *tee-form* #f)
 (define *tee* #f)
+;; whether that form is the difference of a check-near
+(define *tee-near* #f)
 (define *teed* #f)                      ; (type first second)
 
 ;; Whether the function whose code is worked out is a test's own, as
@@ -6577,16 +6854,31 @@
 ;; check:type which type they are, 1 to 4 for i32, i64, f32 and f64. A
 ;; test that passes returns 0. In any other function that string would
 ;; be the function's result, and as a number a truth: it is refused.
+;;
+;; Of (check-near a b eps) the prelude writes (check (< (abs (- a b)) eps)
+;; (check-near a b eps)): it says that, and leaves a and b, with 8 more in
+;; check:type.
 (define-special (check form vars hint)
+  (unless (and (pair? (cdr form))
+               (or (null? (cddr form))
+                   (and (null? (cdddr form)) (pair? (caddr form))
+                        (id? (car (caddr form)))
+                        (eq? (id-name (car (caddr form))) 'check-near))))
+    (schwa-error "it is (check form)"))
   (unless (in-test?)
     (schwa-error "check stands in a (test name form ...), and ends it: \
                   a function that a test calls returns a truth, and the \
                   test checks that"))
   (let* ([line (or (inner-line *cur-forms*) 0)]
          [test-form (cadr form)]
+         [near (and (pair? (cddr form)) (caddr form))]
          [said (string-append (if (zero? line) "" (format "line ~a: " line))
-                              (short-form test-form))]
-         [test (fluid-let ([*tee-form* test-form] [*teed* #f])
+                              (short-form (or near test-form)))]
+         [test (fluid-let ([*tee-form*
+                            ;; the -, in (< (abs (- a b)) eps)
+                            (if near (cadr (cadr test-form)) test-form)]
+                           [*tee-near* (and near #t)]
+                           [*teed* #f])
                  (let ([test (untyped (ex `(not ,test-form) vars 'i32) #t)])
                    (cons test *teed*)))]
          [teed (and (cdr test) (lookup 'check:type) (cdr test))]
@@ -6610,9 +6902,10 @@
                              '())
                        ,@(if teed
                              `((set! check:type
-                                     ,(cadr (assq (car teed)
-                                                  '((i32 1) (i64 2) (f32 3)
-                                                    (f64 4))))))
+                                     ,(+ (if near 8 0)
+                                         (cadr (assq (car teed)
+                                                     '((i32 1) (i64 2) (f32 3)
+                                                       (f64 4)))))))
                              '())
                        (return (i32 ,said))))])
     (if (lit? test)
@@ -6657,6 +6950,10 @@
        (fluid-let ([*cur-forms* (cons form *cur-forms*)]
                    [*macro-deep* (+ *macro-deep* 1)])
          (define-form! (form->datum (macro-expand m form))))]
+      [(hashtable-ref *outside* *cur-where* #f)
+       => (lambda (said)
+            (schwa-error "~a is not a definition: ~a" (short-form form)
+                         said))]
       [else (schwa-error "~a is not a definition~a" (short-form form)
                          (meant head wants-definition '()))])))
 
@@ -6700,7 +6997,12 @@
 ;; any value is wanted, as a jump can.
 (define (parse-result rest)
   (if (and (pair? rest) (eq? (car rest) '->) (pair? (cdr rest)))
-      (values (result-type (cadr rest)) (cddr rest))
+      (let ([type (result-type (cadr rest))] [body (cddr rest)])
+        (when (and (pair? body) (symbol? (cadr rest))
+                   (memq (car body) '(i32 i64 f32 f64)))
+          (schwa-error "several results are a list, -> (~a ~a)"
+                       (short-form (cadr rest)) (short-form (car body))))
+        (values type body))
       (values #f rest)))
 
 ;; Returns what a function returns, from what is written after its ->:
@@ -6711,7 +7013,8 @@
     [(null? x) #f]
     ;; (ref x) is one type, and not two; and so is a place's, (@ x)
     [(and (pair? x)
-          (or (named? (car x) 'ref) (place-form? x)))
+          (or (named? (car x) 'ref) (named? (car x) 'values)
+              (place-form? x)))
      (resolve-type x)]
     [(and (pair? x) (list? x))
      (if (null? (cdr x))
@@ -7304,7 +7607,11 @@
 ;; (const name value) names a number or a string that is known as the
 ;; module is built.
 (define-definer (const form)
-  (want-parts form 2 2 "(const name value)")
+  (want-parts form 2 2
+              (if (> (length form) 3)
+                  "(const name value): its number is of the type that it \
+                   is used as"
+                  "(const name value)"))
   (let* ([k (make-konst (cadr form) #f *lib*)]
          ;; what is made of a place is a place: of a buffer or data
          [typed! (lambda ()
@@ -7581,13 +7888,27 @@
        (let ([t (place-type-of type)])
          (and (not (place-memory t)) t))))
 
+;; The layout that data is of, (data names layout (value ...) ...); or #f.
+(define (data-layout type)
+  (and (id? type) (not (assq type data-kinds))
+       (let ([d (lookup type)])
+         (and d (layout-def? d)
+              (begin
+                (when (pair? (layout-params d)) (takes-types d))
+                d)))))
+
 ;; How data of a type is written, one of data-kinds: a number's, or an
 ;; address's where the data is of places.
 (define (data-kind type)
   (or (and (data-held type) (assq 'i32 data-kinds))
       (and (symbol? type) (assq type data-kinds))
-      (schwa-error "data is of u8, i8, u16, i16, i32, i64, f32 or f64, or \
-                    of (@ type)")))
+      (schwa-error "data is of u8, i8, u16, i16, i32, i64, f32 or f64, of \
+                    (@ type), or of a layout")))
+
+;; How many bytes one value of data of a type is.
+(define (data-unit type)
+  (let ([l (data-layout type)])
+    (if l (layout-def-size l) (cadr (data-kind type)))))
 
 ;; A value of data that holds places of a type, as the address that it
 ;; is: a string, none, or a place that is known as the module is built.
@@ -7607,12 +7928,105 @@
     [*const-type* (wants *const-type*) x]
     [else (lit->wat x held) x]))
 
+;; Writes a value of data, which is no place, where it is to be: `kind`
+;; is one of data-kinds.
+(define (data-number! form kind bv at placed?)
+  (let ([x (const-value form "data")])
+    ((cddr kind) bv at
+     (cond
+       [(not (string? x)) x]
+       [(not (eq? (car kind) 'i32))
+        (schwa-error "a string in data is its address, an i32")]
+       [placed? (intern-string! x)]
+       [else (raise later)]))))
+
+;; Writes one thing of a record, which is of a field of the type that
+;; `gives` is a place of: a record in it, a place or a number. Returns
+;; whether it holds an address.
+(define (data-thing! form gives who bv at placed?)
+  (let ([of (place-of gives)])
+    (cond
+      [(applied? of)
+       (schwa-error "~a is of a layout that takes types, and data has no \
+                     record of one"
+                    who)]
+      [(layout-def? of) (data-record! form of bv at placed?)]
+      [(place? of)
+       (bytevector-u32-set! bv at
+                            (mod (held-value (const-value form "data") of
+                                             placed?)
+                                 (expt 2 32))
+                            'little)
+       #t]
+      [(not (assq of data-kinds))
+       (schwa-error "~a is a vector, and data has none" who)]
+      [else (data-number! form (assq of data-kinds) bv at placed?) #f])))
+
+;; Writes a record of data, a list of what each of its fields holds, in
+;; the layout's order; what a field of several holds is a list too.
+;; Returns whether it holds an address.
+(define (data-record! form l bv at placed?)
+  (let* ([ops (reverse (hashtable-ref *layout-ops* l '()))]
+         [count (length ops)])
+    ;; one that is short of a value, or has one more, is where that is
+    (fluid-let ([*cur-forms* (if (and (pair? form) (list? form))
+                                 (cons form *cur-forms*)
+                                 *cur-forms*)])
+      (unless (and (list? form) (= (length form) count))
+        (schwa-error "a record of ~a in data is a list of its ~a ~a~a"
+                     (layout-def-name l) count
+                     (if (= count 1) "field" "fields, in their order")
+                     (if (and (pair? form) (list? form))
+                         ""
+                         (string-append ", and not " (short-form form)))))
+      (let each ([ops ops] [values form] [address? #f])
+        (if (null? ops)
+            address?
+            (let* ([op (car ops)]
+                   [who (op-name op)]
+                   [to (+ at (hashtable-ref *field-offsets* op 0))]
+                   [gives (cdr (hashtable-ref *field-places* op #f))]
+                   [several (hashtable-ref *field-counts* op #f)]
+                   [value (car values)]
+                   [here?
+                    (if (not several)
+                        (data-thing! value gives who bv to placed?)
+                        (begin
+                          (unless (and (list? value)
+                                       (= (length value) several))
+                            (schwa-error "~a in data is a list of ~a: ~a"
+                                         who several (short-form value)))
+                          (let next ([value value] [to to] [here? #f])
+                            (if (null? value)
+                                here?
+                                (let ([one? (data-thing! (car value) gives
+                                                         who bv to placed?)])
+                                  (next (cdr value) (+ to (place-size gives))
+                                        (or one? here?)))))))])
+              (each (cdr ops) (cdr values) (or here? address?))))))))
+
 ;; Returns the bytes of (word name type value ...): the values one
 ;; after another, each as its type has it.
 ;; A value that is a string is its address, in data that is in memory:
 ;; `placed?` says that memory may be placed now, and else such data is
 ;; refused by raising `later`.
 (define (data-bytes form placed?)
+  (cond
+    [(data-layout (caddr form))
+     => (lambda (l)
+          (let* ([size (layout-def-size l)]
+                 [bv (make-bytevector (* size (length (cdddr form))) 0)])
+            (let each ([values (cdddr form)] [at 0] [address? #f])
+              (if (null? values)
+                  ;; an address waits for memory
+                  (when (and address? (not placed?)) (raise later))
+                  (let ([here? (data-record! (car values) l bv at placed?)])
+                    (each (cdr values) (+ at size) (or here? address?)))))
+            bv))]
+    [else (data-values form placed?)]))
+
+;; The same of data whose values are numbers or places.
+(define (data-values form placed?)
   (let* ([kind (data-kind (caddr form))]
          [held (data-held (caddr form))]
          [size (cadr kind)]
@@ -7642,11 +8056,12 @@
   (let ([held (data-held type)])
     (cond [held (at-type held #f)]
           [(and (symbol? type) (assq type word-sizes)) (at-type type #f)]
+          [(data-layout type) => (lambda (l) (at-type l #f))]
           [else #f])))
 
 ;; (data name type value ...) places the values in memory, one after
 ;; another, each as its type (u8, i8, u16, i16, i32, i64, f32 or f64)
-;; has it; name is
+;; has it, a record as a list of what its fields hold; name is
 ;; their address. Data of a place's type, (data names (@ str) "one"
 ;; "two"), is the addresses of what its values are: strings, none where
 ;; the type may be, and places that are known as the module is built.
@@ -7655,6 +8070,15 @@
 
 (define-definer (data form)
   (want-parts form 2 #f "(data name type value ...)")
+  ;; a row of numbers, whose type was written as the place of one
+  (let ([type (caddr form)] [values (cdddr form)])
+    (when (and (pair? values) (pair? type) (list? type)
+               (named? (car type) '@) (= (length type) 2)
+               (memq (cadr type) '(u8 i8 u16 i16 i32 i64 f32 f64))
+               (number? (car values)) (not (eqv? (car values) 0)))
+      (schwa-error "a number written out is no place: numbers in a row are \
+                    (data ~a ~a ...)"
+                   (short-form (cadr form)) (short-form (cadr type)))))
   ;; data that holds a string's address, or anything else that waits
   ;; for memory, is worked out when it is placed itself: read then in
   ;; the library and at the place where the data is, as a constant is,
@@ -7686,8 +8110,7 @@
                (noted (static-data! bv 16) bv)))))
     (def! (cadr form) k)
     (hashtable-set! *data-sizes* k
-                    (* (cadr (data-kind (caddr form)))
-                       (length (cdddr form))))
+                    (* (data-unit (caddr form)) (length (cdddr form))))
     ;; its name is the place of the first of them
     (when type (hashtable-set! *konst-types* k type))))
 
@@ -7797,8 +8220,16 @@
 ;; (test name form ...) defines a function that the module exports as
 ;; "test:name". It returns 0 if every check in it holds, or else what
 ;; the first that doesn't says (check).
+(define (want-test-name form)
+  (unless (symbol? (cadr form))
+    (schwa-error "it is (test name form ...)~a"
+                 (if (string? (cadr form))
+                     ", and its name is a symbol, no string"
+                     ""))))
+
 (define-definer (test form)
   (want-parts form 1 #f "(test name form ...)")
+  (want-test-name form)
   (check-globals!)
   (let ([f (sym "test:" (cadr form))])
     (def-func! f '() (append '(-> i32) (cddr form) '(0)))
@@ -7807,7 +8238,8 @@
 ;; (test-trap name form ...) defines a test that passes by trapping: the
 ;; module exports it as "trap:name", and it must not return.
 (define-definer (test-trap form)
-  (want-parts form 1 #f "(test-trap name form ...)")
+  (want-parts form 1 #f "(test name form ...)")
+  (want-test-name form)
   (check-globals!)
   (let ([f (sym "trap:" (cadr form))])
     (def-func! f '() (cddr form))
@@ -8054,6 +8486,8 @@
 ;; does to have the field by a word of its own.
 (define *field-makers* (make-eq-hashtable)) ; a field's operator ->
                                             ; (make . the place's type)
+(define *field-counts* (make-eq-hashtable)) ; that of a field of several ->
+                                            ; how many
 (define *layout-ops* (make-eq-hashtable))   ; a layout -> its fields'
                                             ; operators, the last first
 (define (field! who self at gives make)
@@ -8064,6 +8498,11 @@
     (hashtable-set! *layout-ops* self
                     (cons op (hashtable-ref *layout-ops* self '())))
     (def! who op)))
+
+;; Says that the field that a layout was just given is of so many.
+(define (several! self n)
+  (hashtable-set! *field-counts* (car (hashtable-ref *layout-ops* self #f))
+                  n))
 
 ;; A layout that begins as its base does has the base's fields by its
 ;; own name too, fn.kind of def.kind: each the operator that the
@@ -8082,6 +8521,8 @@
                  [made (hashtable-ref *field-makers* (car ops) #f)])
             (field! who self (hashtable-ref *field-offsets* (car ops) 0)
                     (cdr made) (car made))
+            (let ([several (hashtable-ref *field-counts* (car ops) #f)])
+              (when several (several! self several)))
             (each (cdr ops) (cons who names)))))))
 
 (define (layout-fields! name self fields from align before)
@@ -8154,6 +8595,7 @@
                                      (part-place p self who at
                                                  (part-gives p self t)))
                                    #f *lib*)))
+                (several! self n)
                 (loop (cdr fields) (+ at (* n (place-size t))) (max most to)
                       (cons who names))))]
            [place
@@ -8420,7 +8862,12 @@
       (fn-wat-set!
        f
        (cond
-         [(not result) (stmt-forms body "the function")]
+         [(not result)
+          (when (leaves? body)
+            (schwa-error "the function: a value of type ~a is left unused: \
+                          drop it, or say -> ~a after the parameters"
+                         (leaves-text body) (leaves-text body)))
+          (stmt-forms body "the function")]
          [(not (eq? result 'never))
           (tail-forms body result "the function")]
          ;; a function that never returns must end by going elsewhere

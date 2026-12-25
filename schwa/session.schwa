@@ -1075,9 +1075,14 @@
 (func (same-konst? [old (@ konst)] [new (@ konst)]) -> i32
   (when (!= (konst.born old) (konst.born new)) (return 0))
   (case (konst.born new)
-    [(konst-buffer) (= (konst.size old) (konst.size new))]
+    ;; what they hold is of one type: of a layout that is another now,
+    ;; the same bytes are another record
+    [(konst-buffer)
+     (and (= (konst.size old) (konst.size new))
+          (= (konst.type old) (konst.type new)))]
     [(konst-data)
-     (and (or (= (konst.pending old) none) (= (konst.state old) konst-ready))
+     (and (= (konst.type old) (konst.type new))
+          (or (= (konst.pending old) none) (= (konst.state old) konst-ready))
           ;; data that holds a string's address is worked out now, as
           ;; the old was placed: a string of the same bytes is where it
           ;; was
@@ -1087,6 +1092,7 @@
     [else
      (and (= (konst.state old) konst-ready) (= (konst.state new) konst-ready)
           (= (konst.what old) (konst.what new))
+          (= (konst.type old) (konst.type new))
           (if (= (konst.what new) what-string)
               (str=? ((@ str) (i32 (konst.value old)))
                      ((@ str) (i32 (konst.value new))))
@@ -1201,7 +1207,9 @@
                (field.type new))
             ;; several of a thing, which are read by a place of one
             (= (field.gives (sure-is field old))
-               (field.gives new)))]
+               (field.gives new))
+            (= (field.count (sure-is field old))
+               (field.count new)))]
       [(new layout-def)
        (and (= (layout-def.size (sure-is layout-def old))
                (layout-def.size new))
@@ -2295,7 +2303,7 @@
   (let ([kept (loads-keep l)])
     (try
       (while specs
-        (import! l (form-car specs) 0)
+        (import! l (form-car specs) 0 0)
         (in-lib! l)
         (set! specs (form-cdr specs)))
       (catch (mistake message path line)
@@ -3342,7 +3350,7 @@
           (when (map-has? wider (vec-i32 (lib.imports u) (+ k 1)))
             (set! came 1)
             (in-lib! u)
-            (import! u ((@? form) (vec-i32 (lib.imports u) k)) 0)))
+            (import! u ((@? form) (vec-i32 (lib.imports u) k)) 0 1)))
         ;; which are noted already
         (vec-shorten! (lib.imports u) n)
         (when (and came (not (lib.session u)) (not (map-has? wider (i32 u))))
@@ -3436,7 +3444,11 @@
   [lib (@ lib)]
   [scope (@ (map i32))] [scoped (@ (map i32))]
   [exports (@ (map i32))] [exported (@ (map i32))]
-  [imports (@ (vec i32))] [uses (@ (vec i32))] [more (@ (vec i32))])
+  [imports (@ (vec i32))] [uses (@ (vec i32))] [more (@ (vec i32))]
+  ;; the names that go before an import's, or are neither's: as they were
+  [own (@ (map i32))] [owned (@ (map i32))]
+  [listed (@ (map i32))] [names (@ (map i32))]
+  [both (@ (map i32))] [twice (@ (map i32))])
 
 (func (map-copy [m (@ (map i32))]) -> (@ (map i32))
   (let ([out (map-of scratch i32)])
@@ -3478,6 +3490,12 @@
     (set! (saved-lib.imports k) (words-kept (lib.imports l)))
     (set! (saved-lib.uses k) (words-kept (lib.uses l)))
     (set! (saved-lib.more k) (words-kept (lib.more l)))
+    (set! (saved-lib.own k) (lib.own l))
+    (set! (saved-lib.owned k) (map-copy (lib.own l)))
+    (set! (saved-lib.listed k) (lib.listed l))
+    (set! (saved-lib.names k) (map-copy (lib.listed l)))
+    (set! (saved-lib.both k) (lib.both l))
+    (set! (saved-lib.twice k) (map-copy (lib.both l)))
     (vec-push-i32! saved (i32 k))))
 
 (func (restore! [saved (@ (vec i32))])
@@ -3489,7 +3507,11 @@
             (map-as! (saved-lib.exports k) (saved-lib.exported k)))
       (words-set! (lib.imports l) (saved-lib.imports k))
       (words-set! (lib.uses l) (saved-lib.uses k))
-      (words-set! (lib.more l) (saved-lib.more k)))))
+      (words-set! (lib.more l) (saved-lib.more k))
+      (set! (lib.own l) (map-as! (saved-lib.own k) (saved-lib.owned k)))
+      (set! (lib.listed l)
+            (map-as! (saved-lib.listed k) (saved-lib.names k)))
+      (set! (lib.both l) (map-as! (saved-lib.both k) (saved-lib.twice k))))))
 
 ;; Has a vector of words be as another is.
 (func (words-set! [v (@ (vec i32))] [as (@ (vec i32))])
@@ -3740,6 +3762,9 @@
       (map-put! scope (map-key-at defs i) (map-value-at defs i))
       (set! i (map-next defs (+ i 1))))
     (set! (lib.scope l) scope)
+    (set! (lib.own l) (map-of c-who i32))
+    (set! (lib.listed l) (map-of c-who i32))
+    (set! (lib.both l) (map-of c-who i32))
     (vec-shorten! (lib.imports l) 0)
     (vec-shorten! (lib.uses l) 0)
     (vec-shorten! (lib.internals l) 0)))
@@ -3803,8 +3828,12 @@
           ;; what its definitions say to export they say again
           (vec-shorten! (lib.more l) 0))
         (when again (imports-anew! l))
+        (let ([forms (loading.forms e)])
+          (while forms
+            (own-names! l (form-car forms))
+            (set! forms (form-cdr forms))))
         (each-import (loading.clauses e) (spec)
-          (import! l spec line)
+          (import! l spec line 1)
           (in-lib! l)
           (in-file! path))
         (when (and again (reaches? l l (map-of c-who i32)))
@@ -3856,7 +3885,7 @@
     ;; would
     (let ([e ((@ loading) (vec-i32 files (- (vec-count files) 1)))])
       (when (and (!= (loading.lib e) was) (called-late? (loading.lib e)))
-        (import! was (loading.name e) 0)
+        (import! was (loading.name e) 0 0)
         (in-lib! session)))))
 
 ;; Whether a library exports a name that it didn't, by the table `had`.

@@ -45,6 +45,11 @@
                           (told "a piece is taken"
                                 (and (= (file-take h piece n) n)
                                      (str-is? text piece n)))))
+      (memory.fill piece 0 n)
+      (set! well (bit-and well
+                          (told "a piece is taken from a place"
+                                (and (= (file-take-from h (i64 n) piece n) n)
+                                     (str-is? text piece n)))))
       (drop (file-close h)))
     (set! well (bit-and well
                         (told "its folder is listed"
@@ -53,6 +58,13 @@
                                            (str=? (listed.name (folder-at f 0))
                                                   "text")))
                                 (else 0)))))
+    (set! well (bit-and well
+                        (told "a folder is made, and named"
+                              (and (folder-make (up "out/high/in/it"))
+                                   (= (file-rename (up "out/high/in/it")
+                                                   (up "out/high/it")) 0)
+                                   (= (file-size (up "out/high/it")) -1)
+                                   (= (file-error) is-a-folder)))))
     (memory.fill noise 0 (* 4 8))
     (drop (host-random ((@ u8) noise) (* 4 8)))
     (set! well (bit-and well

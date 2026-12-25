@@ -1,12 +1,14 @@
 ;;; ggg/program.schwa — a program that is run from a command line: what
 ;;; such a module is to its host, as the shell is for one with a screen.
 ;;; It is run with arguments, does its work, and returns a status, 0 for
-;;; success. tools/run.mjs runs one under Node.
+;;; success. tools/run.mjs runs one under Node; and the host in C, one
+;;; that computes on the GPU (ggg/gpu.schwa), with no window.
 
 (library (ggg program)
   (layer 50)
-  (import (ggg heap) (ggg base) (ggg host) (ggg args))
-  (export main arg-count arg program-built))
+  (import (ggg heap) (ggg base) (ggg host) (ggg args)
+          (only (ggg decimal) read-number read-int))
+  (export main arg-count arg arg-named arg-f64 arg-i32 program-built))
 
 ;; What the program does: a library above defines it, and returns the
 ;; program's status.
@@ -14,7 +16,42 @@
 
 (expose "main" main)
 
-;; What it was run with: arg-count and arg (ggg/args.schwa).
+;; What it was run with: arg-count, arg and arg-named (ggg/args.schwa).
+;; And a number by its name: (arg-f64 "rate" 48000.0) is what follows
+;; rate= among the arguments, or 48000 where none begins so. What follows
+;; and is no number, `rate=48k`, stops the program, which says so: it
+;; would else run on with another number than was meant.
+(func (arg-f64 [name (@ str)] [other f64]) -> f64
+  (if-some (s (arg-named none name))
+    (then
+      (let ([at (str-bytes s)]
+            [end (+ at (str-len s))]
+            [(x stop) (read-number at end)])
+        (when (or (= stop at) (!= stop end)) (no-number name s))
+        (mem-free none (i32 s) (str-room (str-len s)))
+        x))
+    (else other)))
+
+;; The same of a whole number.
+(func (arg-i32 [name (@ str)] [other i32]) -> i32
+  (if-some (s (arg-named none name))
+    (then
+      (let ([at (str-bytes s)]
+            [end (+ at (str-len s))]
+            [(x stop) (read-int at end)])
+        (when (or (= stop at) (!= stop end) (!= x (i64 (i32 x))))
+          (no-number name s))
+        (mem-free none (i32 s) (str-room (str-len s)))
+        (i32 x)))
+    (else other)))
+
+(func (no-number [name (@ str)] [s (@ str)])
+  (host-log (string-of (str name) "=" (str s)
+                       ": that is no number for " (str name)))
+  (argument-that-is-no-number))
+
+(func (argument-that-is-no-number) -> never
+  (unreachable))
 
 ;; What the host says the program was built of, as a string in memory
 ;; that `who` gives: a binary of the machine's says the commit that it

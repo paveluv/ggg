@@ -348,3 +348,37 @@ nowhere is not defined
   in (nowhere 1)
 > (more seven)
 64
+> (layout cell [a i32] [b u8])
+defined cell.a, cell.b, cell
+> (data cells cell (1 2) (3 4))
+redefined cells
+begun again: from
+> (buffer room cell 2)
+defined room
+> (func (second) -> i32 (cell.b (+ cells 1)))
+defined second
+cpu-only: second (goes to the module's own memory)
+> (second)
+4
+> (layout cell [a i32] [b u8] [c u8])
+then cells no longer builds:
+a record of cell in data is a list of its 3 fields, in their order
+  in (1 2)
+> (second)
+4
+> (layout cell [b u8] [a i32])
+redefined cell.b, cell.a, cell
+begun again: cells, room, from
+recompiled: second
+> (second)
+3
+> (cell.a room)
+0
+> (data signs u8 200)
+defined signs
+> (^ signs)
+200
+> (data signs i8 -56)
+redefined signs
+> (^ signs)
+-56

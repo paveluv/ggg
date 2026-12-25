@@ -6,12 +6,38 @@
 // nothing, so that a module that draws can still be run for what it
 // computes.
 
-import { closeSync, openSync, readSync, statSync, unlinkSync, writeFileSync,
-  writeSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
+  renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { availableParallelism, constants } from 'node:os';
-import { Worker } from 'node:worker_threads';
+import { setFlagsFromString } from 'node:v8';
+import { isMainThread, Worker } from 'node:worker_threads';
 import { listInto } from '../js/ggg-file.js';
 import { netBridge } from './node-net.mjs';
+
+// V8 has a thread that compiles JavaScript while the program runs. In Node
+// 26 that thread may wait for the main one as Node ends, and Node for it:
+// a program that has done its work and written it then never ends, of some
+// programs every other run, most of them with threads. So V8 does without
+// that thread here: what it would compile, a host's few functions, is
+// compiled where it is called.
+if (isMainThread) setFlagsFromString('--no-concurrent-sparkplug');
+
+// Compiles the module in a file. A file that can't be read, or that has no
+// module in it, is an error that says so in a line.
+export async function moduleOf(path) {
+  let bytes;
+  try {
+    bytes = readFileSync(path);
+  } catch (e) {
+    throw new Error(e.code === 'ENOENT' ? `no such file: ${path}`
+      : `${path} can't be read: ${e.message}`);
+  }
+  try {
+    return await WebAssembly.compile(bytes);
+  } catch (e) {
+    throw new Error(`${path} is no module: ${e.message}`);
+  }
+}
 
 // Returns the memory that a module asks to be given, or undefined if the
 // module makes its own. Such a module says the memory's pages in a
@@ -33,7 +59,7 @@ const KINDS = {
   ENOENT: 2, EACCES: 3, EPERM: 3, EROFS: 3, EISDIR: 4, ENOTDIR: 5,
   ENOSPC: 6, EDQUOT: 6, EMFILE: 7, ENFILE: 7, EPIPE: 8,
   EBADF: 9, ENAMETOOLONG: 10, EBUSY: 11, ETXTBSY: 11, EIO: 12,
-  EFBIG: 13,
+  EFBIG: 13, EEXIST: 14, ENOTEMPTY: 14,
 };
 
 // How much of a file is read at once, on its way to the module's memory.
@@ -147,6 +173,16 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
     writeAll(1, line);
   }
 
+  // How many bytes there are of a file, by what the system says of it,
+  // or -1: of what is there and is no file to read, of which the system
+  // has nothing to say.
+  function sized(stat) {
+    if (stat.isFile()) return stat.size;
+    failure = stat.isDirectory() ? 4 : 1;
+    code = 0;
+    return -1;
+  }
+
   const net = netBridge(memory, string);
   const groups = {
     host: {
@@ -171,15 +207,8 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       size(path) {
         const name = string(path);
         try {
-          const stat = statSync(name);
-          if (stat.isFile()) {
-            return stat.size <= 0x7fffffff ? stat.size : failed(EFBIG);
-          }
-          // what is there is no file to read: of which the system has
-          // nothing to say
-          failure = stat.isDirectory() ? 4 : 1;
-          code = 0;
-          return -1;
+          const size = sized(statSync(name));
+          return size <= 0x7fffffff ? size : failed(EFBIG);
         } catch (e) {
           return failed(e);
         }
@@ -233,6 +262,24 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
           return e.code === 'ENOENT' ? 0 : failed(e);
         }
       },
+      rename(from, to) {
+        const [was, is] = [string(from), string(to)];
+        try {
+          renameSync(was, is);
+          return 0;
+        } catch (e) {
+          return failed(e);
+        }
+      },
+      'make-folder'(path) {
+        const name = string(path);
+        try {
+          mkdirSync(name);
+          return 0;
+        } catch (e) {
+          return failed(e);
+        }
+      },
       // the names in a folder, as the host in JavaScript lists them
       list: (path, at, bytes) => listInto(memory(), string(path), at, bytes),
       error: () => failure,
@@ -241,7 +288,7 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       // worker shares: 1, 2 and 3 are the standard input, output and
       // error.
       open(path, how) {
-        const flags = ['r', 'w', 'a'][how];
+        const flags = ['r', 'w', 'a', 'wx'][how];
         if (!flags) return failed(EINVAL);
         const name = string(path);
         try {
@@ -261,6 +308,33 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
             if (e.code === 'EOF') return 0;
             if (!later(e)) return failed(e);
           }
+        }
+      },
+      // Of a place in the file, a BigInt. One below 0 would be to Node
+      // where the last read ended.
+      'take-from'(h, from, at, n) {
+        if (h < 1) return failed(EBADF);
+        if (from < 0n) return failed(EINVAL);
+        const to = bytes(at, n);
+        let got = 0;
+        while (got < n) {
+          try {
+            const more = readSync(h - 1, to, got, n - got, from + BigInt(got));
+            if (more === 0) break;
+            got += more;
+          } catch (e) {
+            if (e.code === 'EOF') break;
+            if (!later(e)) return failed(e);
+          }
+        }
+        return got;
+      },
+      'how-long'(h) {
+        if (h < 1) return failed(EBADF);
+        try {
+          return sized(fstatSync(h - 1));
+        } catch (e) {
+          return failed(e);
         }
       },
       put(h, at, n) {

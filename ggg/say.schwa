@@ -1,0 +1,18 @@
+;;; ggg/say.schwa — a line written to the host's log, of parts: what a
+;;; program says as it goes, and what one looks at to find a mistake.
+;;;
+;;;   (say "row " (int i 4) ": " (str (fixed-string x 2)))
+;;;
+;;; The parts are string-of's (ggg/base.schwa), and what they and the line
+;;; took of the frame is taken back once it is written: so it may be said
+;;; in a loop of any length, where (host-log (string-of ...)) would fill
+;;; the frame. It is a library of its own, so that a file which has a
+;;; `say` of its own need not leave this one out.
+
+(library (ggg say)
+  (layer 10)
+  (import (ggg base) (ggg host))
+  (export say))
+
+(macro (say part ...)
+  (with-frame (host-log (string-of part ...))))

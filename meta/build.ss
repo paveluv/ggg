@@ -10,7 +10,8 @@
 ;;; the module's name are the compiler in schwa's too, and may be one,
 ;;; with + between them: with `names` the module says its variables'
 ;;; names, for a debugger, and with `checks` it is built to check itself
-;;; as it runs, for tests. A name that is such a word, or has a + in
+;;; as it runs, for tests; with `keep` the module that is there stays
+;;; until this one is made. A name that is such a word, or has a + in
 ;;; it, is taken for what it is built for, and the module's name is its
 ;;; file's.
 
@@ -23,7 +24,7 @@
       [else (loop (cdr chars) (cons (car chars) word))])))
 
 (define (word? word)
-  (or (member word '("wasm" "names" "checks")) (schwacs? word)))
+  (or (member word '("wasm" "names" "checks" "keep")) (schwacs? word)))
 
 ;; Whether a word is said as an option is elsewhere, as --checks is of
 ;; ./build program: here it is no name, and is refused as a word.
@@ -38,7 +39,7 @@
 (define (build-main args)
   (when (null? args)
     (display "usage: scheme --script meta/build.ss file.schwa [name] \
-              [names] [checks]\n")
+              [names] [checks] [keep]\n")
     (exit 2))
   (let* ([top (car args)]
          [named (and (pair? (cdr args))
@@ -49,16 +50,19 @@
          [words (apply append
                        (map words-of (if named (cddr args) (cdr args))))]
          [wat (format "out/~a.wat" name)]
-         [wasm (format "out/~a.wasm" name)])
-    ;; a module made before is no more: a build that fails leaves none,
-    ;; and so nothing runs what it was
-    (when (file-exists? wasm) (delete-file wasm))
+         [wasm (format "out/~a.wasm" name)]
+         [kept (member "keep" words)]
+         ;; what is made beside the one that is kept, and then has its name
+         [made (if kept (string-append wasm ".new") wasm)])
+    ;; a module made before is no more, unless it is to be kept: a build
+    ;; that fails leaves none, and so nothing runs what it was
+    (when (file-exists? made) (delete-file made))
     (load "meta/load.ss")
     (for-each
      (lambda (word)
        (unless (word? word)
          (schwa-error "the Chez compiler knows no ~a: a module is built \
-                       with names or checks"
+                       with names, checks or keep"
                       word))
        (when (schwacs? word)
          (printf "~a is schwac's, and does nothing here\n" word)))
@@ -73,7 +77,8 @@
     (unless (file-directory? "out") (mkdir "out"))
     (when (file-exists? wat) (delete-file wat))
     (call-with-output-file wat print-module)
-    (let ([size (assemble-file wat wasm)])
+    (let ([size (assemble-file wat made)])
+      (when kept (rename-file made wasm))
       (printf "~a: ~a bytes; ~a: ~a bytes of memory laid out\n" wasm size
               name *static-top*))))
 

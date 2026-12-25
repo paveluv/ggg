@@ -81,32 +81,43 @@ void own_write(Layer *of, uint32_t id, uint32_t at, const uint8_t *words,
   memcpy(to->at + (size_t)at * 4, words, (size_t)count * 4);
 }
 
-// A buffer's words, as they are now: the GPU has done all that it was
-// asked. Nothing comes of no buffer.
-void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
+// Reads a buffer's words, as they are now: the GPU has done all that it
+// was asked. Returns whether there are such words.
+bool own_take(Layer *of, uint32_t id, uint32_t at, uint32_t words,
+              uint8_t *to) {
   Buffer *from = &vk_own(of, id)->buffer;
   if (!from->buffer || words < 1
-      || ((uint64_t)at + words) * 4 > from->size) return;
+      || ((uint64_t)at + words) * 4 > from->size) return false;
+  size_t size = (size_t)words * 4;
+  // the few are read where they are; more of them the GPU copies to
+  // where the CPU reads them fast
+  Buffer back = { 0 };
+  bool copied = size > 1024
+    && vk_buffer(&back, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  if (copied) {
+    VkBufferCopy part = { (VkDeviceSize)at * 4, 0, size };
+    VkCommandBuffer commands = vk_begin();
+    vkCmdCopyBuffer(commands, from->buffer, back.buffer, 1, &part);
+    vk_run(commands);
+  }
+  memcpy(to, copied ? back.at : from->at + (size_t)at * 4, size);
+  vk_buffer_gone(&back);
+  return true;
+}
+
+// The same, given to the module with what else comes back. Nothing
+// comes of no buffer.
+void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
+  Buffer *from = &vk_own(of, id)->buffer;
+  if (!from->buffer || ((uint64_t)at + words) * 4 > from->size) return;
   Given one = { 0 };
   one.of = of;
   one.id = id;
   one.at = at;
   one.size = (size_t)words * 4;
   one.bytes = malloc(one.size);
-  // the few are read where they are; more of them the GPU copies to
-  // where the CPU reads them fast
-  Buffer back = { 0 };
-  bool copied = one.size > 1024
-    && vk_buffer(&back, one.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-  if (copied) {
-    VkBufferCopy part = { (VkDeviceSize)at * 4, 0, one.size };
-    VkCommandBuffer commands = vk_begin();
-    vkCmdCopyBuffer(commands, from->buffer, back.buffer, 1, &part);
-    vk_run(commands);
-  }
-  memcpy(one.bytes, copied ? back.at : from->at + (size_t)at * 4, one.size);
-  vk_buffer_gone(&back);
-  comes(one);
+  if (own_take(of, id, at, words, one.bytes)) comes(one);
+  else free(one.bytes);
 }
 
 // A level of a layer of a texture; nothing comes of no texture, or of

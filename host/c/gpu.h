@@ -95,6 +95,8 @@ uint32_t own_buffer(Layer *of, uint32_t words);
 void own_write(Layer *of, uint32_t id, uint32_t at, const uint8_t *words,
                uint32_t count);
 void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words);
+bool own_take(Layer *of, uint32_t id, uint32_t at, uint32_t words,
+              uint8_t *to);
 void own_read_texture(Layer *of, uint32_t id, uint32_t level, uint32_t slice);
 void own_free(Layer *of, uint32_t id);
 void own_bind(Layer *of, const char *name, uint32_t id);
@@ -180,6 +182,8 @@ const char *gpu_section(void);
 // What SDL is to know of the window as it makes it, for this GPU.
 uint64_t gpu_window(void);
 
+// With no window, NULL, the GPU is there to compute, and no frame is
+// drawn: a program has it so (window.c).
 bool gpu_begin(struct SDL_Window *window, uint32_t w, uint32_t h);
 void gpu_resize(uint32_t w, uint32_t h);
 // Whether a frame waits for the screen's next turn as it is shown, as

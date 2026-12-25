@@ -16,6 +16,10 @@
 ;;;   sizes    of each file of out/streams/sized its size, or why there is
 ;;;            none, its first four bytes, and its size as the folder's
 ;;;            list has it: files of 2 GB and more are among them
+;;;   places   a file read from places in it, one of them past 4 GB, and
+;;;            how long it is; folders made in out/streams/made, a file
+;;;            made only where there is none, and one given the name of
+;;;            another
 ;;;   yes      "y" and the end of a line until a write fails, and then
 ;;;            why it failed, to its error
 ;;;
@@ -133,6 +137,26 @@
   (why! "read a folder whole")
   (drop (file-write "out/streams/none/x" chunk 10))
   (why! "write a file in a folder that is not there")
+  (drop (file-open "out/streams/huge" open-new))
+  (why! "make a file that is there")
+  (drop (file-make-folder "tests"))
+  (why! "make a folder that is there")
+  (drop (file-make-folder "out/streams/none/x"))
+  (why! "make a folder in one that is not there")
+  (drop (folder-make "out/streams/huge"))
+  (why! "make a folder where a file is")
+  (drop (folder-make "out/streams/huge/x"))
+  (why! "make a folder in a file")
+  (drop (file-rename "out/streams/none" "out/streams/x"))
+  (why! "give what is not there a name")
+  (drop (file-take-from 4000 (i64 0) chunk 10))
+  (why! "read a place in a file that is not open")
+  (drop (file-end 4000))
+  (why! "how long a file is that is not open")
+  (let ([h (file-open "tests" open-read)])
+    (drop (file-end h))
+    (why! "how long a folder is")
+    (drop (file-close h)))
   (drop (file-put-str std-out "still so after a call that succeeds: "))
   (drop (file-close std-in))
   (drop (file-close std-out))
@@ -161,6 +185,60 @@
       0)
     (else (failed "list"))))
 
+(func (say [s (@ str)])
+  (drop (file-put-str std-out s)))
+
+;; Says what is at a place in a file: how many bytes came, and they.
+(func (say-from! [h i32] [from i64] [n i32])
+  (let ([got (file-take-from h from chunk n)])
+    (say (string-of (int got) " \""))
+    (when (> got 0) (drop (file-put std-out chunk got)))
+    (say "\"\n")))
+
+(func (places) -> i32
+  (let ([h (file-open "out/streams/far" open-read)]
+        [end (file-end h)])
+    (when (< h 4) (return (failed "open to read")))
+    (say-from! h (- end (i64 8)) 8)
+    (say-from! h (i64 2) 3)
+    ;; past the end, over it, at it, and before the beginning
+    (say-from! h (- end (i64 3)) 10)
+    (say-from! h end 10)
+    (say-from! h (+ end (i64 100)) 10)
+    (say-from! h (i64 -1) 10)
+    ;; and what is read on is where it was
+    (say (string-of (int (file-take h chunk 4)) " "))
+    (drop (file-put std-out chunk 4))
+    (let ([t (text-of none)])
+      (text-str! t ", of ")
+      (text-int! t end)
+      (text-byte! t 10)
+      (say (text->str none t)))
+    (drop (file-close h)))
+  (say (string-of "a pipe: " (int (i32 (file-end std-in))) " "
+                  (int (file-take-from std-in (i64 0) chunk 1)) "\n"))
+  (unless (folder-make "out/streams/made/of/several")
+    (return (failed "make folders")))
+  (unless (folder-make "out/streams/made/of/several/")
+    (return (failed "make a folder again")))
+  (unless (folder-make "out/streams/made//more/")
+    (return (failed "make a folder with a slash after it")))
+  (let ([h (file-open "out/streams/made/new" open-new)])
+    (when (< h 4) (return (failed "make a file")))
+    (unless (file-put-str h "new") (return (failed "write it")))
+    (drop (file-close h)))
+  (unless (file-save-bytes "out/streams/made/old" (str-span "old"))
+    (return (failed "write bytes")))
+  (say (string-of "again: " (int (file-open "out/streams/made/new" open-new))
+                  "\n"))
+  (when (< (file-rename "out/streams/made/new" "out/streams/made/old") 0)
+    (return (failed "give it a name")))
+  (say (string-of "old: " (str (some-or (file-string none
+                                                     "out/streams/made/old")
+                                        "none"))
+                  "; new: " (int (file-size "out/streams/made/new")) "\n"))
+  0)
+
 (func (yes) -> i32
   (while (file-put-str std-out "y\n"))
   (drop (file-put-str std-err (string-of "stopped: "
@@ -177,7 +255,8 @@
       [(str=? what "log") (log)]
       [(str=? what "why") (why)]
       [(str=? what "sizes") (sizes)]
+      [(str=? what "places") (places)]
       [(str=? what "yes") (yes)]
       [else (drop (file-put-str std-err "streams: cat, all, frames FILE, \
-log, why, sizes or yes\n"))
+log, why, sizes, places or yes\n"))
             64])))

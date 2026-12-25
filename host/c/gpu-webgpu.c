@@ -289,12 +289,13 @@ const char *gpu_layer_name(const Layer *of) {
 // Begins: a device with everything that the GPU has of what WebGPU
 // names, and the window's surface, of so many pixels: X11's, or
 // Wayland's, or on a Mac the layer of Metal's that SDL gives the
-// window. Returns whether there is a GPU to draw with.
+// window; or the device alone, with no window. Returns whether there is
+// a GPU, to draw with if there is a window.
 bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
 #ifdef __APPLE__
-  SDL_MetalView view = SDL_Metal_CreateView(shown);
+  SDL_MetalView view = shown ? SDL_Metal_CreateView(shown) : NULL;
   void *layer = view ? SDL_Metal_GetLayer(view) : NULL;
-  if (!layer) return false;
+  if (shown && !layer) return false;
 #else
   SDL_PropertiesID its = SDL_GetWindowProperties(shown);
   void *display = SDL_GetPointerProperty(
@@ -308,7 +309,7 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
     wayland = SDL_GetPointerProperty(
       its, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
   }
-  if (!display) return false;
+  if (shown && !display) return false;
 #endif
   // an instance that can wait for the GPU, if the library has one
   WGPUInstanceDescriptor at = { 0 };
@@ -340,7 +341,7 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
   wl.surface = wayland;
   on.nextInChain = wayland ? &wl.chain : &x11.chain;
 #endif
-  surface = wgpuInstanceCreateSurface(gpu_instance, &on);
+  if (shown) surface = wgpuInstanceCreateSurface(gpu_instance, &on);
 
   WGPURequestAdapterOptions wanted = { 0 };
   wanted.powerPreference = WGPUPowerPreference_HighPerformance;
@@ -390,6 +391,8 @@ bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
   for (int tries = 0; tries < 1000 && !gpu_device; tries++) gpu_pump();
   if (!gpu_device) return false;
   gpu_queue = wgpuDeviceGetQueue(gpu_device);
+  gpu_format = WGPUTextureFormat_BGRA8Unorm;
+  if (!shown) return true;
 
   WGPUSurfaceCapabilities can = { 0 };
   wgpuSurfaceGetCapabilities(surface, adapter, &can);

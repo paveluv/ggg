@@ -168,7 +168,8 @@ out. What it took, and what that says to whoever writes a shader:
   worked out in the vertex function and handed on `flat`; what every
   bird needs each frame, in one computing shader, kept in a buffer.
 - **Don't read back each frame.** `gpu-read` waits for the GPU; what
-  the screen needs stays there, for the next shader.
+  the screen needs stays there, for the next shader. And a program's
+  `gpu-take` leaves the GPU idle until the next run: not at each step.
 - **Share the model.** A function of numbers alone is the same on
   both sides: test it on the CPU (`tests/flock.schwa`), and hold the
   two to each other as `tests/twin.schwa` does.

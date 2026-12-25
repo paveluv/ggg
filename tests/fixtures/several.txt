@@ -7,7 +7,7 @@ tests/fixtures/several.schwa:22: wrong is not a field's type
 tests/fixtures/several.schwa:25: frob is not defined
   in (+ 1 frob)
 tests/fixtures/several.schwa:28: str-len is imported from (ggg base), and can't
-be defined: import (except (ggg base) str-len), or (only (ggg base) name ...)
+be defined: (only (ggg base) ...) names it
 tests/fixtures/several.schwa:31: unused: 3.5 is not a whole number, for an i32
 tests/fixtures/several.schwa:37: near: twic is not defined
   in (twic x)

@@ -37,12 +37,12 @@
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
           (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
-  (export build-roots! build-file check-rest! compiler-begin!
+  (export build-roots! build-file check-file! check-rest! compiler-begin!
           session-lib import!
           import-named library-file header-layer! export! load-library!
           form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
-          define-form! definition-begins! sums-later! sums-whole!
+          define-form! definition-begins! own-names! sums-later! sums-whole!
           name<? in-folder folder-count layer-may-import? each-of
           defines-name? module-shader shader-span shader-seen?))
 
@@ -52,7 +52,12 @@
 ;; name, which is the type of a function's value.
 (func (type-named [form (@? form)] [line i32]) -> i32
   (let ([t (type-of-name form)])
-    (unless t (not-a "" form " is not a type" wants-type none))
+    (unless t
+      (let ([hint (type-hint form)])
+        (when (str-len hint)
+          (oops (string-of (str (short-form form)) " is not a type"
+                           (str hint)))))
+      (not-a "" form " is not a type" wants-type none))
     t))
 
 ;; Returns what a function returns, from what is written after its ->:
@@ -65,7 +70,7 @@
     [(and (= (form-kind type) kind-symbol) (= (form-atom type) w-never))
      t-never]
     ;; (ref x) is one type, and not two; and so is a place's, (@ x)
-    [(or (headed? type w-ref)
+    [(or (headed? type w-ref) (headed? type w-values)
          (and (or (headed? type w-@) (headed? type w-@?))
               (type-of-name type)))
      (type-named type line)]
@@ -120,8 +125,17 @@
       ;; -> type, and then the body
       (when (and rest (= (form-kind (form-car rest)) kind-symbol)
                  (= (form-atom (form-car rest)) w-->) (form-cdr rest))
-        (set! result (result-named (form-car (form-cdr rest)) line))
-        (set! rest (form-cdr (form-cdr rest))))
+        (let ([first (form-car (form-cdr rest))])
+          (set! result (result-named first line))
+          (set! rest (form-cdr (form-cdr rest)))
+          (when (and rest (= (form-kind first) kind-symbol)
+                     (= (form-kind (form-car rest)) kind-symbol)
+                     (one-of (form-atom (form-car rest))
+                             w-i32 w-i64 w-f32 w-f64))
+            (fail-at c-path line
+                     (string-of "several results are a list, -> ("
+                                (str (short-form first)) " "
+                                (str (short-form (form-car rest))) ")")))))
       (values (form-car head) params names types result rest))))
 
 ;; (func (name [parameter type] ...) -> type form ...) defines a
@@ -760,7 +774,13 @@
 (func (define-test! [form (@? form)] [line i32] [traps i32])
   (unless (and (>= (form-length form) 2)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line "it is (test name form ...)"))
+    (fail-at c-path line
+             (string-of "it is (test name form ...)"
+                        (str (if (and (>= (form-length form) 2)
+                                      (= (form-kind (form-car (form-cdr form)))
+                                         kind-string))
+                                 ", and its name is a symbol, no string"
+                                 "")))))
   (check-globals! line)
   (let ([full (text-of c-who)]
         [body (@? form-pair) none]
@@ -1239,7 +1259,12 @@
 (func (define-const! [form (@? form)] [line i32])
   (unless (and (= (form-length form) 3)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line "it is (const name value)"))
+    (fail-at c-path line
+             (string-of "it is (const name value)"
+                        (str (if (> (form-length form) 3)
+                                 (string-of ": its number is of the type "
+                                            "that it is used as")
+                                 "")))))
   (let ([atom (form-atom (form-car (form-cdr form)))])
     (lib-define! atom
                  (konst-of atom (form-car (form-cdr (form-cdr form))) line)
@@ -1391,11 +1416,28 @@
     (lib-define! atom k line)))
 
 ;; (data name type value ...) places the values in memory, one after
-;; another, each as its type has it; the name is their address.
+;; another, each as its type has it, a record as a list of what its
+;; fields hold; the name is the place of the first.
 (func (define-data! [form (@? form)] [line i32])
   (unless (and (>= (form-length form) 3)
                (= (form-kind (form-car (form-cdr form))) kind-symbol))
     (fail-at c-path line "it is (data name type value ...)"))
+  ;; a row of numbers, whose type was written as the place of one
+  (let ([type (form-car (form-cdr (form-cdr form)))]
+        [values (form-cdr (form-cdr (form-cdr form)))])
+    (when (and values (headed? type w-@) (= (form-length type) 2)
+               (form-id? (form-car (form-cdr type)))
+               (one-of (form-atom (form-car (form-cdr type)))
+                       w-u8 w-i8 w-u16 w-i16 w-i32 w-i64 w-f32 w-f64)
+               (or (= (form-kind (form-car values)) kind-float)
+                   (and (= (form-kind (form-car values)) kind-int)
+                        (!= (form-int-value (form-car values)) 0))))
+      (fail-at c-path line
+               (string-of "a number written out is no place: numbers in a "
+                          "row are (data "
+                          (str (short-form (form-car (form-cdr form)))) " "
+                          (str (short-form (form-car (form-cdr type))))
+                          " ...)"))))
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [k (konst-new atom line konst-data)])
     ;; data that holds a string's address waits for memory, and is
@@ -1526,7 +1568,8 @@
                                       (field.load theirs)
                                       (field.store theirs)
                                       (field.type theirs) (i32 l)
-                                      (field.gives theirs))
+                                      (field.gives theirs)
+                                      (field.count theirs))
                            line))))
         (set! at (layout-def.size (sure-is layout-def b)))
         (set! most (layout-def.align (sure-is layout-def b)))
@@ -1579,7 +1622,8 @@
                                      "is " (int (i32 n)))))
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names (sure l)) who)
-               (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t)
+               (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
+                                           (i32 n))
                             line)
                (inc! at (* (i32 n) (at-size t)))
                (set! most (max most to)))]
@@ -1590,7 +1634,7 @@
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
                             (field-new who line at op-i32.load op-i32.store
-                                       t (i32 l) (at-of 0 0 4 t 0))
+                                       t (i32 l) (at-of 0 0 4 t 0) -1)
                             line)
                (inc! at 4)
                (set! most (max most 4)))]
@@ -1604,7 +1648,8 @@
                           "a record has no room for records of its own"))
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names (sure l)) who)
-               (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t)
+               (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
+                                           -1)
                             line)
                (inc! at (layout-def.size (sure in)))
                (set! most (max most to)))]
@@ -1618,7 +1663,7 @@
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
                             (field-new who line at -1 -1 t-i32 (i32 l)
-                                       (at-of (i32 in) 0 0 0 0))
+                                       (at-of (i32 in) 0 0 0 0) -1)
                             line)
                (inc! at (layout-def.size (sure-is layout-def in)))
                (set! most (max most to)))]
@@ -1636,7 +1681,7 @@
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
                             (field-new who line at load store vt (i32 l)
-                                       (at-of 0 word size 0 0))
+                                       (at-of 0 word size 0 0) -1)
                             line)
                (inc! at size)
                (set! most (max most size)))])
@@ -2135,6 +2180,15 @@
       (vec-push-i32! (lib.more (sure c-lib)) (i32 (form-car names)))
       (set! names (form-cdr names)))))
 
+;; Of a file's form that begins right of the one before it, as a part of
+;; it would: what is said of it if it is no definition; or "".
+(var left-outside (@ str) "")
+
+(func (outside-said) -> (@ str)
+  (if (str-len left-outside)
+      (string-of ": " (str left-outside))
+      ""))
+
 ;; Makes the definition that a top-level form is. A use of a macro
 ;; among the definitions stands for the definitions that its template
 ;; writes, as if they were written there: their words mean what they do
@@ -2143,7 +2197,8 @@
   (unless (and (= (form-kind form) kind-pair)
                (= (form-kind (form-car form)) kind-symbol))
     (fail-at c-path line
-             (string-of (str (short-form form)) " is not a definition")))
+             (string-of (str (short-form form)) " is not a definition"
+                        (str (outside-said)))))
   (at-line! line)
   ;; what a macro wrote is defined inside the macro's use, which a
   ;; mistake in it then says
@@ -2206,9 +2261,14 @@
      (let ([m (lib-ref c-lib (form-atom (form-car form)))])
        (when m (use! (i32 m)))
        (unless (is? macro-def m)
+         ;; with the use of a macro that it is written by
+         (when (str-len left-outside)
+           (oops (string-of (str (short-form form)) " is not a definition"
+                            (str (outside-said)))))
          (fail-at c-path line
              (string-of (str (short-form form)) " is not a definition"
-                        (str (meant (form-car form) wants-definition none)))))
+                        (str (meant (form-car form) wants-definition
+                                    none)))))
        (macro-in! (sure m) 200)
        (let ([depth (form-in! (i32 form))]
              [was written-by-macro]
@@ -2347,6 +2407,15 @@
           [(and (clause? c w-uninterruptible) (not (form-cdr c))
                 (not (lib.module l)))
            (set! (lib.uninterruptible l) 1)]
+          [(and (= (form-kind c) kind-pair)
+                (= (form-kind (form-car c)) kind-symbol)
+                (defining-word? (form-atom (form-car c))))
+           (fail-at c-path (form-line c)
+                    (string-of "the header's last ) is missing: "
+                               (str (form-name (sure c-forms) (form-car c)))
+                               " is no part of a "
+                               (if (lib.module l) "module" "library")
+                               "'s header"))]
           [else
            (fail-at c-path line
                     (string-of (str (form-said c)) " is no part of a "
@@ -2397,8 +2466,83 @@
     (when (= (vec-i32 listed i) atom) (return 1)))
   0)
 
+;;; Which of two meanings a name has in a file, one of them by an import:
+;;;
+;;;   - what the file defines itself goes before what a library that it
+;;;     imports whole, or but for some names, gives; and so does what an
+;;;     (only ...) names. So a library that exports a new name takes no
+;;;     name from a file that has it already. But a hook's name stays
+;;;     the hook's: a function of that name was to be its body, (impl
+;;;     ...), and would be thought to;
+;;;   - a name that two libraries, imported whole, both give is neither's.
+;;;     It is refused where it is used, and says whose it is
+;;;     (suggest.schwa): that both have it is no mistake of a file that
+;;;     never says it;
+;;;   - what an (only ...) names is not to be defined, nor named by
+;;;     another: the file said that name itself.
+;;;
+;;; What the file defines is seen from its forms, before its imports are
+;;; given (own-names!): so a name means one thing in all of the file. A
+;;; name that a macro's use defines is not seen so, and is refused where
+;;; it is defined, if an import gives it. An import that a session is
+;;; typed, and one with a prefix, may give no name a second meaning.
+
+;; Notes the names that a form of a file defines as the file's own.
+(func (own-names! [l (@ lib)] [form (@? form)])
+  (when (and (= (form-kind form) kind-pair) (form-id? (form-car form)))
+    (let ([head (form-atom (form-car form))])
+      (cond
+        [(= head w-begin)
+         (let ([forms (form-cdr form)])
+           (while (= (form-kind forms) kind-pair)
+             (own-names! l (form-car forms))
+             (set! forms (form-cdr forms))))]
+        [(or (one-of head w-func w-const w-consts w-var w-buffer w-data
+                     w-layout w-macro w-hook w-signature w-alias w-struct)
+             (one-of head w-array w-tag w-table w-memory w-string-file
+                     w-shader w-shader-func w-shader-memory
+                     w-shader-texture w-elem-aside w-data-aside)
+             (one-of head w-host-func w-host-tag w-host-table w-host-memory
+                     w-host-var))
+         (let ([names (vec-of c-who i32)])
+           (form-names! form names)
+           (for (i 0 (vec-count names))
+             (map-put! (lib.own l) (vec-i32 names i) 1)))]))))
+
+;; Whether an import of a file gives way for a name that it brings, as
+;; `d`, to what the file has of it: `whole` is whether it is of a library
+;; whole. If two give it and neither goes before, it is neither's.
+(func (gives-way? [l (@ lib)] [atom i32] [given (@ def)] [whole i32]) -> i32
+  ;; each as it is now: of a library that is loaded again the file has a
+  ;; definition that was, of the same name
+  (let ([d (open-now given)]
+        [old (if-some (was ((@? def) (map-get (lib.scope l) atom 0)))
+               (then (open-now was))
+               (else none))])
+    (cond
+      [(not whole)
+       (when (and old (!= old d) (!= (def.lib (sure old)) l)
+                  (not (map-has? (lib.listed l) atom)))
+         (map-remove! (lib.scope l) atom))
+       (map-remove! (lib.both l) atom)
+       0]
+      [(map-has? (lib.both l) atom) 1]
+      [(map-has? (lib.own l) atom) (not (hook? d))]
+      [(or (= old none) (= old d) (= (def.lib (sure old)) l)
+           (lent? l atom (sure old)))
+       0]
+      [else
+       (unless (map-has? (lib.listed l) atom)
+         (map-remove! (lib.scope l) atom)
+         (map-put! (lib.both l) atom 1))
+       1])))
+
+(func (hook? [d (@? def)]) -> i32
+  (when-is (f fn d) (return (fn.hooked f)))
+  0)
+
 ;; Gives a library's code a name that an import brings. Two imports may
-;; not give one name two meanings.
+;; not give one name two meanings, but as gives-way? says.
 (func (import-name! [l (@? lib)] [atom i32] [given (@? def)] [line i32])
   (let ([old (lib-ref l atom)]
         ;; what a library loaded open has under the name now
@@ -2428,9 +2572,15 @@
        named))
     (else atom)))
 
-;; Gives a library's code the names of a table that an import brings.
+;; Gives a library's code the names of a table that an import brings; of
+;; those that the file defines, or has otherwise, none, if the import is
+;; one of a file's.
 (func (import-table! [l (@ lib)] [table (@ (map i32))] [kind i32]
-                     [listed (@ (vec i32))] [prefix (@? str)] [line i32])
+                     [listed (@ (vec i32))] [prefix (@? str)] [line i32]
+                     [by-file i32])
+  (when (and by-file (= prefix none))
+    (import-table-of-file! l table kind listed line)
+    (return))
   ;; all of the names or none: a name that the library's code has
   ;; already, as something else, is said before any is given, and
   ;; of several the first by its letters, whatever order the table
@@ -2457,6 +2607,50 @@
                     ((@? def) (map-value-at table i)) line))
       (set! i (map-next table (+ i 1))))))
 
+;; The same of an import of a file's, with no prefix: what the file has
+;; goes before it.
+(func (import-table-of-file! [l (@ lib)] [table (@ (map i32))] [kind i32]
+                             [listed (@ (vec i32))] [line i32])
+  (let ([whole (!= kind w-only)]
+        [own (lib.own l)]
+        [names (vec-of c-who i32)]
+        [i (map-next table 0)])
+    ;; a layout that the file defines too goes with all its fields
+    (while (>= i 0)
+      (let ([d ((@ def) (map-value-at table i))])
+        (when (and whole (map-has? own (map-key-at table i))
+                   (one-of (def.kind d) def-layout def-struct))
+          (let ([fields (if (= (def.kind d) def-layout)
+                            (layout-def.names (sure-is layout-def d))
+                            (structdef.names (sure-is structdef d)))])
+            (for (k 0 (vec-count fields))
+              (map-put! own (vec-i32 fields k) 1)))))
+      (set! i (map-next table (+ i 1))))
+    ;; those it brings, of which the first by its letters that has two
+    ;; meanings is said, before any is given
+    (set! i (map-next table 0))
+    (let ([clash -1])
+      (while (>= i 0)
+        (let ([atom (map-key-at table i)]
+              [d ((@ def) (map-value-at table i))])
+          (when (and (wanted? kind listed atom)
+                     (not (gives-way? l atom d whole)))
+            (vec-push-i32! names i)
+            (let ([old (lib-ref l atom)])
+              (when (and old (!= old d) (not (lent? l atom (sure old)))
+                         (or (< clash 0)
+                             (name<? atom (map-key-at table clash))))
+                (set! clash i)))))
+        (set! i (map-next table (+ i 1))))
+      (when (>= clash 0)
+        (import-name! l (map-key-at table clash)
+                      ((@? def) (map-value-at table clash)) line)))
+    (for (k 0 (vec-count names))
+      (let ([at (vec-i32 names k)])
+        (unless whole (map-put! (lib.listed l) (map-key-at table at) 1))
+        (import-name! l (map-key-at table at)
+                      ((@? def) (map-value-at table at)) line)))))
+
 ;; The name of the library that an import names.
 (func (import-named [spec (@? form)]) -> (@? form)
   (when (and (= (form-kind spec) kind-pair)
@@ -2474,8 +2668,9 @@
 ;; ...) gives those names, and (except library name ...) the others;
 ;; and (internals library), which only a test may say, gives all that
 ;; the library exports or defines. (prefix import p:) gives what the
-;; import does, each name with p: before it.
-(func (import! [l (@ lib)] [spec (@? form)] [line i32])
+;; import does, each name with p: before it. `by-file` is whether a file
+;; says it, whose own names go before it, or a session was typed it.
+(func (import! [l (@ lib)] [spec (@? form)] [line i32] [by-file i32])
   (let ([kind 0]
         [prefix (@? str) none]
         [name spec]
@@ -2506,10 +2701,13 @@
     (let ([from (load-library! name line)]
           [table (if (= kind w-internals) (lib.defs from) (lib.exports from))]
           [listed (vec-of c-who i32)])
-      (when (lib.module from)
+      ;; what is in a module's top file is for no other file, but a test
+      ;; may look into that as it does into a library
+      (when (and (lib.module from) (!= kind w-internals))
         (fail-at c-path line
                  (string-of (str (lib-label from)) " is a module's top "
-                            "file, which nothing imports")))
+                            "file, which nothing imports but a test, as "
+                            "(internals " (str (lib-label from)) ")")))
       (while names
         (listed-names! table (form-car names) from listed line)
         (set! names (form-cdr names)))
@@ -2533,11 +2731,12 @@
       (unless prefix
         (vec-push-i32! (lib.imports l) (i32 spec))
         (vec-push-i32! (lib.imports l) (i32 from)))
-      (import-table! l table kind listed prefix line)
+      (import-table! l table kind listed prefix line by-file)
       ;; what a test sees inside of gives it what it exports too: names
       ;; of other libraries are among them, that it doesn't define
       (when (= kind w-internals)
-        (import-table! l (lib.exports from) kind listed prefix line)))))
+        (import-table! l (lib.exports from) kind listed prefix line
+                       by-file)))))
 
 ;; Whether an import of a kind, all, only or except some names that are
 ;; listed, brings a name.
@@ -2594,6 +2793,25 @@
             (set! in (form-cdr in)))))
       (set! left (form-cdr left)))))
 
+;; What is said of a file whose header doesn't name it.
+(func (elsewhere-text [name (@? form)] [named (@? str)] [path (@ str)])
+  -> (@ str)
+  (cond
+    [(and (= (form-kind name) kind-pair)
+          (or (clause? name w-import) (clause? name w-export)
+              (clause? name w-layer)))
+     (string-of "the file's header has no name: it is (module (folder name) "
+                "...), of " (str path))]
+    [else
+     (string-of "the file's header names " (str (form-said name))
+                ", which is not where the file is"
+                (str (if-some (named named)
+                       (then
+                        (string-of ": " (str named) " in the folder that "
+                                   "names begin from, and this is "
+                                   (str path)))
+                       (else ""))))]))
+
 ;; Makes the library that a file's text is, its header first, and
 ;; returns it. The header names the library, and the name is where the
 ;; file is.
@@ -2601,7 +2819,10 @@
   (let ([r (reader-new (sure c-forms) source path)]
         [(read line) (read-form r)]
         [header ((@? form) read)]
-        [was c-lib])
+        [was c-lib]
+        ;; where the first form is that is outside of the one it is
+        ;; written as a part of
+        [outside -1])
     (when (= read read-end)
       (fail-at path 1 "the file is empty"))
     (unless (and (= (form-kind header) kind-pair)
@@ -2615,24 +2836,47 @@
           [clauses (form-cdr (form-cdr header))]
           [named (library-path name)])
       (unless (and named (in-a-folder? (sure named) path))
-        (fail-at path line
-                 (string-of "the file's header names " (str (form-said name))
-                            ", which is not where the file is")))
+        (fail-at path line (elsewhere-text name named path)))
       (let ([l (lib-new (i32 name) path
                         (= (form-atom (form-car header)) w-module))])
         (in-lib! l)
         (in-fn! none)
         (at-line! line)
         (header-layer! l clauses line)
-        (each-of clauses w-import (spec)
-          (import! l spec line)
-          ;; a library that was loaded for it left its own file here
-          (in-lib! l))
-        (let ([(form at) (read-form r)])
-          (while (!= form read-end)
+        ;; all its forms are read first, for the names that they define;
+        ;; a mistake in one is said once those before it are defined
+        (let ([forms (vec-of c-who i32)]
+              [amiss (@? str) none]
+              [amiss-in (@? str) none]
+              [amiss-at 0])
+          (try
+            (let ([(form at) (read-form r)])
+              (while (!= form read-end)
+                (when (and (= outside -1) (reader.outside r))
+                  (set! outside (vec-count forms)))
+                (vec-push-i32! forms form)
+                (vec-push-i32! forms at)
+                (own-names! l ((@? form) form))
+                (set! (values form at) (read-form r))))
+            (catch (mistake message in at)
+              (set! amiss message)
+              (set! amiss-in in)
+              (set! amiss-at at)))
+          (each-of clauses w-import (spec)
+            (import! l spec line 1)
+            ;; a library that was loaded for it left its own file here
+            (in-lib! l))
+          (for (i 0 (vec-count forms) 2)
             (definition-begins!)
-            (defined-or-said! l ((@? form) form) at)
-            (set! (values form at) (read-form r))))
+            ;; what a bracket too many left outside is said with that
+            ;; bracket, at the end
+            (when (and (reader.stray r) (= i outside)) (break))
+            (set! left-outside (if (= i outside) (outside-text r) ""))
+            (defined-or-said! l ((@? form) (vec-i32 forms i))
+              (vec-i32 forms (+ i 1)))
+            (set! left-outside ""))
+          (when-some (message amiss)
+            (throw mistake message amiss-in amiss-at)))
         ;; a layout that a field named a place of, and nothing defined
         ;; but a definition that a mistake left out
         (let ([p (promised-layout 0 1)])
@@ -2858,29 +3102,36 @@
           (for (k from (vec-count (sure refused)))
             (map-remove! defs (vec-i32 (sure refused) k))
             (map-remove! (lib.scope l) (vec-i32 (sure refused) k))))
-        (drop (defines-name? form -1))
+        (form-names! form (sure refused))
         (while written-by-macro
-          (drop (defines-name? (form-car written-by-macro) -1))
+          (form-names! (form-car written-by-macro) (sure refused))
           (set! written-by-macro (form-cdr written-by-macro)))
         (promised-since! seq)
         (ex-rest!)
         (in-lib! l)))))
 
-;; Whether a form of a file defines a name, an atom; and of -1 it notes
-;; every name that the form defines as refused. The name is after the
-;; form's head, or is the first of the list there, as (func (name ...)
-;; ...) has it. consts defines several, after what it counts from, and
-;; begin has forms of its own. An impl defines none: the hook is
-;; declared, and called as it was.
+;; Whether a form of a file defines a name, an atom.
 (func (defines-name? [form (@? form)] [atom i32]) -> i32
-  (let ([found 0]
-        [rest (if (and (= (form-kind form) kind-pair)
+  (when (= names-found none) (set! names-found (vec-of none i32)))
+  (vec-clear! (sure names-found))
+  (form-names! form (sure names-found))
+  (vec-has? (sure names-found) atom))
+
+(var names-found (@? (vec i32)) none)
+
+;; Adds every name that a form of a file defines to a vector, atoms. The
+;; name is after the form's head, or is the first of the list there, as
+;; (func (name ...) ...) has it. consts defines several, after what it
+;; counts from, and begin has forms of its own. An impl defines none:
+;; the hook is declared, and called as it was.
+(func (form-names! [form (@? form)] [into (@ (vec i32))])
+  (let ([rest (if (and (= (form-kind form) kind-pair)
                        (form-id? (form-car form)))
                   (form-cdr form)
                   none)]
         [head (if rest (form-atom (form-car (sure form))) 0)])
     (when (one-of head w-start w-export w-elem w-impl w-sum-layout)
-      (return 0))
+      (return))
     (when (= head w-consts) (set! rest (form-cdr rest)))
     (while (= (form-kind rest) kind-pair)
       (let ([x (form-car rest)])
@@ -2888,15 +3139,12 @@
         (when (and (= (form-kind x) kind-pair) (!= head w-begin))
           (set! x (form-car x)))
         (cond
-          [(= head w-begin) (inc! found (defines-name? x atom))]
+          [(= head w-begin) (form-names! x into)]
           [(not (form-id? x)) (set! rest none)]
           [(= (form-atom x) w-inline) (nop)]
           [else
-           (cond
-             [(= atom -1) (vec-push-i32! (sure refused) (form-atom x))]
-             [(= atom (form-atom x)) (inc! found)])
-           (unless (= head w-consts) (set! rest none))])))
-    found))
+           (vec-push-i32! into (form-atom x))
+           (unless (= head w-consts) (set! rest none))])))))
 
 ;; Returns what a build says of its mistakes, a line or more each: the
 ;; ones it kept, in the order of the definitions they are in; and last,
@@ -2929,37 +3177,53 @@
 
 ;;; ---------------------------------------------------------------- building
 
-(func (build-file [who (@? arena)] [path (@ str)]) -> (@ wasm-module)
+;; Begins a compiler, and returns the library that the file at a path is.
+(func (file-loaded! [who (@? arena)] [path (@ str)]) -> (@ lib)
   (let ([source (file-string who path)])
     (when (= source none)
       (fail (string-of (str path) " can't be read")))
     (compiler-begin! who)
-    (let ([top (load-source! path (sure source))])
-      (unless (lib.module top)
-        (fail (string-of (str path) " is a library: a build begins from a "
-                         "module's top file, (module " (str (lib-label top))
-                         " ...)"))))
-    ;; after a mistake nothing is linked: the functions are checked
-    (when (vec-count (sure said)) (stop!))
-    (let ([m (try
-               (link)
-               (catch (mistake message path at)
-                 (said-in-fn! none message path at)
-                 (stop!)))])
-      ;; the shaders are beside the module's code, in a section for
-      ;; each language that the module is built for, named for the
-      ;; language: a host looks for the one it takes before it makes an
-      ;; instance
-      (for (b 0 31)
-        (when (bit-and shading (shl 1 b))
-          (let ([target (shade-target (shl 1 b))]
-                [text (module-shader (shade-target (shl 1 b)))])
-            (when-some (text text)
-              (let ([c (vec-push! (wasm-module.customs m))])
-                (set! (wasm-custom.name c) (writer.name (sure target)))
-                (set! (wasm-custom.size c) (str-len text))
-                (set! (wasm-custom.bytes c) (str-bytes text)))))))
-      m)))
+    (load-source! path (sure source))))
+
+(func (build-file [who (@? arena)] [path (@ str)]) -> (@ wasm-module)
+  (let ([top (file-loaded! who path)])
+    (unless (lib.module top)
+      (fail (string-of (str path) " is a library: a build begins from a "
+                       "module's top file, (module " (str (lib-label top))
+                       " ...)")))
+    (module-built)))
+
+;; Says the mistakes of a file, a library too, which no module need import,
+;; and of all that it imports: a module's top file is built, and what it
+;; makes is not written.
+(func (check-file! [who (@? arena)] [path (@ str)])
+  (when (lib.module (file-loaded! who path))
+    (drop (module-built)))
+  (drop (check-rest!)))
+
+;; Returns the module that the files loaded make.
+(func (module-built) -> (@ wasm-module)
+  ;; after a mistake nothing is linked: the functions are checked
+  (when (vec-count (sure said)) (stop!))
+  (let ([m (try
+             (link)
+             (catch (mistake message path at)
+               (said-in-fn! none message path at)
+               (stop!)))])
+    ;; the shaders are beside the module's code, in a section for
+    ;; each language that the module is built for, named for the
+    ;; language: a host looks for the one it takes before it makes an
+    ;; instance
+    (for (b 0 31)
+      (when (bit-and shading (shl 1 b))
+        (let ([target (shade-target (shl 1 b))]
+              [text (module-shader (shade-target (shl 1 b)))])
+          (when-some (text text)
+            (let ([c (vec-push! (wasm-module.customs m))])
+              (set! (wasm-custom.name c) (writer.name (sure target)))
+              (set! (wasm-custom.size c) (str-len text))
+              (set! (wasm-custom.bytes c) (str-bytes text)))))))
+    m))
 
 ;; Expands every function that the module did not take: one that
 ;; nothing reaches is none of the module's code, and a mistake in it
@@ -3052,7 +3316,7 @@
                               " is said of the first"))]
             [(headed? form w-interruptible) (define-interruptible! form 0)]
             [(headed? form w-shared-memory) (define-shared-memory! form 0)]
-            [else (import! l form 0)]))
+            [else (import! l form 0 0)]))
         ;; a library that was loaded for it left its own file here
         (in-lib! l)
         (set! imports (form-cdr imports)))
@@ -3065,4 +3329,4 @@
 
 ;; What of all this holds places, for a sweep (sweep.schwa).
 (roots (build-roots!)
-  spans lib-folders said refused said-in)
+  spans lib-folders said refused said-in left-outside names-found)

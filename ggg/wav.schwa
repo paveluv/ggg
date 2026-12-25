@@ -1,52 +1,41 @@
 ;;; ggg/wav.schwa — a clip as a WAV file, and a WAV file as a clip
 ;;; (ggg/clip.schwa): 16-bit whole numbers or 32-bit floats, of one side
-;;; or two, as a clip keeps them. Nothing is changed on the way, so a
-;;; clip that is written and read again is the same to the bit.
+;;; or two, as a clip keeps them, and whole numbers of 24 bits, which are
+;;; a clip of floats. Nothing is lost on the way: a clip that is written
+;;; and read again is the same to the bit, and a file of 24 bits read and
+;;; written so is.
 ;;;
 ;;;   (wav-load who path)         a clip, or none
 ;;;   (wav-save who path c)       and whether it could
+;;;   (wav-save-as who path c bits)   the same in whole numbers of 16 or
+;;;                               24 bits, or floats of 32
 ;;;   (wav-read who at n)         of a file's bytes in memory: one that
 ;;;   (wav-size c)                came some other way, or is to go
 ;;;   (wav-write! c at)
 ;;;
-;;; A file is RIFF, WAVE, and then chunks in any order, each a name, a
-;;; size and so many bytes, and one more where the size is odd. `fmt `
-;;; says what the frames are and `data` is them; others are passed over.
-;;; What is read is a format of 1 (whole numbers) with 16 bits, or 3
-;;; (floats) with 32, or the long form (#xfffe) that names one of those,
-;;; and one side or two; anything else is none.
+;;; ggg/wav-file.schwa says what is read of a file, and how it is laid
+;;; out; a file of more sides, or one too long to be in memory, is read
+;;; and written by it a piece at a time.
 
 (library (ggg wav)
   (layer 40)
-  (import (ggg base) (ggg heap) (ggg host) (ggg clip))
-  (export wav-read wav-load wav-size wav-write! wav-save))
+  (import (ggg base) (ggg heap) (ggg host) (ggg file) (ggg clip)
+          (ggg wav-file))
+  (export wav-read wav-load wav-size wav-write! wav-save wav-save-as))
 
-;; Chunks' names, as words.
-(const riff-name #x46464952)            ; RIFF
-(const wave-name #x45564157)            ; WAVE
-(const fmt-name #x20746d66)             ; fmt
-(const fact-name #x74636166)            ; fact
-(const data-name #x61746164)            ; data
-
-(func inline (word-at [at (@ u8)] [k i32]) -> i32
-  (i32.load ((@ i32) (+ at k))))
-
-(func inline (half-at [at (@ u8)] [k i32]) -> i32
-  (i32.load16_u ((@ u16) (+ at k))))
-
-;; What the `n` bytes at `at` are, if they are a WAV that is read here:
-;; how each side of a frame is kept, how many sides, the rate, how many
-;; frames, and where the first is from `at`. A kind of -1: none.
+;; What the `n` bytes at `at` are, if they are a WAV of one side or two:
+;; the bits of each side of a frame, how many sides, the rate, how many
+;; frames, and where the first is from `at`. Bits of 0: none.
 (func (wav-says [at (@ u8)] [n i32]) -> (i32 i32 i32 i32 i32)
-  (when (or (< n 12) (!= (word-at at 0) riff-name)
-            (!= (word-at at 8) wave-name))
-    (return (values -1 0 0 0 0)))
+  (when (or (< n 12) (!= (wav-word at 0) riff-name)
+            (!= (wav-word at 8) wave-name))
+    (return (values 0 0 0 0 0)))
   (let ([p 12]
         [fmt -1] [fmt-size 0]           ; where each one's bytes are, and
         [data -1] [data-size 0])        ; how many: of what the file has
     (while (<= (+ p 8) n)
-      (let ([name (word-at at p)]
-            [size (min-u (word-at at (+ p 4)) (- n (+ p 8)))])
+      (let ([name (wav-word at p)]
+            [size (min-u (wav-word at (+ p 4)) (- n (+ p 8)))])
         (when (and (= name fmt-name) (< fmt 0))
           (set! fmt (+ p 8))
           (set! fmt-size size))
@@ -54,95 +43,68 @@
           (set! data (+ p 8))
           (set! data-size size))
         (set! p (+ p 8 size (bit-and size 1)))))
-    (when (or (< fmt 0) (< data 0) (< fmt-size 16))
-      (return (values -1 0 0 0 0)))
-    (let ([f (+ at fmt)]
-          [format (half-at f 0)]
-          [sides (half-at f 2)]
-          [rate (word-at f 4)]
-          [block (half-at f 12)]
-          [bits (half-at f 14)])
-      ;; the long form names its format further on, by sixteen bytes
-      ;; that begin with the format's number
-      (when (and (= format #xfffe) (>= fmt-size 40)
-                 (= (word-at f 28) #x00100000)
-                 (= (word-at f 32) #xaa000080)
-                 (= (word-at f 36) #x719b3800))
-        (set! format (word-at f 24)))
-      (let ([kind (cond
-                    [(and (= format 1) (= bits 16)) clip-whole]
-                    [(and (= format 3) (= bits 32)) clip-floats]
-                    [else -1])])
-        (if (or (< kind 0) (not (one-of sides 1 2)) (<= rate 0)
-                (!= block (clip-frame-bytes sides kind)))
-            (values -1 0 0 0 0)
-            (values kind sides rate (/ data-size block) data))))))
+    (when (or (< fmt 0) (< data 0)) (return (values 0 0 0 0 0)))
+    (let ([(sides rate bits) (wav-format (+ at fmt) fmt-size)])
+      (if (and bits (<= sides 2))
+          (values bits sides rate (/ data-size (* sides (shr bits 3))) data)
+          (values 0 0 0 0 0)))))
 
 ;; Returns a clip of what the `n` bytes at `at` are, its frames copied
 ;; into memory that `who` gives; or none.
 (func (wav-read [who (@? arena)] [at (@ u8)] [n i32]) -> (@? clip)
-  (let ([(kind sides rate frames from) (wav-says at n)])
-    (when (< kind 0) (return none))
-    (let ([c (clip-new who frames rate sides kind)])
-      (memory.copy (clip.at c) (+ at from)
-                   (* frames (clip-frame-bytes sides kind)))
-      c)))
+  (let ([(bits sides rate frames from) (wav-says at n)])
+    (unless bits (return none))
+    (clip-of who (+ at from) bits sides rate frames)))
+
+(func (clip-of [who (@? arena)] [from (@ u8)] [bits i32] [sides i32]
+               [rate i32] [frames i32]) -> (@ clip)
+  (let ([kind (kind-of bits)]
+        [c (clip-new who frames rate sides kind)])
+    (if (= bits 24)
+        (wav-floats! ((@ f32) (clip.at c)) from bits (* frames sides))
+        (memory.copy (clip.at c) from
+                     (* frames (clip-frame-bytes sides kind))))
+    c))
+
+(func inline (kind-of [bits i32]) -> i32
+  (if (= bits 16) clip-whole clip-floats))
 
 ;; Returns a clip of the WAV file at a path, or none: the file is read
 ;; into memory that `who` gives, after the clip's record, and its
-;; frames are heard where they are.
+;; frames are heard where they are; but for those of 24 bits, which are
+;; made floats elsewhere.
 (func (wav-load [who (@? arena)] [path (@ str)]) -> (@? clip)
   (let ([n (file-size path)])
     (when (< n 0) (return none))
     (let ([bytes (+ (size-of clip) n)]
           [c ((@ clip) (mem-alloc who bytes))]
-          [file ((@ u8) (+ (i32 c) (size-of clip)))])
+          [file ((@ u8) (+ (i32 c) (size-of clip)))]
+          [other (@? clip) none])
       (when (= (file-read path file n) n)
-        (let ([(kind sides rate frames from) (wav-says file n)])
-          (when (>= kind 0)
-            (clip-init! c (+ file from) frames rate sides kind)
+        (let ([(bits sides rate frames from) (wav-says file n)])
+          (when (one-of bits 16 32)
+            (clip-init! c (+ file from) frames rate sides (kind-of bits))
             (set! (clip.room c) bytes)
-            (return c))))
+            (return c))
+          (when (= bits 24)
+            (set! other (clip-of who (+ file from) bits sides rate frames)))))
       (mem-free who (i32 c) bytes)
-      none)))
+      other)))
 
-;; What comes before a clip's frames in its file: of floats, `fmt ` is
-;; two bytes longer, saying that nothing more is said, and `fact` says
-;; how many frames there are, as WAV wants of any but whole numbers.
-(func inline (wav-head [c (@ clip)]) -> i32
-  (if (= (clip.kind c) clip-floats) 58 44))
+(func inline (clip-bits [c (@ clip)]) -> i32
+  (if (= (clip.kind c) clip-floats) 32 16))
 
 ;; How many bytes a clip is as a WAV file.
 (func (wav-size [c (@ clip)]) -> i32
-  (+ (wav-head c)
+  (+ (wav-head-bytes (clip.sides c) (clip-bits c))
      (* (clip.frames c) (clip-frame-bytes (clip.sides c) (clip.kind c)))))
-
-(func inline (word! [at (@ u8)] [k i32] [x i32])
-  (i32.store ((@ i32) (+ at k)) x))
 
 ;; Writes a clip as a WAV file, its wav-size bytes, at `to`.
 (func (wav-write! [c (@ clip)] [to (@ u8)])
-  (let ([floats (= (clip.kind c) clip-floats)]
-        [block (clip-frame-bytes (clip.sides c) (clip.kind c))]
-        [head (wav-head c)]
-        [data (* (clip.frames c) block)])
-    (word! to 0 riff-name)
-    (word! to 4 (- (+ head data) 8))
-    (word! to 8 wave-name)
-    (word! to 12 fmt-name)
-    (word! to 16 (if floats 18 16))
-    (word! to 20 (bit-or (if floats 3 1) (shl (clip.sides c) 16)))
-    (word! to 24 (clip.rate c))
-    (word! to 28 (* (clip.rate c) block))
-    (word! to 32 (bit-or block (shl (if floats 32 16) 16)))
-    (when floats
-      (i32.store16 ((@ u16) (+ to 36)) 0)
-      (word! to 38 fact-name)
-      (word! to 42 4)
-      (word! to 46 (clip.frames c)))
-    (word! to (- head 8) data-name)
-    (word! to (- head 4) data)
-    (memory.copy (+ to head) (clip.at c) data)))
+  (let ([sides (clip.sides c)] [bits (clip-bits c)] [frames (clip.frames c)])
+    (wav-head! to sides (clip.rate c) bits frames)
+    (memory.copy (+ to (wav-head-bytes sides bits)) (clip.at c)
+                 (* frames (clip-frame-bytes sides (clip.kind c))))))
 
 ;; Writes a clip as the WAV file at a path, by way of memory that `who`
 ;; gives for a while. Returns whether it could.
@@ -150,6 +112,26 @@
   (let ([n (wav-size c)]
         [at ((@ u8) (mem-alloc who n))])
     (wav-write! c at)
-    (let ([done (= (file-write path at n) 0)])
+    (let ([done (file-save-bytes path at n)])
       (mem-free who (i32 at) n)
       done)))
+
+;; The same in whole numbers of 16 or 24 bits, each the nearest, or in
+;; floats of 32, whatever the clip keeps; for a program, whose host
+;; writes a file a piece at a time.
+(func (wav-save-as [who (@? arena)] [path (@ str)] [c (@ clip)]
+                   [bits i32]) -> i32
+  (let ([sides (clip.sides c)] [frames (clip.frames c)])
+    (if-some (w (wav-make who path sides (clip.rate c) bits frames))
+      (then
+        (if (= (clip.kind c) clip-floats)
+            (wav-put! w ((@ f32) (clip.at c)) frames)
+            (let ([some (mem-new who f32 (* 4096 sides))])
+              (for (k 0 frames 4096)
+                (let ([n (min 4096 (- frames k))])
+                  (wav-floats! some (+ ((@ u8) (clip.at c)) (* 2 k sides))
+                               16 (* n sides))
+                  (wav-put! w some n)))
+              (mem-free who (i32 some) (* 4 4096 sides))))
+        (wav-close! w))
+      (else 0))))

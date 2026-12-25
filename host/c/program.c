@@ -5,10 +5,10 @@
  *
  * It provides what host/node/node.mjs does of the groups "host", "args",
  * "file" and "net" of ggg/host.schwa: a log, the time, random bytes,
- * the arguments, a file's size, reading and writing one, the list of a
- * folder (folder.h), files open (the standard input, output and error,
- * and files opened) read and written a piece at a time, why a call of
- * these failed, and connections and names looked up (net.h), whose
+ * the arguments, a file's size, reading and writing one, files open (the
+ * standard input, output and error, and files opened) read and written a
+ * piece at a time, why a call of these failed (files.h), the list of a
+ * folder (folder.h), and connections and names looked up (net.h), whose
  * wait truly sleeps. The program's "main" is called once, and what it
  * returns is the status. A trap is a failure, said with status 70, as
  * tools/run.mjs has it.
@@ -37,12 +37,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -52,6 +49,7 @@
 #include <mach/mach.h>
 #endif
 
+#include "files.h"
 #include "folder.h"
 #include "frames.h"
 #include "net.h"
@@ -165,36 +163,6 @@ static char* string_at(u32 at) {
   memcpy(s, bytes, length);
   s[length] = 0;
   return s;
-}
-
-/* Why the last call of the files' that failed in this thread failed:
- * the kind that ggg/host.schwa's file-error says, and errno. Each such
- * call returns what this does where it fails. */
-static _Thread_local u32 failure, failure_code;
-
-static u32 failed(int e) {
-  switch (e) {
-  case ENOENT: failure = 2; break;
-  case EACCES: case EPERM: case EROFS: failure = 3; break;
-  case EISDIR: failure = 4; break;
-  case ENOTDIR: failure = 5; break;
-  case ENOSPC:
-#ifdef EDQUOT
-  case EDQUOT:
-#endif
-    failure = 6;
-    break;
-  case EMFILE: case ENFILE: failure = 7; break;
-  case EPIPE: failure = 8; break;
-  case EBADF: failure = 9; break;
-  case ENAMETOOLONG: failure = 10; break;
-  case EBUSY: case ETXTBSY: failure = 11; break;
-  case EIO: failure = 12; break;
-  case EFBIG: failure = 13; break;
-  default: failure = 1;
-  }
-  failure_code = (u32)e;
-  return (u32)-1;
 }
 
 /* "host" */
@@ -324,141 +292,100 @@ void w2c_args_read(struct w2c_args* args, u32 i, u32 at) {
   }
 }
 
-/* "file": a file's size, or -1 if there is none, or it is 2 GB or more,
- * which a program has no room for; its bytes read into memory, as many
- * as were read, or -1; and bytes of memory written as a file, 0 if they
- * were, or -1. Each says why it failed (failed). */
+/* "file" (files.h): whole files by their paths, and files open. Where
+ * the bytes are in the program's memory is looked at first. */
 
 u32 w2c_file_size(struct w2c_file* file, u32 path) {
   char* name = string_at(path);
-  struct stat st;
-  u32 size = (u32)-1;
+  u32 said = files_size(name);
   (void)file;
-  if (stat(name, &st) != 0) {
-    failed(errno);
-  } else if (S_ISREG(st.st_mode)) {
-    size = st.st_size <= 0x7fffffff ? (u32)st.st_size : failed(EFBIG);
-  } else {
-    /* no file to read, of which the system has nothing to say */
-    failure = S_ISDIR(st.st_mode) ? 4 : 1;
-    failure_code = 0;
-  }
   free(name);
-  return size;
-}
-
-/* Reads or writes all of `bytes` bytes at `to`, but for the end of what
- * is read: how many, or -1 and why. A descriptor that is not to block
- * is waited for until it can. */
-static u32 all_of(int fd, u8* to, u32 bytes, int writing) {
-  u32 done = 0;
-  while (done < bytes) {
-    ssize_t n = writing ? write(fd, to + done, bytes - done)
-                        : read(fd, to + done, bytes - done);
-    if (n > 0) {
-      done += (u32)n;
-    } else if (n == 0) {
-      break;
-    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      struct pollfd ready = { fd, writing ? POLLOUT : POLLIN, 0 };
-      poll(&ready, 1, -1);
-    } else if (errno != EINTR) {
-      return failed(errno);
-    }
-  }
-  return done;
+  return said;
 }
 
 u32 w2c_file_read(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
   u8* to = address(at, bytes);
   char* name = string_at(path);
-  int fd = open(name, O_RDONLY | O_CLOEXEC);
-  u32 n;
+  u32 said = files_read(name, to, bytes);
   (void)file;
   free(name);
-  if (fd < 0) return failed(errno);
-  n = all_of(fd, to, bytes, 0);
-  close(fd);
-  return n;
+  return said;
 }
 
 u32 w2c_file_write(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
   u8* from = address(at, bytes);
   char* name = string_at(path);
-  int fd = open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-  u32 n;
+  u32 said = files_write(name, from, bytes);
   (void)file;
   free(name);
-  if (fd < 0) return failed(errno);
-  n = all_of(fd, from, bytes, 1);
-  if (close(fd) != 0 && n == bytes) return failed(errno);
-  return n == bytes ? 0 : (u32)-1;
+  return said;
 }
 
 u32 w2c_file_error(struct w2c_file* file) {
   (void)file;
-  return failure;
+  return file_failure;
 }
 
 u32 w2c_file_error0x2Dcode(struct w2c_file* file) {
   (void)file;
-  return failure_code;
+  return file_failure_code;
 }
 
-/* Files open: a handle is the file's descriptor and 1, the same in
- * every thread: 1, 2 and 3 are the standard input, output and error.
- * What the program logged waits in stdio's buffer, and goes before
- * what it writes to its standard output. */
-
 u32 w2c_file_open(struct w2c_file* file, u32 path, u32 how) {
-  static const int flags[3] = {
-    O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND
-  };
-  char* name;
-  int fd;
+  char* name = string_at(path);
+  u32 said = files_open(name, how);
   (void)file;
-  if (how > 2) return failed(EINVAL);
-  name = string_at(path);
-  fd = open(name, flags[how] | O_CLOEXEC, 0666);
   free(name);
-  return fd < 0 ? failed(errno) : (u32)fd + 1;
+  return said;
 }
 
 u32 w2c_file_take(struct w2c_file* file, u32 h, u32 at, u32 bytes) {
-  u8* to = address(at, bytes);
   (void)file;
-  if ((s32)h < 1) return failed(EBADF);
-  for (;;) {
-    ssize_t n = read((int)h - 1, to, bytes);
-    if (n >= 0) return (u32)n;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      struct pollfd ready = { (int)h - 1, POLLIN, 0 };
-      poll(&ready, 1, -1);
-    } else if (errno != EINTR) {
-      return failed(errno);
-    }
-  }
+  return files_take(h, address(at, bytes), bytes);
+}
+
+u32 w2c_file_take0x2Dfrom(struct w2c_file* file, u32 h, u64 from, u32 at,
+                         u32 bytes) {
+  (void)file;
+  return files_take_from(h, from, address(at, bytes), bytes);
+}
+
+f64 w2c_file_how0x2Dlong(struct w2c_file* file, u32 h) {
+  (void)file;
+  return files_how_long(h);
 }
 
 u32 w2c_file_put(struct w2c_file* file, u32 h, u32 at, u32 bytes) {
-  u8* from = address(at, bytes);
   (void)file;
-  if ((s32)h < 1) return failed(EBADF);
-  if (h == 2) fflush(stdout);
-  return all_of((int)h - 1, from, bytes, 1);
+  return files_put(h, address(at, bytes), bytes);
 }
 
 u32 w2c_file_close(struct w2c_file* file, u32 h) {
   (void)file;
-  if (h >= 1 && h <= 3) return 0;
-  if ((s32)h < 1) return failed(EBADF);
-  return close((int)h - 1) == 0 ? 0 : failed(errno);
+  return files_close(h);
 }
 
-/* Removes a file: one that isn't there is no failure. */
 u32 w2c_file_remove(struct w2c_file* file, u32 path) {
   char* name = string_at(path);
-  u32 said = unlink(name) != 0 && errno != ENOENT ? failed(errno) : 0;
+  u32 said = files_remove(name);
+  (void)file;
+  free(name);
+  return said;
+}
+
+u32 w2c_file_rename(struct w2c_file* file, u32 from, u32 to) {
+  char* was = string_at(from);
+  char* is = string_at(to);
+  u32 said = files_rename(was, is);
+  (void)file;
+  free(was);
+  free(is);
+  return said;
+}
+
+u32 w2c_file_make0x2Dfolder(struct w2c_file* file, u32 path) {
+  char* name = string_at(path);
+  u32 said = files_make_folder(name);
   (void)file;
   free(name);
   return said;
@@ -471,7 +398,7 @@ u32 w2c_file_list(struct w2c_file* file, u32 path, u32 at, u32 bytes) {
   char* name = string_at(path);
   size_t size = 0;
   u8* list = folder_listing(name, &size);
-  u32 said = list && size <= 0x7fffffff ? (u32)size : failed(errno);
+  u32 said = list && size <= 0x7fffffff ? (u32)size : file_failed(errno);
   (void)file;
   free(name);
   if (list && size <= bytes) memcpy(address(at, size), list, size);

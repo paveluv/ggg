@@ -149,22 +149,50 @@
 (check-user "except gives the others" #f
   `((except ,kit shown) (tests meta other))
   '(func (f) -> i32 (+ (shown) (also))))
-(check-user "two imports may not give a name two meanings" "comes from both"
-  `(,kit (tests meta other)))
-(check-user "an imported name can't be defined again" "is imported from"
+(check-user "two imports may give a name two meanings, if none uses it" #f
+  `(,kit (tests meta other))
+  '(func (f) -> i32 (also)))
+(check-user "and where one does, it is neither's"
+  "shown is not defined: (tests meta kit) and (tests meta other) both \
+   export it: import (except (tests meta other) shown)"
+  `(,kit (tests meta other))
+  '(func (f) -> i32 (shown)))
+(check "nor can it be exported"
+  "which it neither defines nor imports: (tests meta kit) and"
+  (lambda ()
+    (library! '(tests meta both)
+      `((layer 100) (import ,kit (tests meta other)) (export shown)))))
+(check-user "one that is named goes before" #f
+  `(,kit (only (tests meta other) shown))
+  '(func (f) -> i32 (shown)))
+(check-user "whichever comes first" #f
+  `((only (tests meta other) shown) ,kit)
+  '(func (f) -> i32 (shown)))
+(check-user "but two that are named may not" "comes from both"
+  `((only ,kit shown) (only (tests meta other) shown)))
+(check-user "a file's own definition goes before a library's" #f
   (list kit)
+  '(func (f) -> i32 (shown 1))
+  '(func (shown [n i32]) -> i32 n))
+(check-user "in all of the file: before it, it is not the library's"
+  "shown is not defined"
+  (list kit)
+  '(const early (shown))
+  '(const shown 5))
+(check-user "and before two libraries'" #f
+  `(,kit (tests meta other))
+  '(func (f) -> i32 (shown 1))
+  '(func (shown [n i32]) -> i32 n))
+(check-user "but not if the import names it"
+  "(only (tests meta kit) ...) names it"
+  `((only ,kit shown))
   '(func (shown) -> i32 0))
-(check-user "and the import that gave it, a kit's, can leave it out"
+(check-user "nor if a macro's use defines it"
   "from (tests meta kit), and can't be defined: import (except \
    (tests meta kit) handed), or (only (tests meta kit) name ...)"
   (list kit)
-  '(func (handed) -> i32 0))
-(check-user "or doesn't name it" "(only (tests meta kit) ...) names it"
-  `((only ,kit shown))
-  '(func (shown) -> i32 0))
-(check-user "or names it too" "name it in (except (tests meta kit) ...)"
-  `((except ,kit also))
-  '(func (shown) -> i32 0))
+  '(macro (giving name) (func (name) -> i32 0))
+  '(giving handed))
 (check-user "schwa's own words can't be defined" "schwa's own"
   '()
   '(func (when) -> i32 0))

@@ -21,6 +21,7 @@ const ofMath = {
   sin: Math.sin, cos: Math.cos, tan: Math.tan, atan: Math.atan,
   atan2: Math.atan2, asin: Math.asin, acos: Math.acos, exp: Math.exp,
   ln: Math.log, log2: Math.log2, log10: Math.log10, pow: Math.pow,
+  sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
 };
 const ours = {}, theirs = {};
 for (const line of lines) {

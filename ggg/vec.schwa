@@ -40,7 +40,7 @@
           vec-count vec-at vec-reserve! vec-push! vec-pop! vec-append!
           vec-end vec-added! vec-clear! vec-shorten!
           vec-i32 vec-push-i32! vec-push-byte!
-          vec-of vec-begin! vec-ref vec-add!))
+          vec-of vec-begin! vec-ref vec-add! vec-each))
 
 (layout (vec T)
   [data (@? T)]                         ; its elements, or none while it
@@ -197,6 +197,17 @@
   [(vec-add! v x)
    (let ([value x])
      (set! (^ (vec-push! v)) value))])
+
+;; Goes through a vector's elements, x the place of each: none of an
+;; empty one, whose first (vec-at v 0) would stop at. The vector is not to
+;; grow meanwhile, which moves them.
+(macro (vec-each (x v) body ...)
+  (let ([of v])
+    (each (x (vec-from of) (vec-count of)) body ...)))
+
+(func inline (vec-from [v (@ (vec T))]) -> (@ T)
+  (any T)
+  ((@ T) (i32 (vec.data v))))
 
 ;;; For vectors of whole numbers and of bytes.
 

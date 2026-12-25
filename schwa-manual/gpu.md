@@ -49,6 +49,24 @@ By `ggg/gpu.schwa` and `ggg/gfx.schwa`:
                                         ; function of paint-of's kind
 ```
 
+A program (`ggg/program.schwa`) computes with no window and no frames,
+run by a host in C: `out/ggg-metal NAME -- args`, of `out/msl/NAME.wasm`
+or a module's path, or `out/ggg NAME -- args`. It reads what it computed
+by waiting for the GPU, and has files, threads and arguments as under
+Node, where there is no GPU: `(gpu-shading)` is 0 there. `./build
+native-metal FILE` makes it a binary (`tests/compute.schwa`):
+
+```scheme
+(impl (main) -> i32
+  (let ([b (gpu-buffer-of f32 1024)])
+    (gpu-bind cells b)
+    (for (step 0 1000)                  ; a write doesn't wait for the
+      (gpu-write numbers 0 (i32 from) 64)     ; GPU: it goes in order
+      (gpu-compute training 1024 1 0.0 0.0 0.0 0.0))
+    (drop (gpu-take-of b f32 room 1024))      ; waits, and reads; 0: no
+    0))                                       ; such words
+```
+
 A compute run, a pass and a write happen in the order they are said,
 ahead of the frame being drawn. A draw's `first` is its first thing:
 the `(instances ...)` of a vertex buffer are read from there, and

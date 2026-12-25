@@ -1,0 +1,373 @@
+;;; ggg/wav-file.schwa — WAV files read and written a piece at a time, by
+;;; programs: of any number of sides, in whole numbers of 16 or 24 bits
+;;; or floats of 32, and as long as a WAV can be, which is 4 GB, however
+;;; little of it memory has room for. What a frame's sides are goes in
+;;; and comes out as f32s, a number for each side and then the next
+;;; frame's: an f32 holds every whole number of 24 bits exactly, so what
+;;; is read and written again is the same to the bit.
+;;;
+;;;   (wav-open who path)         a wav-file to be read, or none
+;;;   (wav-take! w at n)          its next n frames, and how many came:
+;;;                               fewer only where it ends
+;;;   (wav-go! w frame)           to read on from there: a few seconds of
+;;;                               a long file cost no more than they are
+;;;   (wav-make who path sides rate bits frames)
+;;;                               one to be written, or none: of 16, 24
+;;;                               or 32 bits, of so many frames in all
+;;;   (wav-put! w at n)           its next n frames
+;;;   (wav-close! w)              whether all went well: of one that was
+;;;                               written, that it was given all its frames
+;;;   (wav-mistake)               why there was none, a string
+;;;
+;;;   (wav-file.sides w) .rate .bits .frames .done
+;;;   (wav-file.said w)           how many frames its head says, which are
+;;;                               more than it has where it was cut short
+;;;   (wav-file.over w)           how many numbers written were past full
+;;;                               scale, and were put at it
+;;;
+;;; A file says how long it is at its beginning: so how many frames are to
+;;; come is said before they are there.
+;;;
+;;; ggg/wav.schwa reads a file of one side or two whole, as a clip to be
+;;; heard, and has from here what a WAV's head is.
+
+(library (ggg wav-file)
+  (layer 20)
+  (import (ggg base) (ggg heap) (ggg host) (ggg file))
+  (export wav-file wav-open wav-take! wav-go! wav-make wav-put! wav-close!
+          wav-mistake
+          riff-name wave-name fmt-name data-name
+          wav-word wav-format wav-head-bytes wav-head!
+          wav-floats! wav-wholes!))
+
+;;; ---------------------------------------------------------------- the head
+;;; A file is RIFF, a size, WAVE, and then chunks in any order, each a
+;;; name, a size and so many bytes, and one more where the size is odd.
+;;; `fmt ` says what the frames are and `data` is them; others are passed
+;;; over. What is read is a format of 1 (whole numbers) with 16 bits or
+;;; 24, or 3 (floats) with 32, or the long form (#xfffe) that names one
+;;; of those.
+
+;; Chunks' names, as words.
+(const riff-name #x46464952)            ; RIFF
+(const wave-name #x45564157)            ; WAVE
+(const fmt-name #x20746d66)             ; fmt
+(const fact-name #x74636166)            ; fact
+(const data-name #x61746164)            ; data
+
+(const whole-format 1)
+(const float-format 3)
+(const long-format #xfffe)
+
+;; The long form names its format further on, by sixteen bytes that begin
+;; with the format's number: the other twelve, as words.
+(const long-name-1 #x00100000)
+(const long-name-2 #xaa000080)
+(const long-name-3 #x719b3800)
+
+(func inline (wav-word [at (@ u8)] [k i32]) -> i32
+  (i32.load ((@ i32) (+ at k))))
+(func inline (half-at [at (@ u8)] [k i32]) -> i32
+  (i32.load16_u ((@ u16) (+ at k))))
+(func inline (word! [at (@ u8)] [k i32] [x i32])
+  (i32.store ((@ i32) (+ at k)) x))
+(func inline (half! [at (@ u8)] [k i32] [x i32])
+  (i32.store16 ((@ u16) (+ at k)) x))
+
+;; What the `size` bytes of a `fmt ` at `at` say, if it is a format that
+;; is read here: how many sides, the rate, and how many bits a side has,
+;; 32 of a float. Bits of 0: it is none.
+(func (wav-format [at (@ u8)] [size i32]) -> (i32 i32 i32)
+  (when (<u size 16) (return (values 0 0 0)))
+  (let ([format (half-at at 0)]
+        [sides (half-at at 2)]
+        [rate (wav-word at 4)]
+        [bits (half-at at 14)])
+    (when (and (= format long-format) (>=u size 40)
+               (= (wav-word at 28) long-name-1)
+               (= (wav-word at 32) long-name-2)
+               (= (wav-word at 36) long-name-3))
+      (set! format (wav-word at 24)))
+    (if (and (or (and (= format whole-format) (one-of bits 16 24))
+                 (and (= format float-format) (= bits 32)))
+             (> sides 0) (> rate 0)
+             (= (half-at at 12) (* sides (shr bits 3))))
+        (values sides rate bits)
+        (values 0 0 0))))
+
+;; How many bytes come before the frames in a file that is written here.
+;; Of floats, `fact` says how many frames there are, as WAV wants of any
+;; but whole numbers, and `fmt ` is two bytes longer, saying that nothing
+;; more is said. More than two sides want the long form.
+(func (wav-head-bytes [sides i32] [bits i32]) -> i32
+  (+ 28 (fmt-bytes sides bits) (if (= bits 32) 12 0)))
+
+(func (fmt-bytes [sides i32] [bits i32]) -> i32
+  (cond [(> sides 2) 40] [(= bits 32) 18] [else 16]))
+
+;; Writes them at `to`: a file's head, of so many frames. Of more than two
+;; sides it says that none is any loudspeaker's.
+(func (wav-head! [to (@ u8)] [sides i32] [rate i32] [bits i32]
+                 [frames i32])
+  (let ([fmt (fmt-bytes sides bits)]
+        [head (wav-head-bytes sides bits)]
+        [format (if (= bits 32) float-format whole-format)]
+        [block (* sides (shr bits 3))]
+        [data (* frames block)])
+    (memory.fill to 0 head)
+    (word! to 0 riff-name)
+    (word! to 4 (+ (- head 8) data (bit-and data 1)))
+    (word! to 8 wave-name)
+    (word! to 12 fmt-name)
+    (word! to 16 fmt)
+    (half! to 20 (if (= fmt 40) long-format format))
+    (half! to 22 sides)
+    (word! to 24 rate)
+    (word! to 28 (* rate block))
+    (half! to 32 block)
+    (half! to 34 bits)
+    (when (= fmt 40)
+      (half! to 36 22)                  ; the bytes that follow
+      (half! to 38 bits)
+      (word! to 44 format)
+      (word! to 48 long-name-1)
+      (word! to 52 long-name-2)
+      (word! to 56 long-name-3))
+    (when (= bits 32)
+      (word! to (+ 20 fmt) fact-name)
+      (word! to (+ 24 fmt) 4)
+      (word! to (+ 28 fmt) frames))
+    (word! to (- head 8) data-name)
+    (word! to (- head 4) data)))
+
+;;; ---------------------------------------------------------------- numbers
+
+;; Writes n whole numbers of 16 or 24 bits, which are at `from`, as f32s
+;; from -1 up to 1 at `to`: the bytes of each go to the top of a word,
+;; whose sign is theirs then.
+(func (wav-floats! [to (@ f32)] [from (@ u8)] [bits i32] [n i32])
+  (if (= bits 16)
+      (for (i 0 n)
+        (set! (^ (+ to i))
+              (/ (f32 (i32.load16_s (+ ((@ i16) from) i))) 32768.0)))
+      (for (i 0 n)
+        (let ([b (+ from (* i 3))]
+              [w (bit-or (shl (half-at b 0) 8) (shl (i32 (^ (+ b 2))) 24))])
+          (set! (^ (+ to i)) (/ (f32 w) 2147483648.0))))))
+
+;; Writes n f32s as whole numbers of 16 or 24 bits at `to`, each the
+;; nearest, and returns how many were past full scale and are at it. Of
+;; what is no number it writes 0.
+(func (wav-wholes! [to (@ u8)] [from (@ f32)] [bits i32] [n i32]) -> i32
+  (let ([over 0]
+        [full (if (= bits 16) 32768.0 8388608.0)]
+        [size (shr bits 3)])
+    (for (i 0 n)
+      (let ([x (nearest (* full (^ (+ from i))))]
+            [y (min (max x (- 0.0 full)) (- full 1.0))]
+            [w (i32 y)]
+            [b (+ to (* i size))])
+        (when (or (< x (- 0.0 full)) (> x (- full 1.0))) (inc! over))
+        (half! b 0 w)
+        (when (= size 3) (set! (^ (+ b 2)) (shr w 16)))))
+    over))
+
+;;; ---------------------------------------------------------------- a file
+
+(layout wav-file
+  [who (@? arena)]
+  [handle i32]
+  [writing i32]
+  [sides i32]                           ; how many numbers a frame has
+  [rate i32]                            ; frames to a second
+  [bits i32]                            ; of a side: 16, 24, or 32, floats
+  [frames i32]                          ; that it has, or is to have
+  [said i32]                            ; that its head says it has
+  [done i32]                            ; written, or where it reads next
+  [over i32]                            ; numbers written that were past
+                                        ; full scale
+  [failed i32]                          ; whether the host ever did
+  [room-bytes i32]
+  [data i64]                            ; where its first frame is
+  [room (@ u8)])                        ; for whole numbers on their way
+
+;; What is asked of the host at once, at most.
+(const piece (shl 1 30))
+
+(var why (@ str) "")
+
+;; Why the last wav-open or wav-make of this thread gave none.
+(func (wav-mistake) -> (@ str) why)
+
+(func (refused [handle i32] [said (@ str)]) -> (@? wav-file)
+  (when (> handle 0) (drop (file-close handle)))
+  (set! why said)
+  none)
+
+(func (host-refused [handle i32]) -> (@? wav-file)
+  (refused handle (file-error-text (file-error))))
+
+(func inline (block-of [w (@ wav-file)]) -> i32
+  (* (wav-file.sides w) (shr (wav-file.bits w) 3)))
+
+(func (wav-new [who (@? arena)] [handle i32] [writing i32] [sides i32]
+               [rate i32] [bits i32] [frames i32]) -> (@ wav-file)
+  (let ([w (mem-new who wav-file)]
+        [bytes (max 65536 (* sides (shr bits 3)))])
+    (memory.fill w 0 (size-of wav-file))
+    (set! (wav-file.who w) who)
+    (set! (wav-file.handle w) handle)
+    (set! (wav-file.writing w) writing)
+    (set! (wav-file.sides w) sides)
+    (set! (wav-file.rate w) rate)
+    (set! (wav-file.bits w) bits)
+    (set! (wav-file.frames w) frames)
+    (set! (wav-file.said w) frames)
+    (set! (wav-file.room-bytes w) bytes)
+    (set! (wav-file.room w) (mem-new who u8 bytes))
+    w))
+
+;;; ---------------------------------------------------------------- reading
+
+;; Opens the WAV file at a path to read it, its memory from `who`; or
+;; none, and wav-mistake says why.
+(func (wav-open [who (@? arena)] [path (@ str)]) -> (@? wav-file)
+  (let ([h (file-open path open-read)])
+    (when (<= h 0) (return (host-refused h)))
+    (let ([end (file-end h)]
+          [mark (frame-mark)]
+          [at (frame-new u8 40)]
+          [p (i64 12)]
+          [sides 0] [rate 0] [bits 0])
+      (when (< end (i64 0))
+        (frame-back! mark)
+        (return (if (= (file-error) is-a-folder)
+                    (host-refused h)
+                    (refused h "no file that is read from places in it"))))
+      (when (or (!= (file-take-from h (i64 0) at 12) 12)
+                (!= (wav-word at 0) riff-name)
+                (!= (wav-word at 8) wave-name))
+        (frame-back! mark)
+        (return (refused h "no WAV")))
+      (forever
+        (when (!= (file-take-from h p at 8) 8)
+          (frame-back! mark)
+          (return (refused h "a WAV with no frames")))
+        (let ([name (wav-word at 0)]
+              [size (i64-u (wav-word at 4))])
+          (set! p (+ p (i64 8)))
+          (when (= name data-name)
+            (frame-back! mark)
+            (unless bits
+              (return (refused h "no WAV of 16 or 24 bits, or of floats")))
+            (let ([block (i64 (* sides (shr bits 3)))]
+                  [w (wav-new who h 0 sides rate bits
+                              (i32 (/ (min size (- end p)) block)))])
+              (set! (wav-file.said w) (i32 (/ size block)))
+              (set! (wav-file.data w) p)
+              (return w)))
+          (when (and (= name fmt-name) (not bits))
+            (let ([n (file-take-from h p at (i32 (min size (i64 40))))])
+              (set! (values sides rate bits) (wav-format at n))))
+          (set! p (+ p size (bit-and size (i64 1))))))
+      none)))
+
+;; Has wav-take! read on from a frame, from 0: one past the end is the
+;; end, and one before the beginning the beginning.
+(func (wav-go! [w (@ wav-file)] [frame i32])
+  (when (wav-file.writing w) (unreachable))
+  (set! (wav-file.done w) (max 0 (min frame (wav-file.frames w)))))
+
+;; Reads the next n frames, as f32s at `at`, and returns how many came.
+(func (wav-take! [w (@ wav-file)] [at (@ f32)] [n i32]) -> i32
+  (when (wav-file.writing w) (unreachable))
+  (let ([block (block-of w)]
+        [sides (wav-file.sides w)]
+        [bits (wav-file.bits w)]
+        [floats (= bits 32)]
+        [n (min n (- (wav-file.frames w) (wav-file.done w)))]
+        [most (/ (if floats piece (wav-file.room-bytes w)) block)]
+        [got 0])
+    (while (< got n)
+      (let ([want (min most (- n got))]
+            [to (+ at (* got sides))]
+            [bytes (if floats ((@ u8) to) (wav-file.room w))]
+            [from (+ (wav-file.data w)
+                     (* (i64 (wav-file.done w)) (i64 block)))]
+            [came (file-take-from (wav-file.handle w) from bytes
+                                  (* want block))]
+            [frames (max 0 (/ came block))])
+        (unless floats
+          (wav-floats! to bytes bits (* frames sides)))
+        (set! got (+ got frames))
+        (set! (wav-file.done w) (+ (wav-file.done w) frames))
+        ;; the file was as long as this when it was opened
+        (when (< frames want)
+          (set! (wav-file.failed w) 1)
+          (return got))))
+    got))
+
+;;; ---------------------------------------------------------------- writing
+
+;; Makes a WAV file at a path, in the place of what it had, to be given
+;; so many frames; or none, and wav-mistake says why.
+(func (wav-make [who (@? arena)] [path (@ str)] [sides i32] [rate i32]
+                [bits i32] [frames i32]) -> (@? wav-file)
+  (when (or (not (one-of bits 16 24 32)) (< sides 1) (< rate 1)
+            (< frames 0) (> (* sides (shr bits 3)) 65535))
+    (return (refused 0 "no such kind of WAV")))
+  (let ([head (wav-head-bytes sides bits)])
+    (when (> (+ (* (i64 frames) (i64 (* sides (shr bits 3)))) (i64 head))
+             (i64 #xffffffff))
+      (return (refused 0 "a WAV has no more than 4 GB")))
+    (let ([h (file-open path open-write)])
+      (when (<= h 0) (return (host-refused h)))
+      (let ([w (wav-new who h 1 sides rate bits frames)]
+            [mark (frame-mark)]
+            [at (frame-new u8 head)])
+        (wav-head! at sides rate bits frames)
+        (put! w at head)
+        (frame-back! mark)
+        w))))
+
+(func (put! [w (@ wav-file)] [at (@ u8)] [n i32])
+  (when (!= (file-put (wav-file.handle w) at n) n)
+    (set! (wav-file.failed w) 1)))
+
+;; Writes the next n frames, f32s at `at`.
+(func (wav-put! [w (@ wav-file)] [at (@ f32)] [n i32])
+  (unless (wav-file.writing w) (unreachable))
+  (let ([block (block-of w)]
+        [sides (wav-file.sides w)]
+        [bits (wav-file.bits w)]
+        [floats (= bits 32)]
+        [most (/ (if floats piece (wav-file.room-bytes w)) block)])
+    (for (k 0 n most)
+      (let ([now (min most (- n k))]
+            [from (+ at (* k sides))])
+        (if floats
+            (put! w ((@ u8) from) (* now block))
+            (else
+              (inc! (wav-file.over w)
+                    (wav-wholes! (wav-file.room w) from bits (* now sides)))
+              (put! w (wav-file.room w) (* now block))))))
+    (inc! (wav-file.done w) n)))
+
+;; Closes the file, gives its memory back, and returns whether all went
+;; well: the host never failed, and one that was written was given as many
+;; frames as it was to have.
+(func (wav-close! [w (@ wav-file)]) -> i32
+  (let ([bytes (* (wav-file.frames w) (block-of w))]
+        [who (wav-file.who w)])
+    (when (wav-file.writing w)
+      (when (!= (wav-file.done w) (wav-file.frames w))
+        (set! (wav-file.failed w) 1))
+      ;; a chunk of an odd size has a byte more
+      (when (bit-and bytes 1)
+        (set! (^ (wav-file.room w)) 0)
+        (put! w (wav-file.room w) 1)))
+    (let ([shut (file-close (wav-file.handle w))]
+          [well (and (= shut 0) (not (wav-file.failed w)))])
+      (mem-free who (i32 (wav-file.room w)) (wav-file.room-bytes w))
+      (mem-free who (i32 w) (size-of wav-file))
+      well)))

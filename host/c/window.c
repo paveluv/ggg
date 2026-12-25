@@ -13,6 +13,11 @@
 // host in JavaScript does (host/js/ggg.js); a function that it has none
 // of does nothing and returns 0.
 //
+// A module that is a program (ggg/program.schwa: it has a "main", and
+// makes no frames) is run here too, with no window: its main is called
+// once, and what it returns is the status, as tools/run.mjs has it. It
+// has the GPU, to compute with, which is what it is run here for.
+//
 // An app that is interruptible, as the console is, runs in a thread of
 // its own, which has the GPU too; the window's thread then only tells
 // it what the keys and the mouse do, and can stop what it runs. Such an
@@ -37,12 +42,15 @@
 
 #include <math.h>
 #include <png.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <SDL3/SDL.h>
 #include <wasmtime.h>
+#include "files.h"
 #include "folder.h"
 #include "gpu.h"
 #include "host.h"
@@ -64,9 +72,12 @@ typedef struct {
   char stopped[WHY_MOST];       // why it stopped, if it has
   bool drew;                    // the frame being made was drawn
   char *offered;                // what a copy takes
+  uint8_t *bytes;               // the module's, until it is begun
+  size_t size;
 } App;
 
 static App app;
+static bool programmed;         // it is a program, and there is no window
 
 // Whose code is calling the host: the app's, 0, or that of the session
 // which the app has, 1 (session.c). A session has a memory, a layer of
@@ -264,13 +275,11 @@ static void functions_of(const wasm_trap_t *trap,
 
 // Writes why a call of a module's stopped, in a line: what a trap says,
 // as a read outside the memory does, or what the host said where it
-// refused the app something, and the functions that it was in. A module
-// that checks itself stops in a function that is named for the mistake.
-// Wasmtime says where the call was first, and then, after "Caused by:",
-// why; what the module threw itself and nothing in it caught has no more
-// to say than its first line.
-void host_why(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
-              size_t size) {
+// refused the app something. Wasmtime says where the call was first, and
+// then, after "Caused by:", why; what the module threw itself and nothing
+// in it caught has no more to say than its first line.
+static void cause_of(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
+                     size_t size) {
   static const char by[] = "\nCaused by:\n";
   wasm_byte_vec_t said = { 0 };
   if (trap) wasm_trap_message(trap, &said);
@@ -288,7 +297,26 @@ void host_why(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
   while (to < end && *to && *to != '\n') to++;
   snprintf(why, size, "%.*s", (int)(to - from), from);
   wasm_byte_vec_delete(&said);
+}
+
+// The same, with the functions that it was in. A module that checks
+// itself stops in a function that is named for the mistake.
+void host_why(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
+              size_t size) {
+  cause_of(trap, error, why, size);
   functions_of(trap, error, why, size);
+}
+
+// Says why a program stopped, as tools/run.mjs does: a line after its
+// name, and one of the functions. Returns the status that it ends with.
+static int program_stopped(wasm_trap_t *trap, wasmtime_error_t *error) {
+  char why[WHY_MOST], in[WHY_MOST] = "";
+  cause_of(trap, error, why, sizeof why);
+  functions_of(trap, error, in, sizeof in);
+  fflush(stdout);
+  fprintf(stderr, "%s: %s\n", app.name, why);
+  if (in[0]) fprintf(stderr, "  %s\n", in + 2);   // ", in ..." as it is
+  return 70;
 }
 
 // Calls what the app exports by a name, if it does, with numbers that
@@ -604,6 +632,7 @@ static void gpu_shading_(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // session's is kept until then.
 static void gpu_submit_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   (void)r;
+  if (programmed) return;
   GuestMemory memory = import_memory();
   const uint8_t *records =
       import_span(memory, U(1), (uint64_t)U(2) * RECORD_BYTES);
@@ -663,11 +692,12 @@ static void gpu_frame_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   }
 
 static char modules[400];
-// A file or a folder of the tree's, by its path there: where it is from
-// here.
+// A file or a folder to be read, by its path: one of the tree's, by its
+// path there, is found wherever an app is run from. A program's is what
+// it said.
 static const char *filed(const char *path) {
-  static char found[900];
-  if (SDL_GetPathInfo(path, NULL)) return path;
+  static _Thread_local char found[900];
+  if (programmed || SDL_GetPathInfo(path, NULL)) return path;
   snprintf(found, sizeof found, "%s/../%s", modules, path);
   return found;
 }
@@ -679,6 +709,10 @@ static void gpu_write_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   if (words) own_write(APP, U(0), U(1), words, U(3));
 }
 OWN(gpu_read_, own_read(APP, U(0), U(1), U(2)))
+static void gpu_take(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  uint8_t *to = host_import_span(U(2), (uint64_t)U(3) * 4);
+  if (to) GIVES_I32(own_take(APP, U(0), U(1), U(3), to));
+}
 OWN(gpu_read_texture, own_read_texture(APP, U(0), U(1), U(2)))
 OWN(gpu_free_, own_free(APP, U(0)))
 OWN(gpu_time, own_time(APP, U(0)))
@@ -802,33 +836,74 @@ static void font_reset_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   font_reset(side);
 }
 
-// A file of the tree's, as an app with a compiler in it reads the
-// libraries: its size, or -1 if there is none; and its bytes.
-static void file_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
-  char *path = string(U(0));
-  if (!path) return;
-  FILE *file = fopen(filed(path), "rb");
-  long size = -1;
-  if (file && !fseek(file, 0, SEEK_END)) size = ftell(file);
-  if (file) fclose(file);
-  free(path);
-  // 2 GB and more is no i32's size, and a file that is not read
-  GIVES_I32(size <= 0x7fffffff ? size : -1);
-}
+// ---- files (files.h), whole and open. An app with a compiler in it
+// reads the libraries so.
+
+// A function of a file by its path: `does` has it as `path`.
+#define BY_PATH(name, does) \
+  static void name(const wasmtime_val_t *a, wasmtime_val_t *r) { \
+    char *path = string(U(0)); \
+    if (!path) return; \
+    GIVES_I32(does); \
+    free(path); \
+  }
+// One of bytes in the module's memory, which are `bytes`: so many, by
+// the number `n` of what was passed, where the one before it says.
+#define OF_BYTES(name, n, does) \
+  static void name(const wasmtime_val_t *a, wasmtime_val_t *r) { \
+    uint8_t *bytes = host_import_span(U((n) - 1), U(n)); \
+    if (bytes) GIVES_I32(does); \
+  }
+
+BY_PATH(file_size, files_size(filed(path)))
+BY_PATH(file_open, files_open(I(1) ? path : filed(path), U(1)))
+BY_PATH(file_remove, files_remove(path))
+BY_PATH(file_make_folder, files_make_folder(path))
 
 static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
   uint8_t *to = host_import_span(U(1), U(2));
-  if (!to) return;
-  char *path = string(U(0));
+  char *path = to ? string(U(0)) : NULL;
   if (!path) return;
-  FILE *file = fopen(filed(path), "rb");
-  long got = -1;
-  if (file) {
-    got = (long)fread(to, 1, U(2), file);
-    fclose(file);
-  }
+  GIVES_I32(files_read(filed(path), to, U(2)));
   free(path);
-  GIVES_I32(got);
+}
+
+static void file_write(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  uint8_t *from = host_import_span(U(1), U(2));
+  char *path = from ? string(U(0)) : NULL;
+  if (!path) return;
+  GIVES_I32(files_write(path, from, U(2)));
+  free(path);
+}
+
+static void file_rename(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  char *from = string(U(0)), *to = from ? string(U(1)) : NULL;
+  if (to) GIVES_I32(files_rename(from, to));
+  free(from);
+  free(to);
+}
+
+OF_BYTES(file_take, 2, files_take(U(0), bytes, U(2)))
+OF_BYTES(file_put, 2, files_put(U(0), bytes, U(2)))
+OF_BYTES(file_take_from, 3,
+         files_take_from(U(0), (uint64_t)a[1].of.i64, bytes, U(3)))
+
+static void file_how_long(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  GIVES_F64(files_how_long(U(0)));
+}
+
+static void file_close(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  GIVES_I32(files_close(U(0)));
+}
+
+static void file_error(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(file_failure);
+}
+
+static void file_error_code(const wasmtime_val_t *a, wasmtime_val_t *r) {
+  (void)a;
+  GIVES_I32(file_failure_code);
 }
 
 // The arguments that the app is run with: what follows `--` on the
@@ -862,9 +937,10 @@ static void file_list(const wasmtime_val_t *a, wasmtime_val_t *r) {
   if (!path) return;
   size_t size = 0;
   uint8_t *list = folder_listing(filed(path), &size);
+  uint32_t said = list && size <= INT32_MAX ? (uint32_t)size
+    : file_failed(errno);
   free(path);
-  int64_t said = list && size <= INT32_MAX ? (int64_t)size : -1;
-  if (said > 0 && size <= U(2)) {
+  if (list && size && size <= U(2)) {
     uint8_t *to = host_import_span(U(1), size);
     if (to) memcpy(to, list, size);
   }
@@ -917,9 +993,9 @@ static void clip_offer(const wasmtime_val_t *a, wasmtime_val_t *r) {
 // A thread of a module is a thread of the machine's with an instance of
 // its own, made of the same module on the memory of the thread that
 // started it, which calls what the instance exports as "thread". It is
-// over when that returns. A thread has the log, the time and threads of
-// its own to start; what draws is the first thread's, and does nothing
-// there.
+// over when that returns. A thread has the log, the time, files and
+// threads of its own to start; what draws, or computes on the GPU, is
+// the first thread's, and does nothing there.
 //
 // A thread of an app that is left is not ended with it, as a browser
 // ends a page's: one that waits is left waiting, on a memory that
@@ -954,6 +1030,8 @@ static int threaded(void *with) {
       wasm_trap_t *trap = NULL;
       wasmtime_error_t *error = wasmtime_func_call(
         made.context, &item.of.func, args, 2, NULL, 0, &trap);
+      // a program is over then, whatever its first thread is at
+      if ((error || trap) && programmed) _exit(program_stopped(trap, error));
       if (error || trap) {
         char cause[WHY_MOST - 20];
         host_why(trap, error, cause, sizeof cause);
@@ -1033,11 +1111,10 @@ static void net_close_(const wasmtime_val_t *a, wasmtime_val_t *r) {
   net_close(I(0));
 }
 
-// A program with a window never sleeps for the network: a frame would
+// An app with a window never sleeps for the network: a frame would
 // wait. It says at once whether there may be news.
 static void net_wait_(const wasmtime_val_t *a, wasmtime_val_t *r) {
-  (void)a;
-  GIVES_I32(net_wait(0));
+  GIVES_I32(net_wait(programmed ? I(0) : 0));
 }
 
 // what is to be heard goes to the module's sound side (sound.c)
@@ -1046,6 +1123,28 @@ static void sound_send(const wasmtime_val_t *a, wasmtime_val_t *r) {
   const uint8_t *records = host_import_span(U(0), U(1));
   if (records) sound_say(records, U(1));
 }
+
+// what a thread has too
+#define FILES \
+  { "file", "size", file_size, "i", "i" }, \
+  { "file", "read", file_read, "iii", "i" }, \
+  { "file", "write", file_write, "iii", "i" }, \
+  { "file", "list", file_list, "iii", "i" }, \
+  { "file", "open", file_open, "ii", "i" }, \
+  { "file", "take", file_take, "iii", "i" }, \
+  { "file", "take-from", file_take_from, "iIii", "i" }, \
+  { "file", "how-long", file_how_long, "i", "F" }, \
+  { "file", "put", file_put, "iii", "i" }, \
+  { "file", "close", file_close, "i", "i" }, \
+  { "file", "remove", file_remove, "i", "i" }, \
+  { "file", "rename", file_rename, "ii", "i" }, \
+  { "file", "make-folder", file_make_folder, "i", "i" }, \
+  { "file", "error", file_error, "", "i" }, \
+  { "file", "error-code", file_error_code, "", "i" }, \
+  { "args", "count", args_count, "", "i" }, \
+  { "args", "size", args_size, "i", "i" }, \
+  { "args", "read", args_read, "ii", "" }, \
+  { "host", "random", host_random, "ii", "i" }
 
 static const Hosted HOSTS[] = {
   { "host", "log", host_log, "i", "" },
@@ -1063,6 +1162,7 @@ static const Hosted HOSTS[] = {
   { "gpu", "buffer", gpu_buffer_, "i", "i" },
   { "gpu", "write", gpu_write_, "iiii", "" },
   { "gpu", "read", gpu_read_, "iii", "" },
+  { "gpu", "take", gpu_take, "iiii", "i" },
   { "gpu", "read-texture", gpu_read_texture, "iii", "" },
   { "gpu", "free", gpu_free_, "i", "" },
   { "gpu", "bind", gpu_bind_, "ii", "" },
@@ -1095,13 +1195,7 @@ static const Hosted HOSTS[] = {
   { "sound", "send", sound_send, "ii", "" },
   { "thread", "start", thread_start, "ii", "" },
   { "thread", "cores", thread_cores, "", "i" },
-  { "args", "count", args_count, "", "i" },
-  { "args", "size", args_size, "i", "i" },
-  { "args", "read", args_read, "ii", "" },
-  { "file", "size", file_size, "i", "i" },
-  { "file", "read", file_read, "iii", "i" },
-  { "file", "list", file_list, "iii", "i" },
-  { "host", "random", host_random, "ii", "i" },
+  FILES,
   { "net", "lookup", net_lookup_, "i", "i" },
   { "net", "open", net_open_, "iii", "i" },
   { "net", "send", net_send_, "iii", "i" },
@@ -1133,6 +1227,7 @@ static const Hosted THREAD_HOSTED[] = {
   { "host", "attention", host_attention, "i", "i" },
   { "thread", "start", thread_start, "ii", "" },
   { "thread", "cores", thread_cores, "", "i" },
+  FILES,
 };
 static const Hosted *const THREAD_HOSTS = THREAD_HOSTED;
 static const size_t THREAD_HOSTS_COUNT =
@@ -1371,7 +1466,8 @@ bool host_made(wasmtime_module_t *module, const Hosted *hosts, size_t nhosts,
   return true;
 }
 
-// Whether a module imports or exports something by a name.
+// Whether a module imports something of a group, of any name if none is
+// said; or exports something by a name.
 static bool names(wasmtime_module_t *module, const char *group,
                   const char *what) {
   bool found = false;
@@ -1381,9 +1477,10 @@ static bool names(wasmtime_module_t *module, const char *group,
     for (size_t k = 0; k < wanted.size; k++) {
       const wasm_name_t *g = wasm_importtype_module(wanted.data[k]);
       const wasm_name_t *n = wasm_importtype_name(wanted.data[k]);
-      found = found || (g->size == strlen(group) && n->size == strlen(what)
+      found = found || (g->size == strlen(group)
                         && !memcmp(g->data, group, g->size)
-                        && !memcmp(n->data, what, n->size));
+                        && (!what || (n->size == strlen(what)
+                                      && !memcmp(n->data, what, n->size))));
     }
     wasm_importtype_vec_delete(&wanted);
   } else {
@@ -1491,8 +1588,14 @@ static bool ahead(const char *name) {
 }
 #endif
 
-// Runs the module of a name in the window. Returns whether it began.
-static bool run(const char *name) {
+// Loads the module of a name, and compiles it. Returns whether it is
+// there to be begun.
+static bool load(const char *name) {
+  if (app.module) {
+    if (!strcmp(app.name, name)) return true;
+    wasmtime_module_delete(app.module);
+    free(app.bytes);
+  }
 #ifdef WASMTIME_MODULE_WITHIN
   // the module is in the program, made into C ahead of time, and so is
   // what it says of itself: its shaders, in sections of their names
@@ -1521,7 +1624,6 @@ static bool run(const char *name) {
 
   memset(&app, 0, sizeof app);
   snprintf(app.name, sizeof app.name, "%s", name);
-  SDL_SetWindowTitle(window, name);
 #if defined(WASMTIME_FEATURE_COMPILER) || defined(WASMTIME_MODULE_WITHIN)
   wasmtime_error_t *error =
     wasmtime_module_new(engine, bytes, size, &app.module);
@@ -1551,15 +1653,29 @@ static bool run(const char *name) {
   if (error) {
     complain(name, error, NULL);
     free(bytes);
+    app.module = NULL;
     return false;
   }
+  app.bytes = bytes;
+  app.size = size;
+  return true;
+}
+
+// Begins the module that was loaded, in the window if there is one.
+// Returns whether it began.
+static bool start(void) {
+  const char *name = app.name;
+  uint8_t *bytes = app.bytes;
+  size_t size = app.size;
+  app.bytes = NULL;
+  if (window) SDL_SetWindowTitle(window, name);
   // the module's shaders, in the language that this host's GPU takes
   size_t length = 0;
   const uint8_t *shaders = host_section(bytes, size, gpu_section(), &length);
   if (shaders) gpu_shaders("app", (const char *)shaders, length);
   // one that is interruptible, as it says, runs in a thread of its own
   size_t marked = 0;
-  apart = host_section(bytes, size, "interruptible", &marked) != NULL;
+  apart = window && host_section(bytes, size, "interruptible", &marked);
   free(bytes);
 
   if (names(app.module, "gpu", "submit") && !shaders) {
@@ -1573,6 +1689,7 @@ static bool run(const char *name) {
   app.store = app.made.store;
   app.context = app.made.context;
   app.instance = app.made.instance;
+  if (programmed) return true;
   session_begin(app.context);
   // a module that is heard has a second instance of itself, its sound
   // side, which makes what the device plays
@@ -1611,10 +1728,12 @@ static void leave(void) {
   own_left();
   font_reset(0);
   font_reset(1);
-  if (app.store) wasmtime_store_delete(app.store);
-  if (app.module) wasmtime_module_delete(app.module);
-  free(app.offered);
-  memset(&app, 0, sizeof app);
+  if (app.store) {              // and one that is only loaded stays
+    wasmtime_store_delete(app.store);
+    wasmtime_module_delete(app.module);
+    free(app.offered);
+    memset(&app, 0, sizeof app);
+  }
   ndown = 0;
   cursor = 1;
 }
@@ -1628,7 +1747,7 @@ static int apart_runs(void *with);
 
 static bool begin(const char *name) {
   leave();
-  if (!run(name)) return false;
+  if (!load(name) || !start()) return false;
   apart_id = 0;
   sized();
   bool began = call("init", 0) || !app.stopped[0];
@@ -2446,7 +2565,44 @@ static double said_number(const char *name, const char *said, double least) {
   exit(2);
 }
 
-// ---- the program
+// ---- a program: a module that is run once, with no window
+
+// Whether the module that was loaded is one.
+static bool is_program(void) {
+  return names(app.module, NULL, "main") && !names(app.module, NULL, "frame");
+}
+
+// Runs it, and returns its status: what its main returned; or 70, as
+// tools/run.mjs has it, where it stopped, which is said. One that uses
+// the GPU can't do without: a shader that this GPU refuses ends it too.
+static int program(void) {
+  programmed = true;
+  // a pipe whose reader is gone makes a write fail, which it is told
+  signal(SIGPIPE, SIG_IGN);
+  if (names(app.module, "gpu", NULL) && !gpu_begin(NULL, 0, 0)) {
+    fprintf(stderr, "ggg: %s can't run here: it uses a GPU, and there is "
+            "none\n", app.name);
+    return 1;
+  }
+  if (!start() || gpu_refused) return 1;
+  wasmtime_extern_t item;
+  wasmtime_val_t result = { .kind = WASMTIME_I32 };
+  wasm_trap_t *trap = NULL;
+  wasmtime_error_t *error = NULL;
+  if (wasmtime_instance_export_get(app.context, &app.instance, "main", 4,
+                                   &item)
+      && item.kind == WASMTIME_EXTERN_FUNC) {
+    error = wasmtime_func_call(app.context, &item.of.func, NULL, 0, &result,
+                               1, &trap);
+  }
+  fflush(stdout);
+  if (error || trap) return program_stopped(trap, error);
+  // its threads, if any are left asleep, end with it
+  gpu_end();
+  return gpu_refused ? 1 : result.of.i32;
+}
+
+// ---- the host's own command
 
 // What `--help` says.
 static const char usage[] =
@@ -2456,6 +2612,10 @@ static const char usage[] =
   "of one; the directory of the demos if none is named. What follows\n"
   "-- is the app's own: it reads it as a program reads its arguments\n"
   "(ggg/program.schwa, arg-count and arg).\n"
+  "\n"
+  "An APP that is a program, with a main and no frames, is run with no\n"
+  "window, and what its main returns is the status. It has the GPU, to\n"
+  "compute with, and none of these options.\n"
   "\n"
   "  --size WxH      the window, in the desktop's units (960x600)\n"
   "  --scale N       the screen's pixels to one of those\n"
@@ -2521,8 +2681,36 @@ static const char *option(int *argc, char **argv, const char *name,
   return NULL;
 }
 
+// The engine that runs the modules.
+static wasm_engine_t *engine_of(void) {
+  wasm_config_t *config = wasm_config_new();
+  wasmtime_config_wasm_tail_call_set(config, true);
+#ifdef WASMTIME_FEATURE_COMPILER
+  wasmtime_config_wasm_exceptions_set(config, true);
+  wasmtime_config_wasm_threads_set(config, true);
+  wasmtime_config_shared_memory_set(config, true);
+#else
+  // as the code that it runs was compiled (ahead)
+  wasmtime_config_memory_init_cow_set(config, false);
+#endif
+  return wasm_engine_new_with_config(config);
+}
+
 int main(int argc, char **argv) {
   now_begin();
+  telling = SDL_CreateMutex();
+  sending = SDL_CreateMutex();
+#ifdef WASMTIME_MODULE_WITHIN
+  // where the one module in this is a program, what follows is all its
+  // own
+  engine = engine_of();
+  if (!load(wasmtime_module_named())) return 1;
+  if (is_program()) {
+    app_argv = argv + 1;
+    app_argc = argc - 1;
+    return program();
+  }
+#endif
   // what follows -- is the app's own, and none of the options below
   for (int k = 1; k < argc; k++) {
     if (strcmp(argv[k], "--")) continue;
@@ -2606,6 +2794,9 @@ int main(int argc, char **argv) {
   }
   int w = 960, h = 600;
   if (size) sscanf(size, "%dx%d", &w, &h);
+  if (!engine) engine = engine_of();
+  if (!load(name)) return 1;
+  if (is_program()) return program();
 
 #ifdef __linux__
   // the window is X11's: Dawn is given its display and its number
@@ -2661,20 +2852,6 @@ int main(int argc, char **argv) {
             SDL_GetCurrentVideoDriver());
   }
   Uint64 said_at = SDL_GetTicksNS();
-
-  wasm_config_t *config = wasm_config_new();
-  wasmtime_config_wasm_tail_call_set(config, true);
-#ifdef WASMTIME_FEATURE_COMPILER
-  wasmtime_config_wasm_exceptions_set(config, true);
-  wasmtime_config_wasm_threads_set(config, true);
-  wasmtime_config_shared_memory_set(config, true);
-#else
-  // as the code that it runs was compiled (ahead)
-  wasmtime_config_memory_init_cow_set(config, false);
-#endif
-  engine = wasm_engine_new_with_config(config);
-  telling = SDL_CreateMutex();
-  sending = SDL_CreateMutex();
 
   if (record && !SDL_CreateDirectory(record)) {
     fprintf(stderr, "ggg: no folder %s: %s\n", record, SDL_GetError());

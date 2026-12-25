@@ -8,4 +8,4 @@ tests/fixtures/cascade.schwa:52: real is not a type
   in (counter thing)
 tests/fixtures/cascade.schwa:59: fuzz is not defined
 tests/fixtures/cascade.schwa:65: str-len is imported from (ggg base), and can't
-be defined: import (except (ggg base) str-len), or (only (ggg base) name ...)
+be defined: (only (ggg base) ...) names it

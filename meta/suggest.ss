@@ -399,9 +399,80 @@
 ;; Words that people bring from other languages, each with what schwa has
 ;; for it.
 (define foreign-words
-  '((% . "rem, for whole numbers") (mod . "rem, for whole numbers")
-    (xor . "bit-xor")
-    (bit-not . "(bit-xor x -1)") (u8 . "(bit-and x 255)")))
+  '(("%" . "rem, for whole numbers") ("mod" . "rem, for whole numbers")
+    ("xor" . "bit-xor")
+    ("bit-not" . "(bit-xor x -1)") ("u8" . "(bit-and x 255)")
+    ("&" . "bit-and") ("|" . "bit-or") ("~" . "(bit-xor x -1)")
+    ("!" . "(not a)") ("&&" . "(and a b)") ("||" . "(or a b)")
+    ("==" . "(= a b)")
+    ("<<" . "shl") (">>" . "shr, and shr-u for a number with no sign")
+    ("let*" . "let, each of whose variables sees those before it")))
+
+;; And words for what is a value there.
+(define foreign-values
+  '(("true" . "1") ("false" . "0") ("null" . "none, of a (@? x)")
+    ("nil" . "none, of a (@? x)") ("nullptr" . "none, of a (@? x)")
+    ("frame" . "(frame-new type count) for what lasts a frame")
+    ("nan" . "(/ 0.0 0.0)") ("inf" . "(/ 1.0 0.0)")))
+
+;; Where a name's first point is, or #f.
+(define (point-in name)
+  (let loop ([i 0])
+    (cond [(= i (string-length name)) #f]
+          [(char=? (string-ref name i) #\.) i]
+          [else (loop (+ i 1))])))
+
+;; The fields of a layout, as a message says them: the fields a, b and c.
+(define (fields-text of)
+  (let* ([names (map (lambda (n)
+                       (let ([s (symbol->string n)])
+                         (substring s (+ (point-in s) 1) (string-length s))))
+                     (layout-def-names of))]
+         [count (length names)]
+         [most (if (> count 12) 10 count)])
+    (let loop ([i 0] [names names]
+               [said (if (= count 1) "the field " "the fields ")])
+      (cond
+        [(< i most)
+         (loop (+ i 1) (cdr names)
+               (string-append said
+                              (cond [(= i 0) ""]
+                                    [(= i (- count 1)) " and "]
+                                    [else ", "])
+                              (car names)))]
+        [(< most count) (format "~a and ~a more" said (- count most))]
+        [else said]))))
+
+;; Of a name such as r.count, where r is a layout, or a variable that is
+;; a place of one: how the field is read, or what fields there are.
+(define (field-text name lib id vars)
+  (let ([dot (point-in name)])
+    (if (or (not dot) (= dot 0) (= dot (- (string-length name) 1)))
+        ""
+        (let* ([of (substring name 0 dot)]
+               [head (string->symbol of)]
+               [d (lib-ref lib head)]
+               [b (find (lambda (v)
+                          (and (eq? (ident? (car v)) (ident? id))
+                               (eq? (id-name (car v)) head)))
+                        vars)]
+               [type (and b (cddr b))]
+               [layout (and type (place? type)
+                            (thing-layout (place-of type)))])
+          (cond
+            [b
+             (if (or (not layout) (null? (layout-def-names layout)))
+                 ""
+                 (let ([field (format "~a~a" (layout-def-name layout)
+                                      (substring name dot
+                                                 (string-length name)))])
+                   (if (lib-ref lib (string->symbol field))
+                       (format ": (~a ~a) is the field" field of)
+                       (format ": ~a is of type ~a, which has ~a" of
+                               (type-label type) (fields-text layout)))))]
+            [(and d (layout-def? d) (pair? (layout-def-names d)))
+             (format ": ~a has ~a" of (fields-text d))]
+            [else ""])))))
 
 ;; The nearest names that the code can see, of a kind that is wanted, in
 ;; order, that are as near as `least` or nearer; and how near they are: 4
@@ -459,8 +530,20 @@
                               (string-append " or " (cadr names))))
                   ""))
             (cond
+              [(and (not known) (noted? *both-names* lib name))
+               (given-by-two lib name)]
               [line (format ": it is defined further down, on line ~a" line)]
+              [(and known (memq 'word wanted) (eq? name 'str)
+                    (string=? near ""))
+               ": (str x) is a part of a string-of, and a string that is \
+                written out is one by itself"]
               [(or known (= nearest 4)) near]
+              ;; 0x1f, which is a name here
+              [(let ([s (symbol->string name)])
+                 (and (> (string-length s) 2) (char=? (string-ref s 0) #\0)
+                      (memv (string-ref s 1) '(#\x #\b))
+                      (substring s 1 (string-length s))))
+               => (lambda (s) (format ": it is written #~a" s))]
               [else
                (let ([found (exporters name wanted lib)])
                  (cond
@@ -471,6 +554,12 @@
                     => (lambda (l)
                          (format ": ~a has it, and doesn't export it"
                                  (lib-label l)))]
-                   [(and (memq 'word wanted) (assq name foreign-words))
+                   [(assoc (symbol->string name)
+                           (cond [(memq 'word wanted) foreign-words]
+                                 [(memq 'constant wanted) foreign-values]
+                                 [else '()]))
                     => (lambda (b) (format ": schwa has ~a" (cdr b)))]
+                   [(and (string=? near "")
+                         (or (memq 'word wanted) (memq 'constant wanted)))
+                    (field-text (symbol->string name) lib id vars)]
                    [else near]))]))))))

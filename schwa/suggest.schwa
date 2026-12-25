@@ -8,6 +8,8 @@
 ;;; mistake to say. A build without one does none of this. It looks for,
 ;;; in this order:
 ;;;
+;;;   0. two libraries, imported whole, that both give it, and so
+;;;      neither does (import-name!, build.schwa);
 ;;;   1. the name further down in the file itself, where what is wanted
 ;;;      must be defined before it is used, as a type, a constant or a
 ;;;      macro must;
@@ -23,6 +25,9 @@
 ;;;   7. a name that the code can see and that is near this one
 ;;;      (nearness). It says one name or two. Of more it says none,
 ;;;      which would be a guess.
+;;;
+;;;   8. of a name with a point in it, r.count: the fields that the
+;;;      layout has, which is r or which r is a place of.
 ;;;
 ;;; Of a name that is defined, as something that can't stand there, it
 ;;; says only one that is the same but for its marks: arcade! where
@@ -376,10 +381,120 @@
 ;; for it.
 (data foreign (@ str)
   "%" "rem, for whole numbers"  "mod" "rem, for whole numbers"
-  "xor" "bit-xor"  "bit-not" "(bit-xor x -1)"  "u8" "(bit-and x 255)")
+  "xor" "bit-xor"  "bit-not" "(bit-xor x -1)"  "u8" "(bit-and x 255)"
+  "&" "bit-and"  "|" "bit-or"  "~" "(bit-xor x -1)"
+  "!" "(not a)"  "&&" "(and a b)"  "||" "(or a b)"  "==" "(= a b)"
+  "<<" "shl"  ">>" "shr, and shr-u for a number with no sign"
+  "let*" "let, each of whose variables sees those before it")
+
+;; And words for what is a value there.
+(data foreign-values (@ str)
+  "true" "1"  "false" "0"  "null" "none, of a (@? x)"
+  "nil" "none, of a (@? x)"  "nullptr" "none, of a (@? x)"
+  "frame" "(frame-new type count) for what lasts a frame"
+  "nan" "(/ 0.0 0.0)"  "inf" "(/ 1.0 0.0)")
+
+(func (foreign-text [words (@ (@ str))] [count i32] [name (@ str)])
+  -> (@ str)
+  (for (k 0 count 2)
+    (when (str=? (^ (+ words k)) name)
+      (return (string-of ": schwa has " (str (^ (+ words (+ k 1))))))))
+  "")
+
+;; What is in a string from a byte of it on, up to another.
+(func (part-of [s (@ str)] [from i32] [to i32]) -> (@ str)
+  (str-make c-who (+ (str-bytes s) from) (- to from)))
+
+;; The fields of a layout, as a message says them: the fields a, b and c.
+(func (fields-text [of (@ layout-def)]) -> (@ str)
+  (let ([out (text-of c-who)]
+        [names (layout-def.names of)]
+        [count (vec-count names)]
+        [most (if (> count 12) 10 count)])
+    (text-str! out (if (= count 1) "the field " "the fields "))
+    (for (i 0 most)
+      (let ([name (atom-str (sure c-atoms) (vec-i32 names i))])
+        (when i
+          (text-str! out (if (= i (- count 1)) " and " ", ")))
+        (text-str! out (part-of name (+ (str-find name "." 0) 1)
+                                (str-len name)))))
+    (when (< most count)
+      (text-str! out (string-of " and " (int (- count most)) " more")))
+    (text->str c-who out)))
+
+;; Of a name such as r.count, where r is a layout, or a variable that is
+;; a place of one: how the field is read, or what fields there are.
+(func (field-text [name (@ str)] [l (@ lib)] [id (@? form)]
+                  [vars (@? binding)]) -> (@ str)
+  (let ([dot (str-find name "." 0)])
+    (when (or (< dot 1) (= dot (- (str-len name) 1))) (return ""))
+    (let ([of (part-of name 0 dot)]
+          [head (name-atom of)]
+          [d (lib-ref l head)])
+      (while-some (b vars (binding.next b))
+        (let ([var (binding.name b)])
+          (when (and (= (form-kind var) (form-kind id))
+                     (= (form-atom var) head))
+            (when-some (layout (if (at-type? (binding.type b))
+                                   ((@? layout-def)
+                                    (nth-layout (binding.type b)))
+                                   none))
+              (when (= (vec-count (layout-def.names layout)) 0) (return ""))
+              (let ([field (string-of (str (layout-name layout))
+                                      (str (part-of name dot
+                                                    (str-len name))))])
+                (return
+                 (if (lib-ref l (name-atom field))
+                     (string-of ": (" (str field) " " (str of)
+                                ") is the field")
+                     (string-of ": " (str of) " is of type "
+                                (str (type-name (binding.type b)))
+                                ", which has "
+                                (str (fields-text layout)))))))
+            (return ""))))
+      (if (and (is? layout-def d)
+               (vec-count (layout-def.names (sure-is layout-def d))))
+          (string-of ": " (str of) " has "
+                     (str (fields-text (sure-is layout-def d))))
+          ""))))
 
 (func (saying [before (@ str)] [name i32] [after (@ str)]) -> (@ str)
   (string-of (str before) (str (atom-str (sure c-atoms) name)) (str after)))
+
+;; What an import, as it was said, brings of a name, or 0.
+(func (brought [spec (@ form)] [from (@ lib)] [atom i32]) -> i32
+  (let ([kind (if (form-id? (form-car spec)) (form-atom (form-car spec)) 0)])
+    (when (= kind w-except)
+      (let ([names (form-cdr (form-cdr spec))])
+        (while names
+          (when (= (form-atom (form-car names)) atom) (return 0))
+          (set! names (form-cdr names)))))
+    (let ([d (map-get (lib.exports from) atom 0)])
+      (if (and (= d 0) (= kind w-internals))
+          (map-get (lib.defs from) atom 0)
+          d))))
+
+;; Of a name that two libraries, imported whole, both give: which.
+(func (given-by-two [l (@ lib)] [atom i32]) -> (@ str)
+  (let ([one (@? lib) none]
+        [means 0])
+    (for (i 1 (vec-count (lib.imports l)) 2)
+      (let ([from ((@ lib) (vec-i32 (lib.imports l) i))]
+            [d (brought (sure ((@? form) (vec-i32 (lib.imports l) (- i 1))))
+                        from atom)])
+        (when d
+          (if-some (one one)
+            (then
+             (when (!= d means)
+               (return (string-of ": " (str (lib-label one)) " and "
+                                  (str (lib-label from))
+                                  " both export it: import (except "
+                                  (str (lib-label from)) " "
+                                  (str (atom-str (sure c-atoms) atom))
+                                  ")"))))
+            (else (set! one from)
+                  (set! means d))))))
+    ""))
 
 ;; What is said after a name that is not defined, or not what is wanted:
 ;; ": (ggg math) exports it", ": the nearest name is thing-count", or
@@ -396,6 +511,8 @@
                    (schwas-own? atom))]
         [nearest (if known 3 0)]
         [near ""])
+    (when (and (not known) (map-has? (lib.both l) atom))
+      (return (given-by-two l atom)))
     (unless (or known (lib.ready l))
       ;; what code calls and the variables that it names may be further
       ;; down: here it is known as the module is built, and they aren't
@@ -424,7 +541,16 @@
       (set! near (saying ": the nearest name is " first ""))
       (when (= found 2)
         (set! near (string-of (str near) (str (saying " or " other ""))))))
+    (when (and known (bit-and wanted wants-word) (str=? name "str")
+               (= (str-len near) 0))
+      (return (string-of ": (str x) is a part of a string-of, and a string "
+                         "that is written out is one by itself")))
     (when (or known (= nearest 4)) (return near))
+    ;; 0x1f, which is a name here
+    (when (and (> (str-len name) 2) (= (^ (str-bytes name)) #\0)
+               (one-of (^ (+ (str-bytes name) 1)) #\x #\b))
+      (return (string-of ": it is written #"
+                         (str (part-of name 1 (str-len name))))))
     (none-found!)
     (for (i 0 (vec-count (sure c-libs)))
       (let ([from (lib-at i)])
@@ -450,8 +576,14 @@
           (when (bit-and wanted (kinds-of d l))
             (return (saying ": " (name-atom (lib-label from))
                             " has it, and doesn't export it"))))))
-    (when (bit-and wanted wants-word)
-      (for (k 0 (/ (size-of foreign) 4) 2)
-        (when (str=? (^ (+ foreign k)) name)
-          (return (string-of ": schwa has " (str (^ (+ foreign (+ k 1)))))))))
-    near))
+    (let ([has (cond
+                 [(bit-and wanted wants-word)
+                  (foreign-text foreign (/ (size-of foreign) 4) name)]
+                 [(bit-and wanted (kinds def-const))
+                  (foreign-text foreign-values
+                                (/ (size-of foreign-values) 4) name)]
+                 [else ""])])
+      (when (str-len has) (return has)))
+    (if (and (= (str-len near) 0) (bit-and wanted (kinds 0 def-const)))
+        (field-text name l id vars)
+        near)))

@@ -261,9 +261,10 @@ none                                 ; no place
   module is built (`(+ shots 2)` of a buffer, another table), or `none`
   under `(@? T)`. Any other is refused. It costs nothing: the bytes are
   those of `(data names i32 "one" "two")`, and the read those of a load
-  and a cast (`tests/strings.mjs`). Rows that mix strings and numbers
-  are `i32` still, a string read with a cast, `((@ str) (i32.load p))`;
-  and data kept aside is of numbers only.
+  and a cast (`tests/strings.mjs`). Rows that mix strings and numbers are
+  data of a layout, `(data tracks track ("one" 1.5 12) ...)`
+  ([language.md](language.md), "Definitions"). Data kept aside holds no
+  place.
 - **A vector of strings is numbers, with a cast where one is read**:
   a `(vec i32)`, `(vec-push-i32! v (i32 s))` and `((@ str) (vec-i32
   v i))`. Neither cast is an instruction, and a `(vec (@ str))` is

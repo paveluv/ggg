@@ -1,0 +1,121 @@
+;;; ggg/hyperbolic.schwa — the hyperbolic sine, cosine and tangent of
+;;; f64s: within an ulp, and the same bits on every engine, as the
+;;; functions of ggg/math.schwa are. A library of its own, so that a
+;;; file which has a tanh-f64 of its own need not leave this one out.
+;;; (A shader has them of f32s, ggg/shader.schwa.)
+;;;
+;;; sinh x is (e^x - e^-x)/2, cosh x (e^x + e^-x)/2, and tanh x the one
+;;; by the other. Each e^x is worked out in two doubles, to some 2^-58,
+;;; and so is the sum or the difference: what is rounded is the last
+;;; sum. Near 0, where the two of a difference are nearly the same, sinh
+;;; is its series instead, x + x^3/6 + ..., by its own terms: up to
+;;; ln 2/2 seven are enough, and x is the most of the sum. tanh is a
+;;; quotient, and what that leaves is added to it: s - q c, which a
+;;; fused multiply-add has exactly.
+
+(library (ggg hyperbolic)
+  (layer 40)
+  (import (ggg math))
+  (export sinh-f64 cosh-f64 tanh-f64))
+
+;; Below this sinh is its series.
+(const near-0 0.35)
+
+;; From here on e^-x is nothing to e^x: under 2^-63 of it.
+(const far 22.0)
+
+(func inline (two-to [e i32]) -> f64
+  (f64.reinterpret_i64 (shl (i64 (+ e 1023)) 52)))
+
+;; e^x in two doubles, of |x| up to `far`.
+(func inline (exp-of [x f64]) -> (f64 f64)
+  (let ([(h l e) (exp-parts-f64 x)]
+        [scale (two-to e)])
+    (values (* h scale) (* l scale))))
+
+;; e^a/2 of a from `far` on, rounded once: by halves of the power, since
+;; e^a itself may be past the f64s where its half is not. What is no
+;; number stays that, and the endless too.
+(func (half-exp [a f64]) -> f64
+  (if (< a 711.0)
+      (let ([(h l e) (exp-parts-f64 a)])
+        (* (* (+ h l) (two-to (- e 2))) 2.0))
+      (* a 1.7976931348623157e308)))
+
+;; The difference and the sum of h + l and g + m, h the greatest of them,
+;; each in two doubles: of e^a and e^-a, a from 0 up to `far`, that is
+;; twice sinh a and twice cosh a.
+(func inline (difference [h f64] [l f64] [g f64] [m f64]) -> (f64 f64)
+  (let ([s (- h g)])
+    (values s (+ (- (- h s) g) (- l m)))))
+
+(func inline (sum [h f64] [l f64] [g f64] [m f64]) -> (f64 f64)
+  (let ([s (+ h g)])
+    (values s (+ (+ (- h s) g) (+ l m)))))
+
+;; (sinh x - x)/x and cosh x - 1 of |x| below near-0, x2 being x x: the
+;; terms 1/3!, 1/5! ... and 1/2!, 1/4! ...
+(func inline (sinh-rest [x2 f64]) -> f64
+  (* x2 (+ 0.16666666666666666
+     (* x2 (+ 0.008333333333333333
+     (* x2 (+ 1.984126984126984e-4
+     (* x2 (+ 2.7557319223985893e-6
+     (* x2 (+ 2.505210838544172e-8
+     (* x2 (+ 1.6059043836821613e-10
+     (* x2 7.647163731819816e-13))))))))))))))
+
+(func inline (cosh-rest [x2 f64]) -> f64
+  (* x2 (+ 0.5
+     (* x2 (+ 0.041666666666666664
+     (* x2 (+ 0.001388888888888889
+     (* x2 (+ 2.48015873015873e-5
+     (* x2 (+ 2.755731922398589e-7
+     (* x2 (+ 2.08767569878681e-9
+     (* x2 1.1470745597729725e-11))))))))))))))
+
+(func (sinh-f64 [x f64]) -> f64
+  (let ([a (abs x)])
+    (cond
+      [(< a near-0) (+ x (* x (sinh-rest (* x x))))]
+      [(< a far)
+       (let ([(h l) (exp-of a)]
+             [(g m) (exp-of (- a))]
+             [(s rest) (difference h l g m)])
+         (copysign (* 0.5 (+ s rest)) x))]
+      [else (copysign (half-exp a) x)])))
+
+(func (cosh-f64 [x f64]) -> f64
+  (let ([a (abs x)])
+    (if (< a far)
+        (let ([(h l) (exp-of a)]
+              [(g m) (exp-of (- a))]
+              [(s rest) (sum h l g m)])
+          (* 0.5 (+ s rest)))
+        (half-exp a))))
+
+;; s/c, of s + s2 by c + c2, each the sum of a double and a small one.
+(func (quotient-of [s f64] [s2 f64] [c f64] [c2 f64]) -> f64
+  (let ([q (/ s c)])
+    (+ q (/ (+ (fma-f64 (- q) c s) (- s2 (* q c2))) c))))
+
+(func (tanh-f64 [x f64]) -> f64
+  (let ([a (abs x)])
+    (cond
+      ;; x^3/3 is under 2^-57 of x
+      [(< a 3.725290298461914e-9) x]
+      [(< a near-0)
+       (let ([x2 (* a a)]
+             [more (* a (sinh-rest x2))]
+             [s (+ a more)]
+             [up (cosh-rest x2)]
+             [c (+ 1.0 up)])
+         (copysign (quotient-of s (+ (- a s) more) c (+ (- 1.0 c) up))
+                   x))]
+      [(< a far)
+       (let ([(h l) (exp-of a)]
+             [(g m) (exp-of (- a))]
+             [(s s2) (difference h l g m)]
+             [(c c2) (sum h l g m)])
+         (copysign (quotient-of s s2 c c2) x))]
+      [(= x x) (copysign 1.0 x)]
+      [else x])))

@@ -1,0 +1,132 @@
+;;; tests/sort.schwa — things put in order (ggg/sort.schwa): numbers of
+;;; each kind and records of each size, of every count up to some
+;;; hundreds and of some thousands, held to what an order is: nothing
+;;; before what it goes after, everything still there, and equals as they
+;;; were; strings by their bytes; and a vector gone through, an empty one
+;;; too (vec-each, ggg/vec.schwa).
+;;;
+;;;   node tools/test.mjs out/sort.wasm
+
+(module (tests sort)
+  (import (ggg base) (ggg heap) (ggg vec) (ggg sort) (ggg math)))
+
+(const most 5000)
+(buffer whole i32 most)
+(buffer singles f32 most)
+(buffer doubles f64 most)
+
+;; Numbers in no order, in order, from the end back, in order but for
+;; one, and few that are different.
+(func (number-at [way i32] [i i32] [n i32]) -> i32
+  (case way
+    [(0) (- (i32 (* (random) 100000.0)) 50000)]
+    [(1) i]
+    [(2) (- 0 i)]
+    [(3) (if (= i (/ n 2)) -5 i)]
+    [else (rem (* i 7) 3)]))
+
+(macro (sorts-well? sort at T count way)
+  (let ([sum f64 0.0] [squares f64 0.0] [n count])
+    (for (i 0 n)
+      (let ([x (number-at way i n)])
+        (set! (^ (+ at i)) (T x))
+        (set! sum (+ sum (f64 x)))
+        (set! squares (+ squares (* (f64 x) (f64 x))))))
+    (sort at n)
+    (let ([well 1])
+      (for (i 0 n)
+        (let ([x (f64 (^ (+ at i)))])
+          (set! sum (- sum x))
+          (set! squares (- squares (* x x)))
+          (when (and (> i 0) (< x (f64 (^ (+ at (- i 1))))))
+            (set! well 0))))
+      (and well (= sum 0.0) (= squares 0.0)))))
+
+(func (counts [k i32]) -> i32 (if (< k 300) k (* k 13)))
+
+(test numbers
+  (rng-seed! 1)
+  (for (way 0 5)
+    (for (k 0 380)
+      (let ([n (counts k)])
+        (unless (and (sorts-well? sort-i32! whole i32 n way)
+                     (sorts-well? sort-f32! singles f32 n way)
+                     (sorts-well? sort-f64! doubles f64 n way))
+          (check (= k -1)))))))
+
+;; Records of a key, and where each was before: of 8 bytes, and of 20.
+(layout small [key i32] [was i32])
+(layout large [name u8 10] [key u16] [was i32] [more i32])
+
+(func (small-goes [a i32] [b i32]) -> i32
+  (< (small.key ((@ small) a)) (small.key ((@ small) b))))
+(func (large-goes [a i32] [b i32]) -> i32
+  (< (large.key ((@ large) a)) (large.key ((@ large) b))))
+
+(test records-and-those-that-are-equal
+  (rng-seed! 2)
+  (for (way 0 5)
+    (for (k 0 330)
+      (let ([n (counts k)]
+            [s (mem-new none small n)]
+            [v (vec-of none large)]
+            [well 1])
+        (for (i 0 n)
+          (let ([key (/ (number-at way i n) 100)]
+                [l (vec-push! v)])
+            (set! (small.key (+ s i)) key)
+            (set! (small.was (+ s i)) i)
+            (set! (large.key l) (bit-and key #xff))
+            (set! (large.was l) i)
+            (set! (large.more l) (* i 3))))
+        (sort! s n (function before small-goes))
+        (vec-sort! v (function before large-goes))
+        (for (i 1 n)
+          (let ([a (+ s (- i 1))] [b (+ s i)])
+            (when (or (< (small.key b) (small.key a))
+                      (and (= (small.key a) (small.key b))
+                           (<= (small.was b) (small.was a))))
+              (set! well 0)))
+          (let ([a (vec-at v (- i 1))] [b (vec-at v i)])
+            (when (or (< (large.key b) (large.key a))
+                      (and (= (large.key a) (large.key b))
+                           (<= (large.was b) (large.was a)))
+                      (!= (large.more b) (* 3 (large.was b))))
+              (set! well 0))))
+        (mem-free none (i32 s) (* n (size-of small)))
+        (vec-free! v)
+        (unless well (check (= k -1)))))))
+
+(data words (@ str) "zug" "" "a" "Zug" "zu" "über" "ab" "a" "z")
+(data in-order (@ str) "" "Zug" "a" "a" "ab" "z" "zu" "zug" "über")
+
+(test strings
+  (check (str-before? "a" "b"))
+  (check (not (str-before? "b" "a")))
+  (check (not (str-before? "a" "a")))
+  (check (str-before? "" "a"))
+  (check (str-before? "a" "a "))
+  (let ([at (mem-new none (@ str) 9)])
+    (memory.copy at words (size-of words))
+    (sort-strs! at 9)
+    (for (i 0 9)
+      (check (str=? (^ (+ at i)) (^ (+ in-order i)))))
+    (mem-free none (i32 at) (size-of words))))
+
+(test a-vector-gone-through
+  (let ([v (vec-of none i32)] [sum 0] [turns 0])
+    (vec-each (x v) (set! sum (+ sum (^ x))))
+    (check (= sum 0))
+    (for (i 0 10) (vec-add! v (+ i 1)))
+    (vec-each (x v)
+      (when (= (^ x) 3) (continue))
+      (when (= (^ x) 7) (break))
+      (inc! turns)
+      (set! sum (+ sum (^ x)))
+      (set! (^ x) 0))
+    (check (= sum (+ 1 2 4 5 6)))
+    (check (= turns 5))
+    (check (= (vec-ref v 0) 0))
+    (vec-free! v)))
+
+(expose "heap-check" heap-check!)

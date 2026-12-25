@@ -2195,7 +2195,65 @@
 (func (f) -> i32 (str-len (^ (+ names 2))))
 ;;; data of a layout
 (layout shot [x f32] [on i32])
+(data some shot (1.5 2) (3 4))
+(func (f [k i32]) -> i32 (shot.on (+ some k)))
+;;; data of a layout, with no list for a record
+(layout shot [x f32] [on i32])
 (data some shot 1 2)
+;;; a record of data that is short of a value
+(layout shot [x f32] [on i32])
+(data some shot (1 2)
+  (3))
+;;; a record of data, with a value too many
+(layout shot [x f32])
+(data some shot (1 2))
+;;; a value of a record that doesn't fit its field
+(layout shot [x f32] [on u8])
+(data some shot
+  (1 2)
+  (3 256))
+;;; a number for a place in a record of data
+(layout shot [name (@ str)] [on u8])
+(data some shot ("one" 2) (3 4))
+;;; none for a place that is always one, in a record of data
+(layout shot [name (@ str)] [on u8])
+(data some shot (none 2))
+;;; a field of several, in a record of data
+(layout shot [on i32] [xs f32 3])
+(data some shot (1 (2 3 4))
+  (1 (2 3)))
+;;; a record in a record of data
+(layout point [x f32] [y f32])
+(layout shot [on i32] [at point])
+(data some shot (1 (2 3))
+  (1 2 3))
+;;; a number for a record in a record of data
+(layout point [x f32] [y f32])
+(layout shot [on i32] [at point])
+(data more shot (1 2))
+;;; a string for a float in a record of data
+(layout shot [x f32])
+(data some shot ("one"))
+;;; a vector in a record of data
+(layout shot [on i32] [xs f32x4])
+(data some shot (1 2))
+;;; data of a layout that takes types
+(layout (list-of T) [first (@? T)] [n i32])
+(data some list-of (none 1))
+;;; a record of such a layout in a record of data
+(layout (list-of T) [first (@? T)] [n i32])
+(layout shot [on i32] [all (list-of i32)])
+(data some shot (1 (none 2)))
+;;; a mistake in a record of data that waited for memory
+(layout shot [name (@ str)] [n i32])
+(data some shot ("one" 1)
+  ("two" 1.5))
+(func (f [k i32]) -> i32 (shot.n (+ some k)))
+;;; data kept aside of a layout, and of one that holds an address
+(layout shot [x f32] [on i32])
+(layout named [name (@ str)])
+(data-aside some shot (1 2))
+(data-aside more named ("one"))
 ;;; data of places in another memory
 (memory scratch 1)
 (data some (@ i32 scratch) 0)
@@ -2314,6 +2372,120 @@
 (func (f [x f64] [p i32]) -> f64
   (let ([bias (if p 0.5 1.0)])
     (+ bias x)))
+;;; an f32 of a let, in what is worked out with an f64
+(func (f [p f64]) -> f64
+  (let ([turn (/ (* 1.2 343.0)
+                 (* 4.0 (+ 1 2)))]
+        [more (* turn 2.0)])
+    (/ p (+ 1.0 more))))
+;;; an f32 of a let, given for an f64
+(func (half [x f64]) -> f64 (* x 0.5))
+(func (f [k i32]) -> f64
+  (let ([level (case k [(0) 74.0] [else 82.0])])
+    (half level)))
+;;; an f32 of a let, set to an f64
+(func (f [x f64]) -> f64
+  (let ([sum 0.0])
+    (set! sum x)
+    x))
+;;; an i32 of a let, for a variable that is an i64
+(func (f) -> i64
+  (let ([n 5]
+        [m i64 n])
+    m))
+;;; an f32 that a function says, beside an f64
+(func (half [x f32]) -> f32 (* x 0.5))
+(func (f [x f64]) -> f64
+  (let ([y (half 1.0)])
+    (* x y)))
+;;; choices between numbers written out, before what says their type
+(macro (either test a b) (if test a b))
+(func (f [c i32] [x f64] [n i64]) -> f64
+  (+ (* (if c 30.0 40) x) (/ (cond [c 1.0] [else 2.0]) 20.0)
+     (- (case c [(0) 1.0] [else (- 5.0)]) x)
+     (min (either c 1.0 2.0) x)
+     (f64x2.extract_lane 0 (f64x2 (if c 1.0 0.0)))
+     (f64 (* (if c 1 2) n))))
+;;; a choice that is no float, before one
+(func (f [c i32] [k i32] [x f64]) -> f64
+  (* (if c k 40) x))
+;;; a bracket too many, found out where one closes nothing
+(func (f [x i32]) -> i32
+  (let ([a 1])
+    (when a
+      (nop)))
+    (when x
+      (nop)))
+  x)
+(func (g) -> i32 1)
+;;; one in a list of parameters
+(func (f [x i32]) [y i32]) -> i32
+  (+ x y))
+;;; one that another, missing further down, makes up for
+(func (f [x i32]) -> i32
+  (when x
+    (nop)))
+  (when x
+    (nop)
+  x)
+;;; numbers in hex as others write them, and in binary
+(const flags #b1011)
+(func (f [n i32]) -> i32 (+ flags (+ n 0x1f)))
+;;; a binary number with a digit of another kind
+(const flags #b1021)
+;;; a field read from the variable
+(layout pt [x f32] [y f32])
+(func (f [p (@ pt)]) -> f32 p.y)
+;;; and a field that there isn't
+(layout pt [x f32] [y f32])
+(func (f [p (@ pt)]) -> f32 p.z)
+;;; an operator of other languages
+(func (f [a i32]) -> i32 (if (&& a (! 1)) 1 2))
+;;; a word for no place of other languages
+(func (f [p (@? i32)]) -> i32 (= p null))
+;;; the frame, as one that gives memory
+(import (ggg base) (ggg heap))
+(func (f) -> (@ f64) (mem-new frame f64 4))
+;;; a part of string-of by itself
+(func (f [c i32] [s (@ str)]) -> (@ str)
+  (string-of "a" (if c (str s) "-")))
+;;; a vector read from a place of floats
+(func (f [row (@ f32)]) -> f32x4 (f32x4.load (+ row 4)))
+;;; a row of numbers, of the type of a place
+(data row (@ f64) -8.3 -11.6)
+;;; an or of two places
+(func (f [c i32] [a (@? str)] [b (@? str)]) -> (@? str) (if c (or a b) b))
+;;; a list gone along by a name that a test gave
+(layout grace [n i32] [next (@? grace)])
+(func (f [next (@? grace)]) -> i32
+  (if-some (g next) (then (set! g (grace.next g)) 1) (else 0)))
+;;; strings joined that the code works out
+(func (f [name (@ str)]) -> (@ str) (str+ "a " name))
+;;; a float in a string
+(func (f [x f64]) -> (@ str) (string-of "a " x))
+;;; a constant whose number has a type
+(const x (f64 1.5))
+;;; a test's name written as a string
+(test "a name" (check 1))
+;;; two results as the code gives them
+(func (f [g (func f64 -> (values f64 f64))]) 1)
+;;; and in a function's head
+(func (f) -> (values f64 f64) (values 1.0 2.0))
+;;; and in a row
+(func (f) -> f64 f64 (values 1.0 2.0))
+;;; a function's type by the form of its value
+(signature (thread-body [x i32]) -> i32)
+(func (f [g (function thread-body)]) -> i32 1)
+;;; a result that the head doesn't say
+(func (f [x f64]) (* x 2.0))
+;;; which of a let's forms leaves a value
+(func (half [x f64]) -> f64 (/ x 2))
+(func (f [a f64])
+  (let ([b (* a 2.0)]
+        [c 1])
+    (inc! c)
+    (half b)
+    (inc! c)))
 ;;; an export of a name that is not defined
 (expose "example" example!)
 ;;; a name that a library beside the loaded ones exports
@@ -2753,8 +2925,29 @@
 (import (prefix (ggg base) b:) (prefix (ggg base) c:))
 (func (f) -> i32
   (+ (b:str-len "two") (c:str-len "three")))
-;;; a name that an import gives
+;;; a name that an import gives: the file's own goes before it
+(func (f) -> i32 (str-len 7))
 (func (str-len [s i32]) -> i32 s)
+;;; in all of the file, and so not before it is defined
+(const eight (+ str-len 1))
+(const str-len 7)
+;;; a layout's goes with its fields: those of the library's are not there
+(import (ggg base) (ggg vec))
+(layout vec [first i32] [last i32])
+(func (f [v (@ vec)]) -> i32 (+ (vec.first v) (vec.last v)))
+(func (g [v (@ vec)]) -> i32 (i32 (vec.data v)))
+;;; and an import that names it does not give way
+(import (only (ggg base) str-len))
+(func (str-len [s i32]) -> i32 s)
+;;; a name that two imports give, which nothing uses
+(import (tests fixtures kit) (tests compile lib kit))
+(func (f) -> i32 1)
+;;; and which a function calls
+(import (tests fixtures kit) (tests compile lib kit))
+(func (f) -> f32 (kit-area 1.0))
+;;; and which an import names, that goes before
+(import (only (tests fixtures kit) kit-area kit-point) (tests compile lib kit))
+(func (f [p (@ kit-point)]) -> f32 (kit-area p))
 ;;; a place moved by a number with a fraction
 (const runs 7)
 (buffer times f64 runs)
@@ -2799,3 +2992,6 @@
 (func (f) -> i32 spots)
 ;;; and as it is written
 (func (f) -> i32 (* 4 (size-of i32)))
+;;; what is no number has no name
+(data gaps f64 1.0 nan)
+(func (f) -> f64 (^ gaps))

@@ -1,0 +1,234 @@
+;;; tests/wav-file.schwa — WAV files read and written a piece at a time
+;;; (ggg/wav-file.schwa), and clips by way of them (ggg/wav.schwa): every
+;;; whole number of 16 and 24 bits there and back; files of one side, two
+;;; and thirteen, of each kind of number, written and read in pieces that
+;;; don't fit each other, and from places in them; one that was cut
+;;; short; and what is refused, and why.
+;;;
+;;;   node tools/test.mjs out/wav-file.wasm
+
+(module (tests wav-file)
+  (import (ggg base) (ggg heap) (ggg host) (ggg file) (ggg clip) (ggg wav)
+          (ggg wav-file)))
+
+(const path "out/wav-file-test.wav")
+
+(buffer bytes u8 65536)
+(buffer floats f32 65536)
+(buffer again u8 65536)
+
+(func (same-bytes? [a (@ u8)] [b (@ u8)] [n i32]) -> i32
+  (for (i 0 n)
+    (when (!= (^ (+ a i)) (^ (+ b i))) (return 0)))
+  1)
+
+(test every-whole-number
+  ;; 2^24 numbers of 3 bytes, 16384 at a time; and 2^16 of 2
+  (for (high 0 1024)
+    (for (i 0 16384)
+      (let ([x (+ (shl high 14) i)] [b (+ bytes (* 3 i))])
+        (set! (^ b) x)
+        (set! (^ (+ b 1)) (shr-u x 8))
+        (set! (^ (+ b 2)) (shr-u x 16))))
+    (wav-floats! floats bytes 24 16384)
+    (check (= (wav-wholes! again floats 24 16384) 0))
+    (check (same-bytes? bytes again (* 3 16384))))
+  (for (high 0 4)
+    (for (i 0 16384)
+      (let ([x (+ (shl high 14) i)] [b (+ bytes (* 2 i))])
+        (set! (^ b) x)
+        (set! (^ (+ b 1)) (shr-u x 8))))
+    (wav-floats! floats bytes 16 16384)
+    (check (= (wav-wholes! again floats 16 16384) 0))
+    (check (same-bytes? bytes again (* 2 16384)))))
+
+;; Number i of a file of `bits`, one that such a file holds exactly.
+(func (number-of [i i32] [bits i32]) -> f32
+  (let ([x (shr (* (+ i 1) #x9e3779b1) (- 32 (min bits 24)))])
+    (/ (f32 x) (f32 (shl 1 (- (min bits 24) 1))))))
+
+(func (numbers! [at (@ f32)] [from i32] [n i32] [bits i32])
+  (for (i 0 n) (set! (^ (+ at i)) (number-of (+ from i) bits))))
+
+(func (numbers? [at (@ f32)] [from i32] [n i32] [bits i32]) -> i32
+  (for (i 0 n)
+    (when (!= (^ (+ at i)) (number-of (+ from i) bits)) (return 0)))
+  1)
+
+;; Writes so many frames, some hundreds at a time.
+(func (written? [sides i32] [bits i32] [frames i32]) -> i32
+  (let ([w (wav-make none path sides 48000 bits frames)]
+        [some (/ 5000 sides)])
+    (if-some (w w)
+      (then
+        (for (k 0 frames some)
+          (let ([n (min some (- frames k))])
+            (numbers! floats (* k sides) (* n sides) bits)
+            (wav-put! w floats n)))
+        (and (= (wav-file.over w) 0) (wav-close! w)))
+      (else 0))))
+
+(func (read? [sides i32] [bits i32] [frames i32]) -> i32
+  (if-some (w (wav-open none path))
+    (then
+      (let ([well (and (= (wav-file.sides w) sides)
+                       (= (wav-file.rate w) 48000)
+                       (= (wav-file.bits w) bits)
+                       (= (wav-file.frames w) frames)
+                       (= (wav-file.said w) frames))]
+            [at 0]
+            [some (/ 7001 sides)])
+        (forever
+          (let ([n (wav-take! w floats some)])
+            (unless (numbers? floats (* at sides) (* n sides) bits)
+              (set! well 0))
+            (set! at (+ at n))
+            (when (< n some) (break))))
+        (when (!= at frames) (set! well 0))
+        ;; from a place in it, near its end, and past it
+        (for (k 0 3)
+          (let ([from (^ (+ places k))]
+                [left (max 0 (min 10 (- frames from)))])
+            (wav-go! w from)
+            (unless (and (= (wav-take! w floats 10) left)
+                         (numbers? floats (* from sides) (* left sides) bits))
+              (set! well 0))))
+        (and (wav-close! w) well)))
+    (else 0)))
+
+(data places i32 4321 9993 20000)
+
+(test there-and-back
+  (for (k 0 9)
+    (let ([sides (case (rem k 3) [(0) 1] [(1) 2] [else 13])]
+          [bits (case (/ k 3) [(0) 16] [(1) 24] [else 32])])
+      (check (written? sides bits 9999))
+      ;; the size of the file, and what its head says of it: even
+      (let ([size (file-size path)]
+            [data (* 9999 sides (shr bits 3))])
+        (check (= size (+ (wav-head-bytes sides bits) data
+                          (bit-and data 1))))
+        (check (= (file-read path bytes 100) 100))
+        (check (= (wav-word bytes 4) (- size 8))))
+      (check (read? sides bits 9999)))))
+
+(test no-frames-at-all
+  (check (written? 2 24 0))
+  (check (read? 2 24 0)))
+
+(test past-full-scale
+  (let ([w (wav-make none path 1 8000 24 6)])
+    (check (!= w none))
+    (when-some (w w)
+      (set! (^ floats) 1.0)
+      (set! (^ (+ floats 1)) -1.0)
+      (set! (^ (+ floats 2)) 1.5)
+      (set! (^ (+ floats 3)) -1.0000005)
+      (set! (^ (+ floats 4)) 0.9999999)
+      (set! (^ (+ floats 5)) (/ 0.0 0.0))
+      (wav-put! w floats 6)
+      (check (= (wav-file.over w) 3))
+      (check (wav-close! w))))
+  (when-some (w (wav-open none path))
+    (check (= (wav-take! w floats 6) 6))
+    (check (= (^ floats) (/ 8388607.0 8388608.0)))
+    (check (= (^ (+ floats 1)) -1.0))
+    (check (= (^ (+ floats 2)) (/ 8388607.0 8388608.0)))
+    (check (= (^ (+ floats 3)) -1.0))
+    (check (= (^ (+ floats 4)) (/ 8388607.0 8388608.0)))
+    (check (= (^ (+ floats 5)) 0.0))
+    (check (wav-close! w))))
+
+(test one-that-was-cut-short
+  (check (written? 2 24 1000))
+  ;; 500 frames and two bytes of the next
+  (check (= (file-read path bytes 3046) 3046))
+  (check (file-save-bytes path bytes 3046))
+  (let ([w (wav-open none path)])
+    (check (!= w none))
+    (when-some (w w)
+      (check (= (wav-file.frames w) 500))
+      (check (= (wav-file.said w) 1000))
+      (check (= (wav-take! w floats 600) 500))
+      (check (numbers? floats 0 1000 24))
+      (check (wav-close! w))))
+  ;; one that is given fewer frames than it was to have says so
+  (when-some (w (wav-make none path 1 8000 32 10))
+    (wav-put! w floats 9)
+    (check (= (wav-close! w) 0))))
+
+(test chunks-that-are-passed-over
+  (check (written? 2 16 100))
+  (check (= (file-read path bytes 444) 444))
+  ;; one of an odd size before `fmt `, and one after it
+  (memory.copy again bytes 12)
+  (i32.store ((@ i32) (+ again 12)) #x5453494c)
+  (i32.store ((@ i32) (+ again 16)) 5)
+  (memory.copy (+ again 26) (+ bytes 12) 24)
+  (i32.store ((@ i32) (+ again 50)) #x5453494c)
+  (i32.store ((@ i32) (+ again 54)) 2000)
+  (memory.copy (+ again 2058) (+ bytes 36) 408)
+  (check (file-save-bytes path again 2466))
+  (check (= (wav-file.data (sure (wav-open none path))) (i64 2066)))
+  (when-some (w (wav-open none path))
+    (check (= (wav-take! w floats 200) 100))
+    (check (numbers? floats 0 200 16))
+    (check (wav-close! w))))
+
+(test what-is-refused
+  (check (= (wav-open none "out/no-such.wav") none))
+  (check (str=? (wav-mistake) "no such file or folder"))
+  (check (= (wav-open none "tests") none))
+  (check (str=? (wav-mistake) "it is a folder"))
+  (check (= (wav-open none "tests/wav-file.schwa") none))
+  (check (str=? (wav-mistake) "no WAV"))
+  ;; its frames before `fmt `, and no frames
+  (check (written? 1 16 4))
+  (check (= (file-read path bytes 52) 52))
+  (memory.copy (+ bytes 12) (+ bytes 36) 16)
+  (check (file-save-bytes path bytes 28))
+  (check (= (wav-open none path) none))
+  (check (str=? (wav-mistake) "no WAV of 16 or 24 bits, or of floats"))
+  (check (file-save-bytes path bytes 12))
+  (check (= (wav-open none path) none))
+  (check (str=? (wav-mistake) "a WAV with no frames"))
+  (check (= (wav-make none path 1 8000 8 1) none))
+  (check (str=? (wav-mistake) "no such kind of WAV"))
+  (check (= (wav-make none path 0 8000 16 1) none))
+  (check (= (wav-make none path 20000 8000 32 1) none))
+  (check (= (wav-make none path 2 8000 16 #x40000000) none))
+  (check (str=? (wav-mistake) "a WAV has no more than 4 GB"))
+  (check (= (wav-make none "tests/none/x.wav" 2 8000 16 1) none))
+  (check (str=? (wav-mistake) "no such file or folder")))
+
+;; A clip of whole numbers written as each kind, and read again.
+(test clips-in-other-bits
+  (let ([c (clip-new none 5000 44100 2 clip-whole)]
+        [at ((@ i16) (clip.at c))])
+    (for (i 0 10000) (set! (^ (+ at i)) (* i 13)))
+    (for (k 0 3)
+      (let ([bits (+ 16 (* 8 k))])
+        (check (wav-save-as none path c bits))
+        (let ([back (wav-load none path)])
+          (check (!= back none))
+          (when-some (b back)
+            (check (= (clip.frames b) 5000))
+            (check (= (clip.rate b) 44100))
+            (check (= (clip.kind b) (if k clip-floats clip-whole)))
+            (let ([right 1])
+              (for (i 0 10000)
+                (let ([x (if k (* 32768.0 (^ (+ ((@ f32) (clip.at b)) i)))
+                             (f32 (^ (+ ((@ i16) (clip.at b)) i))))])
+                  (when (!= x (f32 (^ (+ at i)))) (set! right 0))))
+              (check right))
+            ;; and of floats
+            (check (wav-save-as none path b 24))
+            (when-some (d (wav-load none path))
+              (check (or (= k 0)
+                         (same-bytes? ((@ u8) (clip.at b)) ((@ u8) (clip.at d))
+                                      40000)))
+              (clip-free! none d))
+            (clip-free! none b)))))
+    (clip-free! none c)))
+
+(expose "heap-check" heap-check!)

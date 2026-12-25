@@ -123,6 +123,31 @@ const signs = (size) => `(library (out load roomy signs)
 (var from i32 (i32 room))
 `;
 
+// A program with a name that a library it imports whole has too, and two
+// libraries that both give one name, which is then neither's.
+const own = `(module (out load own)
+  (import (ggg base) (out load own left) (out load own right)))
+
+(func (str-len [n i32]) -> i32 (+ n (left)))
+(func (length) -> i32 (str-len 3))
+`;
+const left = (more = '') => `(library (out load own left)
+  (layer 60)
+  (export left twofold${more}))
+
+(func (left) -> i32 10)
+(func (twofold) -> i32 1)
+(func (length) -> i32 9)
+`;
+const right = `(library (out load own right)
+  (layer 60)
+  (import (ggg base))
+  (export right twofold))
+
+(func (right) -> i32 (str-len "right"))
+(func (twofold) -> i32 2)
+`;
+
 // Two libraries that a session imports, so that every session has them,
 // as it has a stack's: the wall is made of the paint, and calls its
 // functions. The paint has what such a library may: a variable, a
@@ -412,12 +437,29 @@ const steps = [
   '(coat!)',
   // schwa's own macros are no such library
   ':load (meta prelude)',
+  // what a file defines goes before what a library gives it, one that a
+  // library exports later too; and what two give is neither's
+  ['out/load/own.schwa', own],
+  ['out/load/own/left.schwa', left()],
+  ['out/load/own/right.schwa', right],
+  ':use 0',
+  ':child',
+  ':load (out load own)',
+  '(length)',
+  '(+ (str-len 1) (right))',
+  '(twofold)',
+  ['out/load/own/left.schwa', left(' length')],
+  ':load (out load own)',
+  '(length)',
+  '(func (length) -> i32 (str-len 4))',
+  '(length)',
 ];
 
 // -- the session, as the terminal has it
 
 mkdirSync('out/load/app', { recursive: true });
 mkdirSync('out/load/other', { recursive: true });
+mkdirSync('out/load/own', { recursive: true });
 mkdirSync('out/load/within', { recursive: true });
 mkdirSync('out/load/roomy', { recursive: true });
 const session = new Worker(new URL('../tools/repl-worker.mjs',
@@ -465,10 +507,23 @@ for (const step of steps) {
 session.postMessage({ end: true });
 rmSync('out/load', { recursive: true });
 
+// Lines of 80 columns at the most, broken after a space, as the lines of
+// every file in the tree are.
+function folded(line) {
+  const lines = [];
+  while (line.length > 80) {
+    const end = line.lastIndexOf(' ', 79) + 1 || 80;
+    lines.push(line.slice(0, end).trimEnd());
+    line = line.slice(end);
+  }
+  return [...lines, line];
+}
+
 const out = process.argv[2] ?? 'out/load.txt';
-writeFileSync(out, said.join('\n') + '\n');
+const all = said.flatMap((s) => s.split('\n')).flatMap(folded).join('\n');
+writeFileSync(out, `${all}\n`);
 const expected = readFileSync('tests/load.txt', 'utf8');
-if (said.join('\n') + '\n' !== expected) {
+if (`${all}\n` !== expected) {
   console.log(`FAIL loading: ${out} is not as tests/load.txt`);
   process.exit(1);
 }

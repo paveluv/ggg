@@ -1,5 +1,6 @@
 ;;; tests/same-bits.schwa — a program that works out the functions of
-;;; f64s of ggg/math.schwa at 200,000 numbers each and says a hash of
+;;; f64s of ggg/math.schwa at 200,000 numbers each, those of
+;;; ggg/hyperbolic.schwa and the normal random number, and says a hash of
 ;;; all their bits: tests/programs.sh holds it to the one hash, by Node
 ;;; and, where wasm2c is, with no engine. A C compiler that fused a
 ;;; multiply and an add into one rounding, where the machine has FMA,
@@ -7,7 +8,7 @@
 
 (module (tests same-bits)
   (import (ggg heap) (ggg base) (ggg text) (ggg host) (ggg program)
-          (ggg math)))
+          (ggg math) (ggg hyperbolic)))
 
 ;; FNV-1a of 64 bits, of whole f64s
 (var hash i64 #xcbf29ce484222325)
@@ -38,6 +39,12 @@
       (mix! (log10-f64 (abs x))) (mix! (pow-f64 (abs y) x))
       (mix! (pow-f64 (abs x) y)) (mix! (fma-f64 x y (near)))
       (mix! (fma-f64 y y (- (* y y))))))
+  (rng-seed! 3)
+  (for (i 0 200000)
+    (let ([x (if (bit-and i 1) (anywhere) (near))])
+      (mix! (sinh-f64 x)) (mix! (cosh-f64 x)) (mix! (tanh-f64 x))
+      (mix! (sinh-f64 (* 70.0 (near)))) (mix! (cosh-f64 (* 70.0 (near))))
+      (mix! (random-normal))))
   (let ([t (text-of none)])
     (text-int! t hash)
     (host-log (text->str none t)))

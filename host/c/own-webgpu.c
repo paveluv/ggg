@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SDL3/SDL_timer.h>
 #include "gpu-webgpu.h"
 
 static uint32_t numbered;       // the buffers and textures made so far
@@ -95,6 +96,8 @@ typedef struct {
   WGPUBuffer kept;
   WGPUQuerySet set;
   bool asked;                   // the GPU was asked for it
+  uint8_t *to;                  // where it is waited for (own_take), and
+  int *done;                    // what is told: 1 if it came, -1 if not
 } Reading;
 
 int own_owed;                   // how many of them have not come
@@ -125,14 +128,17 @@ static void on_back(WGPUMapAsyncStatus status, WGPUStringView message,
       for (uint32_t y = 0; y < r->h; y++) {
         memcpy(one.bytes + y * row, bytes + (size_t)y * r->stride, row);
       }
+    } else if (r->to) {
+      memcpy(r->to, bytes, r->size);
     } else {
       one.size = r->size;
       one.bytes = malloc(r->size);
       memcpy(one.bytes, bytes, r->size);
     }
     wgpuBufferUnmap(r->back);
-    comes(one);
+    if (!r->to) comes(one);
   }
+  if (r->done) *r->done = status == WGPUMapAsyncStatus_Success ? 1 : -1;
   wgpuBufferDestroy(r->back);
   if (r->kept) wgpuBufferDestroy(r->kept);
   if (r->set) wgpuQuerySetDestroy(r->set);
@@ -163,12 +169,13 @@ static void submitted(WGPUCommandEncoder encoder) {
   wgpuCommandEncoderRelease(encoder);
 }
 
-// Asks for a buffer's words back, once the GPU has done what it was
-// asked so far; nothing comes of no buffer.
-void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
+// Has the GPU copy a buffer's words to where they are read, once it has
+// done what it was asked so far; nothing is asked of no buffer.
+static Reading *reading(Layer *of, uint32_t id, uint32_t at,
+                        uint32_t words) {
   Own *from = gpu_own(of, id);
   if (!from->buffer || words < 1
-      || ((uint64_t)at + words) * 4 > from->size) return;
+      || ((uint64_t)at + words) * 4 > from->size) return NULL;
   Reading *r = calloc(1, sizeof *r);
   r->of = of;
   r->id = id;
@@ -179,7 +186,30 @@ void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
   wgpuCommandEncoderCopyBufferToBuffer(encoder, from->buffer,
                                        (uint64_t)at * 4, r->back, 0, r->size);
   submitted(encoder);
+  return r;
+}
+
+// Asks for a buffer's words back: they come to the module later.
+void own_read(Layer *of, uint32_t id, uint32_t at, uint32_t words) {
+  Reading *r = reading(of, id, at, words);
+  if (r) awaited(r);
+}
+
+// Reads a buffer's words, once the GPU has done all that it was asked,
+// which is waited for. Returns whether there are such words.
+bool own_take(Layer *of, uint32_t id, uint32_t at, uint32_t words,
+              uint8_t *to) {
+  Reading *r = reading(of, id, at, words);
+  if (!r) return false;
+  int done = 0;
+  r->to = to;
+  r->done = &done;
   awaited(r);
+  while (!done) {
+    gpu_pump();
+    if (!done) SDL_DelayNS(20000);
+  }
+  return done > 0;
 }
 
 // Asks for a level of a layer of a texture back; nothing comes of no

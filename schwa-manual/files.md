@@ -14,13 +14,26 @@ whole, and a folder's names are listed at once, in memory from `who`:
 ```scheme
 (file-string who "notes/a.txt")      ; an (@? str); none: not read
 (file-save "out/b.txt" s)            ; whether it was written
-(file-write "out/c.png" bytes n)     ; n bytes, ggg/host: 0 if written
+(file-save-bytes "out/c.png" at n)   ; the same of n bytes at a place
+(folder-make "out/2026/may")         ; whether it is there now: made,
+                                     ; with those on the way to it
+(file-rename "out/b.new" "out/b.txt")   ; 0, or -1 (ggg/host)
 (when-some (f (folder-list who "notes"))    ; none: no folder there,
   (each (e (folder-at f 0) (folder.count f))  ; or a host that lists
     (listed.name e) (listed.size e) (listed.time e))   ; none
   (folder-free! who f))
 (path-join who "notes" "a.txt")      ; "notes/a.txt"; "notes/" too
 ```
+
+`file-write`, `file-remove`, `file-make-folder` and `file-rename` are the
+host's own, and return 0 where they did it and -1 where they didn't;
+those of `ggg/file` return a truth.
+
+`file-save` empties the file and then writes it, so a program that is
+killed in between leaves a part of it. What must be whole at any time is
+written under another name in the same folder, and then given its own by
+`file-rename`, which takes the other's place at once: whoever opens the
+path has the old one or the new one.
 
 The names are in the order of their bytes, the same on every host. A
 folder's ends in "/" (`listed-folder?`), and its size, an i64, is -1, as
@@ -31,28 +44,42 @@ the host began by the system's clock, as `performance.timeOrigin +
 performance.now()` in JavaScript, so the time between two calls is what
 passed. The host is asked once, with room for some dozens of names, and
 again with room for all if there are more. A browser lists none, nor
-does a thread that a module starts in a window's host.
+does a thread that a module starts in the window under Node.
 
 A file of 2 GB or more has no size that an i32 can say: `file-size` gives
 -1, `file-string` none, and in a program `(file-error)` is then
-`file-too-big`. It is read a piece at a time, by `file-take` (below), and
-its size is an i64 in the list of its folder. An address or a length
+`file-too-big`. It is read a piece at a time, or where it is wanted
+(below), and its size is an i64 in the list of its folder, as it is by
+`file-end` of an open file. An address or a length
 outside memory, given to any of these, stops the module.
 
-A program's files open, read and written a piece at a time, are a
-handle each: `std-in`, `std-out` and `std-err` from the start, and
-what `file-open` gives, the same in every thread.
+A program's files open, read and written a piece at a time (and an
+app's, on the hosts in C), are a handle each: `std-in`, `std-out` and
+`std-err` from the start, and what `file-open` gives, the same in every
+thread.
 
 ```scheme
 (let ([h (file-open "out/log.txt" open-append)])   ; or open-read,
-  (when (> h 0)                          ; open-write; -1, or 0: none
+  (when (> h 0)                          ; open-write, open-new; -1,
+                                         ; or 0: none
     (drop (file-put-str h "a line\n"))   ; whether all of it went
     (drop (file-close h))))
 (file-take std-in at room)   ; bytes that came, up to room; 0: the end
+(file-end h)                 ; how many it has, an i64; -1: a pipe
+(file-take-from h from at n) ; n bytes from byte `from` of it, an i64;
+                             ; fewer: it ends there
 (file-put std-out at bytes)  ; all of them, or -1: nothing is added
 (file-rest who std-in)       ; the rest, an (@? str); none: not read
 (file-error-text (file-error))         ; "no such file or folder"
 ```
+
+`open-new` makes a file where the path has nothing, and else fails as
+`already-there`: of two programs that ask at once, one makes it, so such
+a file is a lock between them. `file-take-from` leaves alone where
+`file-take` goes on, and threads may read one handle by it at once. An
+archive's list, which is at its end, or some seconds of a long recording
+are read so, whatever the file's size; for a WAV, `ggg/wav-file` does it
+([sound.md](sound.md)).
 
 A read sleeps until something has come, of a pipe or a terminal. What
 `host-log` says and what goes to `std-out` come in the order they were
@@ -62,11 +89,11 @@ failed in the thread did: `no-such-file`, `no-permission`,
 `is-a-folder`, `not-a-folder`, `no-room`, `too-many-open`,
 `broken-pipe` (the reader of a pipe is gone: a program that writes
 until it is told so stops there), `bad-handle`, `name-too-long`,
-`file-busy`, `device-failed`, `file-too-big`, or `failed-otherwise`; 0
-where none has failed. `(file-error-code)` is the system's own number,
-errno. The
-programs' hosts have these, Node's and the one in C; a host with none,
-a browser's or a window's, returns 0 of each, which reads as the end.
+`file-busy`, `device-failed`, `file-too-big`, `already-there`, or
+`failed-otherwise`; 0 where none has failed. `(file-error-code)` is the
+system's own number, errno. The programs' hosts have these, Node's and
+the one in C; a host with none, a browser's or a window's, returns 0 of
+each, which reads as the end.
 `(program-built who)` (`ggg/program.schwa`) says the commit that a
 binary was built at, and is "" under Node.
 
@@ -111,4 +138,8 @@ string: `(arg-count)`, and `(arg who i)` from 0. A program's are what
 follows its module on the command line; an app's what follows `--` in
 the host in C and under Node (`out/ggg app -- a b`), and `&arg=` in a
 browser's page, one for each (host/README.md). `(ggg program)` hands
-them on.
+them on. `(arg-named who "out")` is what follows `out=` in the last
+argument that begins so, or `none`. A program has numbers by a name too:
+`(arg-f64 "rate" 48000.0)` and `(arg-i32 "count" 1)`, each the number
+after `rate=` or `count=`, or else the one given. What isn't a number
+there, `rate=48k`, ends the program, which says so.

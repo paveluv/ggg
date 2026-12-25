@@ -228,6 +228,11 @@
   (let ([v (exp-exact (floor (* y (ln-real (abs x)))))])
     (if (and (< x 0) (odd? (numerator y))) (- v) v)))
 (define (fma-of a b c) (+ (* a b) c))
+;; Of e^x to 1400 bits; near 0, where the two of a difference are nearly
+;; the same, that leaves 1300 of the least x drawn.
+(define (sinh-of x) (let ([e (exp-of x)]) (/ (- e (/ 1 e)) 2)))
+(define (cosh-of x) (let ([e (exp-of x)]) (/ (+ e (/ 1 e)) 2)))
+(define (tanh-of x) (let ([e (exp-of (* 2 x))]) (/ (- e 1) (+ e 1))))
 
 ;;; ---------------------------------------------------------------- points
 
@@ -322,6 +327,16 @@
          (list (+ 1 (expt 2 -52)) (- 1 (expt 2 -52)) -1)
          (list (+ 1 (expt 2 -27)) (+ 1 (expt 2 -27)) (- -1 (expt 2 -26))))))
 
+;; Last, so that what is drawn above is what it was.
+(define hyperbolics
+  (append
+   (many 24 (lambda () (evenly -23 23)))
+   (many 24 (lambda () (evenly -1/2 1/2)))
+   (many 16 (lambda () (any-of -40 -1)))
+   (many 8 (lambda () (evenly -710.4 710.4)))
+   (list 0.35 0.34999999999999992 22 21.999999999999996 710.4758600739439
+         709.782712893384 (expt 2 -1074))))
+
 ;;; ---------------------------------------------------------------- writing
 
 ;; Writes the numbers of a row, as many to a line as fit 80 columns, and
@@ -385,7 +400,7 @@
           ln-at log2-at log10-at pow-at fma-at
           sin-rows cos-rows tan-rows atan-rows atan2-rows asin-rows
           acos-rows exp-rows ln-rows log2-rows log10-rows pow-rows
-          fma-rows))
+          fma-rows sinh-at cosh-at tanh-at sinh-rows cosh-rows tanh-rows))
 
 "))
 
@@ -403,7 +418,10 @@
   (of-one "log2-at" log2-of logs-of)
   (of-one "log10-at" log10-of logs-of)
   (of-two "pow-at" pow-of powers)
-  (of-three "fma-at" fma-of triples))
+  (of-three "fma-at" fma-of triples)
+  (of-one "sinh-at" sinh-of hyperbolics)
+  (of-one "cosh-at" cosh-of hyperbolics)
+  (of-one "tanh-at" tanh-of hyperbolics))
 
 ;; For the measure over many: a line of a function's name, its x (and
 ;; y) and the two doubles, of n points of each, drawn as above.
@@ -445,7 +463,13 @@
   (lines2 "pow" pow-of
           (many n (lambda ()
                     (let ([x (positive-of -40 40)])
-                      (list x (spread-power x)))))))
+                      (list x (spread-power x))))))
+  (let ([xs (append (many n (lambda () (evenly -23 23)))
+                    (many n (lambda () (evenly -1 1)))
+                    (many n (lambda () (any-of -40 9))))])
+    (lines "sinh" sinh-of xs)
+    (lines "cosh" cosh-of xs)
+    (lines "tanh" tanh-of xs)))
 
 (let ([args (cdr (command-line))])
   (if (and (pair? args) (string=? (car args) "many"))

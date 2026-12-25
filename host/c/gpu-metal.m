@@ -317,6 +317,14 @@ void gpu_settled(void) {
   last = nil;
 }
 
+// Whether the GPU has done all that it was given.
+bool gpu_idle(void) {
+  if (last && last.status < MTLCommandBufferStatusCompleted) return false;
+  [last release];
+  last = nil;
+  return true;
+}
+
 // A frame waits for the screen's next turn as it is shown, or is shown
 // as it comes: the layer has both ways.
 bool gpu_waits(bool waits) {
@@ -344,17 +352,21 @@ const char *gpu_layer_name(const Layer *of) {
 }
 
 // Begins: the GPU that the system would have a program use, and the
-// layer of Metal's that SDL gives the window, of so many pixels.
-// Returns whether there is a GPU to draw with.
+// layer of Metal's that SDL gives the window, of so many pixels; or the
+// GPU alone, with no window. Returns whether there is a GPU, to draw
+// with if there is a window.
 bool gpu_begin(SDL_Window *shown, uint32_t w, uint32_t h) {
-  view = SDL_Metal_CreateView(shown);
-  surface = view ? (CAMetalLayer *)SDL_Metal_GetLayer(view) : nil;
-  if (!surface) return false;
-  seeing = SDL_CreateMutex();
-  told_seen = SDL_CreateCondition();
+  if (shown) {
+    view = SDL_Metal_CreateView(shown);
+    surface = view ? (CAMetalLayer *)SDL_Metal_GetLayer(view) : nil;
+    if (!surface) return false;
+    seeing = SDL_CreateMutex();
+    told_seen = SDL_CreateCondition();
+  }
   gpu_device = MTLCreateSystemDefaultDevice();
   if (!gpu_device) return false;
   gpu_queue = [gpu_device newCommandQueue];
+  if (!shown) return true;
   surface.device = gpu_device;
   surface.pixelFormat = gpu_format;
   // a frame can be read back, and a part of it kept

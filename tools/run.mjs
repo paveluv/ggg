@@ -11,9 +11,11 @@
 // module has for them, a function that called itself once. So does one
 // in any thread, and the program ends at once, waiting or not. Else it
 // exits once what was written has gone: to a pipe, Node may still hold
-// some of it.
-import { closeSync, readFileSync } from 'node:fs';
-import { failure, nodeInstance, writeAll } from '../host/node/node.mjs';
+// some of it. A file that is not there, or that is no module, is said in
+// a line, and the status is 66.
+import { closeSync } from 'node:fs';
+import { failure, moduleOf, nodeInstance, writeAll }
+  from '../host/node/node.mjs';
 
 const [path, ...args] = process.argv.slice(2);
 if (!path) {
@@ -49,7 +51,10 @@ globalThis[Symbol.for('ggg thread failed')] = (said) => {
   process.exit(70);
 };
 
-const module = await WebAssembly.compile(readFileSync(path));
+const module = await moduleOf(path).catch((e) => {
+  console.error(e.message);
+  process.exit(66);
+});
 try {
   exit(nodeInstance(module, args).main());
 } catch (e) {

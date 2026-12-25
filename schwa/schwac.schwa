@@ -6,6 +6,8 @@
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm names
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm checks
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm keep
+;;;   node tools/run.mjs out/schwac.wasm --check file.schwa
 ;;;   node tools/run.mjs schwac.wasm --lib ../ggg file.schwa file.wasm
 ;;;
 ;;; The second is for a host whose GPU takes WGSL: the module's shader
@@ -18,11 +20,17 @@
 ;;; and its variables' only when it is built so, since nothing that
 ;;; runs reads them, and they were more than a fifth of this compiler.
 ;;; The fifth is for tests: (built-for? checks) is true in the module,
-;;; and its libraries then check what it does as it runs. The last
-;;; builds a project of another folder, whose libraries are looked for
-;;; in the working folder and then in ../ggg, where schwa's own (meta
-;;; prelude) is, and the stack's: --lib FOLDER, anywhere and as often as
-;;; wanted, says a folder to look in after those before it.
+;;; and its libraries then check what it does as it runs. The sixth
+;;; leaves the module that is there until this one is made, and then
+;;; puts this in its place at once; else what was there is taken away as
+;;; a build begins, and one that fails leaves none. The seventh writes
+;;; no module, and says what is wrong with the file, a library too,
+;;; which no module need import; tools/check.mjs does it of every file
+;;; of a folder. The last builds a project of another folder, whose
+;;; libraries are looked for in the working folder and then in ../ggg,
+;;; where schwa's own (meta prelude) is, and the stack's: --lib FOLDER,
+;;; anywhere and as often as wanted, says a folder to look in after
+;;; those before it.
 ;;;
 ;;; `schwac --version` says "schwac", and the commit that it was built at
 ;;; where it is a binary of the machine's (./build schwac-native), which
@@ -60,8 +68,8 @@
 ;; module's shaders are written in beside its code (wgsl), or wasm,
 ;; which is the code itself and always there. So `wasm+wgsl` says what
 ;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places`,
-;; `names` and `checks` are no languages: each asks one thing more of
-;; the build.
+;; `names`, `checks` and `keep` are no languages: each asks one thing
+;; more of the build.
 (func (targets! [said (@ str)])
   (let ([from 0])
     (for (i 0 (+ (str-len said) 1))
@@ -73,13 +81,17 @@
             (names-kept!))
           (when (str=? name "checks")
             (checks-kept!))
+          (when (str=? name "keep")
+            (set! kept 1))
           (unless (or (str=? name "wasm") (str=? name "places")
-                      (str=? name "names") (str=? name "checks"))
+                      (str=? name "names") (str=? name "checks")
+                      (str=? name "keep"))
             (unless (shade-target-named name)
               (fail (string-of "schwac knows no " (str name)
                                ": a module is built for wasm, "
                                (str (shade-targets))
-                               ", and with places, names or checks")))
+                               ", and with places, names, checks or "
+                               "keep")))
             (shading! (bit-or shading
                               (writer.bit (sure (shade-target-named name)))))))
         (set! from (+ i 1))))))
@@ -87,6 +99,19 @@
 ;; The file to build, and the file to write.
 (var file (@? str) none)
 (var written (@? str) none)
+
+;; Whether the module that is there stays until this one is made.
+(var kept i32 0)
+
+;; Writes the module as the file that was asked for. Where the one there
+;; is kept, it is written beside it, and takes its name once it is whole.
+(func (module-save! [path (@ str)] [bytes (@ str)]) -> i32
+  (unless kept (return (file-save path bytes)))
+  (let ([beside (string-of (str path) ".new")])
+    (when (and (file-save beside bytes) (= (file-rename beside path) 0))
+      (return 1))
+    (drop (file-remove beside))
+    0))
 
 (impl (main) -> i32
   (when (and (= (arg-count) 1) (str=? (arg none 0) "--version"))
@@ -100,25 +125,36 @@
     (msl-target!)
     ;; the folders, and what is said besides them
     (let ([said (vec-of none i32)]
-          [k 0])
+          [k 0]
+          [languages 2])                ; where the words after the files are
       (while (< k (arg-count))
-        (if (and (str=? (arg none k) "--lib") (< (+ k 1) (arg-count)))
-            (begin (library-folder! (arg none (+ k 1)))
-                   (set! k (+ k 2)))
-            (begin (vec-push-i32! said (i32 (arg none k)))
-                   (inc! k))))
-      (unless (>= (vec-count said) 2)
+        (cond
+          [(and (str=? (arg none k) "--lib") (< (+ k 1) (arg-count)))
+           (library-folder! (arg none (+ k 1)))
+           (set! k (+ k 2))]
+          [(str=? (arg none k) "--check")
+           (set! languages 1)
+           (inc! k)]
+          [else
+           (vec-push-i32! said (i32 (arg none k)))
+           (inc! k)]))
+      (unless (>= (vec-count said) languages)
         (fail (string-of "schwac takes a file to build and a file to "
                          "write, and may be told the languages of its "
-                         "shaders, and places, names or checks, and with "
-                         "--lib FOLDER a folder to look for libraries in")))
-      (for (k 2 (vec-count said))
+                         "shaders, and places, names, checks or keep, and "
+                         "with --lib FOLDER a folder to look for "
+                         "libraries in; or --check and a file to check")))
+      (for (k languages (vec-count said))
         (targets! ((@ str) (vec-i32 said k))))
       (set! file ((@ str) (vec-i32 said 0)))
+      (when (= languages 1)
+        (mistakes-said! 20)
+        (check-file! (arena-new) (sure file))
+        (return 0))
       (set! written ((@ str) (vec-i32 said 1)))
-      ;; a module made before is no more: a build that fails leaves
-      ;; none, and so nothing runs what it was
-      (unless (= (file-remove (sure written)) 0)
+      ;; a module made before is no more, unless it is to be kept: a
+      ;; build that fails leaves none, and so nothing runs what it was
+      (unless (or kept (= (file-remove (sure written)) 0))
         (fail (string-of (str (sure written)) " can't be taken away, "
                          "to be written again"))))
     (let ([a (arena-new)]
@@ -130,7 +166,7 @@
       (let ([laid (i32 static-top)])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
-        (unless (file-save (sure written) (text->str none out))
+        (unless (module-save! (sure written) (text->str none out))
           (fail "the module can't be written"))
         (host-log (string-of (str (sure written)) ": "
                              (int (text-size out)) " bytes; "

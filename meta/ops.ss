@@ -346,8 +346,10 @@
            (sign-fits! who b t))
          (let* ([ca (co a t who)]
                 [cb (co b t who)]
-                ;; a check's comparison keeps what it compares (check)
-                [tee (and tee result (not (and (known? ca) (known? cb))))]
+                ;; a check's comparison keeps what it compares, and one
+                ;; of how near two are the two (check)
+                [tee (and tee (or result (eq? who '-))
+                          (not (and (known? ca) (known? cb))))]
                 [xa (and tee (new-local! 'checked t))]
                 [ca (if tee `(local.tee ,(set-of! xa) ,ca) ca)]
                 [xb (and tee (new-local! 'checked t))]
@@ -399,7 +401,9 @@
         [else (binary '* * 'mul 'mul #f a b)]))
 
 (define (sub2 a b)
-  (if (lit-is? b 0) a (binary '- - 'sub 'sub #f a b)))
+  (if (and (lit-is? b 0) (not *tee*))
+      a
+      (binary '- - 'sub 'sub #f a b)))
 
 (define (negate x)
   (let ([t (common-type '- (list x))])
@@ -561,11 +565,14 @@
                          (integer? (lit-value p)))
                     (number->string (lit-value p))]
                    [else
-                    (schwa-error "str+: a part isn't known as the module \
-                                  is built: it is a string or a whole \
-                                  number that is")]))
+                    (not-joined)]))
                parts))
    'str))
+
+(define (not-joined)
+  (schwa-error "str+: a part isn't known as the module is built, which is a \
+                string or a whole number: string-of joins what the code \
+                works out"))
 
 ;;; ---------------------------------------------------------------- comparing
 
@@ -828,6 +835,7 @@
 ;;; done to it.
 
 (define (not-for-place who t)
+  (when (eq? who 'str+) (not-joined))
   (if (place-maybe? t)
       (schwa-error "~a: ~a may be none: it is compared by = and !=, and a \
                     test makes ~a of it"

@@ -991,6 +991,14 @@
                                         ; said, a form, and the library
   [uses (vec i32)]                      ; every library it imports, with
                                         ; a prefix or not
+  [own (@ (map i32))]                   ; the names that its file defines,
+                                        ; which go before those of a
+                                        ; library it imports whole
+  [listed (@ (map i32))]                ; those that an (only ...) names,
+                                        ; which do too
+  [both (@ (map i32))]                  ; those that two libraries it
+                                        ; imports whole give, and which
+                                        ; are neither's
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
   [uninterruptible i32]                 ; it finishes before a stop
@@ -1026,6 +1034,9 @@
     (vec-init! (lib.internals l) c-who (size-of i32))
     (vec-init! (lib.imports l) c-who (size-of i32))
     (vec-init! (lib.uses l) c-who (size-of i32))
+    (set! (lib.own l) (map-of c-who i32))
+    (set! (lib.listed l) (map-of c-who i32))
+    (set! (lib.both l) (map-of c-who i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.uninterruptible l) 0)
@@ -1639,11 +1650,12 @@
   [load i32] [store i32]
   [type i32]
   [layout i32]                          ; the layout whose field it is
-  [gives i32])                          ; the type of the field's place:
+  [gives i32]                           ; the type of the field's place:
                                         ; (@ f32) of a float's
+  [count i32])                          ; of several, how many; else -1
 
 (func (field-new [atom i32] [line i32] [offset i32] [load i32] [store i32]
-                 [type i32] [layout i32] [gives i32])
+                 [type i32] [layout i32] [gives i32] [count i32])
   -> (@ field)
   (let ([f (sure-is field
                     (def-new (size-of field) def-field atom line))])
@@ -1653,6 +1665,7 @@
     (set! (field.store f) store)
     (set! (field.type f) type)
     (set! (field.gives f) gives)
+    (set! (field.count f) count)
     f))
 
 ;; The layout that is being defined, or 0: a field of it may be a place
@@ -3048,7 +3061,11 @@
                              ", and can't be defined: ")]
             [kind (if (form-id? (form-car spec)) (form-atom (form-car spec))
                       0)])
-        (when (= (map-get (lib.exports from) atom 0) (i32 old))
+        ;; of an (only ...) that names it and an import of the whole, the
+        ;; first is what the definition doesn't go before
+        (when (and (= (map-get (lib.exports from) atom 0) (i32 old))
+                   (or (= kind w-only)
+                       (not (map-has? (lib.listed (sure c-lib)) atom))))
           (case kind
             [(w-only)
              (return (string-of (str said) "(only " (str (lib-label from))

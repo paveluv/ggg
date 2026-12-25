@@ -7,12 +7,16 @@
 ;;;                               last; and the line it began on
 ;;;   (form-text-of r)            where the form that was last read is in
 ;;;                               the text, and how many bytes it is
+;;;   (outside-text r)            what is said of the first form that is
+;;;                               indented as a part of the one before
+;;;                               it, and isn't
 ;;;
 ;;; What is read:
 ;;;
 ;;;   ( ... )  [ ... ]    a list; a bracket closes one of its own kind
 ;;;   name                a symbol: whatever isn't one of the others
-;;;   12  -3  #x1f        a whole number
+;;;   12  -3             a whole number
+;;;   #x1f  #b101         one in hex, and one in binary
 ;;;   1.5  -2e-6  +inf.0  a float
 ;;;   "text"              a string, with \n \t \r \0 \\ and \" in it;
 ;;;                       a \ at a line's end carries the string on past
@@ -30,13 +34,16 @@
 ;;; A list that never ends, or is closed by the other kind, is said
 ;;; with the first line of its form that begins at or left of a list
 ;;; still open there, as if that list had ended before it: where a
-;;; bracket is most likely missing, in code indented as schwa's is.
+;;; bracket is most likely missing, in code indented as schwa's is. A
+;;; bracket too many ends its form early, and is found out further down,
+;;; where one closes nothing. It is said where the form ended, if the
+;;; next one begins right of it, as a part of it would.
 
 (library (schwa reader)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa float))
-  (export reader reader-new read-form read-end form-text-of))
+  (export reader reader-new read-form read-end form-text-of outside-text))
 
 ;; What read-form returns after the last form: no form's address.
 (const read-end -1)
@@ -54,7 +61,21 @@
   ;; list still open there, or 0; and that list's bracket and its line
   [astray i32]
   [astray-bracket (@? u8)]
-  [astray-line i32])
+  [astray-line i32]
+  ;; the form last read: the column and the line where it begins, and
+  ;; its last byte and the line of that
+  [form (@? form)]
+  [column i32]
+  [begins i32]
+  [last (@ u8)]
+  [ends i32]
+  ;; the line of the first form that begins right of the one before it,
+  ;; as a part of it would, or 0; where that one ended; and whether a
+  ;; bracket that closes nothing followed
+  [outside i32]
+  [outside-end i32]
+  [outside-text (@ str)]
+  [stray i32])
 
 ;; How many forms are being read, each in the one before, and how many
 ;; that may be. The compiler goes into a form by calling itself, and a
@@ -73,6 +94,10 @@
     (set! (reader.end r) (+ (str-bytes text) (str-len text)))
     (set! (reader.line r) 1)
     (set! (reader.scratch r) (text-of (forms-who fs)))
+    (set! (reader.form r) none)
+    (set! (reader.outside r) 0)
+    (set! (reader.outside-text r) "")
+    (set! (reader.stray r) 0)
     r))
 
 (func (reader-fail-at [r (@ reader)] [line i32] [message (@ str)]) -> never
@@ -114,6 +139,53 @@
                (str (bracket-text r b (reader.astray-line r) 0))
                ", as if that list had ended before it")
     ""))
+
+;; Whether a form is a name, the one that is said.
+(func (named? [r (@ reader)] [form (@? form)] [name (@ str)]) -> i32
+  (and (= (form-kind form) kind-symbol)
+       (str=? (form-name (reader.fs r) form) name)))
+
+;; What a form is called: the name that it defines, or its line.
+(func (form-called [r (@ reader)] [form (@? form)] [line i32]) -> (@ str)
+  (when (and (= (form-kind form) kind-pair)
+             (= (form-kind (form-cdr form)) kind-pair))
+    (when (or (named? r (form-car form) "module")
+              (named? r (form-car form) "library"))
+      (return "the header"))
+    (let ([name (form-car (form-cdr form))])
+      ;; (func inline (name ...) ...)
+      (when (and (named? r name "inline")
+                 (= (form-kind (form-cdr (form-cdr form))) kind-pair))
+        (set! name (form-car (form-cdr (form-cdr form)))))
+      (when (= (form-kind name) kind-pair) (set! name (form-car name)))
+      (when (= (form-kind name) kind-symbol)
+        (return (string-of (str (form-name (reader.fs r) name))
+                           ", which begins on line " (int line) ",")))))
+  (string-of "the form that begins on line " (int line)))
+
+;; Notes that a form begins at the next byte: if that is right of where
+;; the one before it does, it is written as a part of that one.
+(func (form-begins! [r (@ reader)])
+  (let ([column (column-of r (reader.at r))]
+        [line (reader.line r)])
+    (when (and (reader.form r) (not (reader.outside r))
+               (> column (reader.column r)))
+      (set! (reader.outside r) line)
+      (set! (reader.outside-end r) (reader.ends r))
+      (set! (reader.outside-text r)
+            (string-of
+             (str (form-called r (reader.form r) (reader.begins r)))
+             " ends at column " (int (column-of r (reader.last r)))
+             " of line " (int (reader.ends r)) ", and "
+             (str (if (= line (reader.ends r))
+                      "more of it follows"
+                      (string-of "line " (int line)
+                                 " is indented as a part of it"))))))
+    (set! (reader.column r) column)
+    (set! (reader.begins r) line)))
+
+(func (outside-text [r (@ reader)]) -> (@ str)
+  (reader.outside-text r))
 
 ;; Returns the next byte, or -1 at the text's end.
 (func inline (reader-byte [r (@ reader)]) -> i32
@@ -237,6 +309,18 @@
                         [else (reader-fail r "#x takes hex digits")]))))))
     (form-int (reader.fs r) value)))
 
+;; Returns the number written in binary in the n bytes at `start`.
+(func (binary-form [r (@ reader)] [start (@ u8)] [n i32]) -> (@ form-whole)
+  (let ([value i64 0])
+    (when (or (= n 0) (> n 64))
+      (reader-fail r "#b takes one to sixty-four binary digits"))
+    (for (i 0 n)
+      (let ([c (^ (+ start i))])
+        (unless (one-of c #\0 #\1)
+          (reader-fail r "#b takes the digits 0 and 1"))
+        (set! value (+ (shl value 1) (i64 (- c #\0))))))
+    (form-int (reader.fs r) value)))
+
 ;; Returns the character named in the n bytes at `start`: one that is
 ;; written as itself, or one of a few with names.
 (func (char-form [r (@ reader)] [start (@ u8)] [n i32]) -> (@ form-whole)
@@ -264,6 +348,7 @@
          [(and (= n 2) (= c1 #\t)) (form-truth fs 1)]
          [(and (= n 2) (= c1 #\f)) (form-truth fs 0)]
          [(= c1 #\x) (hex-form r (+ start 2) (- n 2))]
+         [(= c1 #\b) (binary-form r (+ start 2) (- n 2))]
          [(= c1 #\\) (char-form r (+ start 2) (- n 2))]
          [else (reader-fail r "a # begins nothing that is read")])]
       [(str-is? "+inf.0" start n) (form-float fs +inf.0)]
@@ -401,6 +486,11 @@
        (reader-step r)
        (read-list r #\])]
       [(#\) #\])
+       (when (and (= deep 1) (reader.outside r))
+         (set! (reader.stray r) 1)
+         (reader-fail-at r (reader.outside-end r)
+                         (string-of "a ) too many, here or before: "
+                                    (str (reader.outside-text r)))))
        (reader-fail r (string-of "a " (if (= (reader-byte r) #\)) ")" "]")
                                  " at column "
                                  (int (column-of r (reader.at r)))
@@ -424,9 +514,14 @@
   (set! (reader.astray-bracket r) none)
   (set! deep 0)
   (set! (reader.from r) (reader.at r))
-  (let ([line (reader.line r)])
-    (values (if (= (reader-byte r) -1) read-end (i32 (read-any r)))
-            line)))
+  (when (= (reader-byte r) -1)
+    (return (values read-end (reader.line r))))
+  (unless (one-of (reader-byte r) #\) #\]) (form-begins! r))
+  (let ([form (read-any r)])
+    (set! (reader.form r) form)
+    (set! (reader.last r) (- (reader.at r) 1))
+    (set! (reader.ends r) (reader.line r))
+    (values (i32 form) (reader.begins r))))
 
 (func (form-text-of [r (@ reader)]) -> ((@ u8) i32)
   (values (reader.from r) (- (reader.at r) (reader.from r))))

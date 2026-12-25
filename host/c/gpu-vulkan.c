@@ -548,11 +548,12 @@ static bool frames(uint32_t w, uint32_t h) {
 }
 
 // Begins: a device with everything that the GPU has, and the window's
-// frames, of so many pixels. Returns whether there is a GPU to draw
-// with.
+// frames, of so many pixels; or the device alone, with no window.
+// Returns whether there is a GPU, to draw with if there is a window.
 bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
   Uint32 count = 0;
-  const char *const *wanted = SDL_Vulkan_GetInstanceExtensions(&count);
+  const char *const *wanted =
+    window ? SDL_Vulkan_GetInstanceExtensions(&count) : NULL;
   VkApplicationInfo app = {
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "ggg",
     .apiVersion = VK_API_VERSION_1_3,
@@ -574,7 +575,7 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
   vkEnumerateInstanceExtensionProperties(NULL, &nknown, known);
   const char *asked[64];
   if (count < 63 && extends(known, nknown, "VK_KHR_portability_enumeration")) {
-    memcpy(asked, wanted, count * sizeof *asked);
+    if (count) memcpy(asked, wanted, count * sizeof *asked);
     asked[count] = "VK_KHR_portability_enumeration";
     at.enabledExtensionCount = count + 1;
     at.ppEnabledExtensionNames = asked;
@@ -584,7 +585,8 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     at.enabledLayerCount = 0;
     if (vkCreateInstance(&at, NULL, &instance) != VK_SUCCESS) return false;
   }
-  if (!SDL_Vulkan_CreateSurface(window, instance, NULL, &surface)) {
+  if (window
+      && !SDL_Vulkan_CreateSurface(window, instance, NULL, &surface)) {
     fprintf(stderr, "ggg: the window has no surface for Vulkan: %s\n",
             SDL_GetError());
     return false;
@@ -603,8 +605,10 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     vkGetPhysicalDeviceProperties(cards[c], &its);
     if (its.apiVersion < VK_API_VERSION_1_3) continue;
     for (uint32_t f = 0; f < nfamilies; f++) {
-      VkBool32 shows = VK_FALSE;
-      vkGetPhysicalDeviceSurfaceSupportKHR(cards[c], f, surface, &shows);
+      VkBool32 shows = !window;
+      if (window) {
+        vkGetPhysicalDeviceSurfaceSupportKHR(cards[c], f, surface, &shows);
+      }
       VkQueueFlags both = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
       if (!shows || (families[f].queueFlags & both) != both) continue;
       int worth = its.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
@@ -656,7 +660,7 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
     .pNext = &waits,
   };
-  bool says = extends(its, nits, VK_KHR_PRESENT_ID_EXTENSION_NAME)
+  bool says = window && extends(its, nits, VK_KHR_PRESENT_ID_EXTENSION_NAME)
     && extends(its, nits, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
   if (says) third.pNext = &ids;
   vkGetPhysicalDeviceFeatures2(vk_physical, &all);
@@ -670,8 +674,9 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
     .queueFamilyIndex = family, .queueCount = 1,
     .pQueuePriorities = &first_in_line,
   };
-  const char *shows[4] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
-  uint32_t nshows = 1;
+  const char *shows[4];
+  uint32_t nshows = 0;
+  if (window) shows[nshows++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
   if (extends(its, nits, "VK_KHR_portability_subset")) {
     shows[nshows++] = "VK_KHR_portability_subset";
   }
@@ -718,6 +723,8 @@ bool gpu_begin(SDL_Window *window, uint32_t w, uint32_t h) {
   vkCreateSemaphore(vk_device, &flag, NULL, &rendered);
   // the frame's format: the one that a page's canvas has, if the
   // window has it
+  vk_format = VK_FORMAT_B8G8R8A8_UNORM;
+  if (!window) return true;
   VkSurfaceFormatKHR has[64];
   uint32_t nhas = 64;
   vkGetPhysicalDeviceSurfaceFormatsKHR(vk_physical, surface, &nhas, has);
@@ -2064,7 +2071,7 @@ void gpu_end(void) {
   vkDestroyDescriptorPool(vk_device, sets, NULL);
   vkDestroyCommandPool(vk_device, pool, NULL);
   vkDestroyDevice(vk_device, NULL);
-  vkDestroySurfaceKHR(instance, surface, NULL);
+  if (surface) vkDestroySurfaceKHR(instance, surface, NULL);
   vkDestroyInstance(instance, NULL);
   vk_device = VK_NULL_HANDLE;
 }

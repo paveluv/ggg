@@ -44,7 +44,8 @@ A folder for each host, and folders for what several share:
 - **A binary with no engine in it** (`c/`): works, for programs of
   the command line, threads and all.
 - **A program of the machine's own, with no JavaScript** (`c/`): works
-  on Linux and on a Mac. Everything a browser runs.
+  on Linux and on a Mac. Everything a browser runs; and, with no window,
+  a program of the command line, which has the GPU to compute with.
 - **The same program with no compiler of a shading language in
   it**, on Vulkan itself (`c/`): works on Linux, and on a Mac by
   MoltenVK. Everything a browser runs.
@@ -359,8 +360,8 @@ sources is seen to be. Any program has it, by `program-built`
 sources change, it is nothing.
 
 It has no window, no GPU and no sound: an app is made a binary so
-with those too, by `./build native` (code compiled ahead of time,
-below).
+with those too, and a program that computes on the GPU, by `./build
+native` (code compiled ahead of time, below).
 
 ## Node, with a window
 
@@ -552,6 +553,30 @@ says the options, the steps of `--do` and what the end says, as below;
 an option that is none of them is said to be, and nothing is run. An
 app is as large as in a page, by the desktop's scale, which SDL3
 knows; and it is heard from the start.
+
+**A program, which has no window.** A module with a `main` that makes no
+frames (`ggg/program.schwa`) is run by `out/ggg` too, and by the two
+hosts below, with no window and none of the options. Its `main` is
+called once, and what it returns is the status; what stops it is said as
+under Node, with 70. It has what a program has under Node, the network's
+wait and its threads among it, and besides the GPU: its buffers, the
+runs of its shaders that compute, and `gpu-take`, which waits for the
+GPU and reads. So something that computes for hours is a program, which
+reads its data from files and writes there what it finds, and no app
+whose window is never shown. `gpu-read`, `gpu-time` and what draws are
+an app's: there is no frame after which their answer would come.
+
+```bash
+node tools/run.mjs out/schwac.wasm tests/compute.schwa out/compute.wasm wgsl
+```
+
+```bash
+out/ggg compute -- out/cells.bin
+```
+
+It begins no window system, but is linked with SDL3 and the fonts'
+libraries all the same. A program that asks for no GPU runs where there
+is none.
 
 `./build test` builds it and tries it, where the libraries are
 unpacked and there is a screen: in a window that is never shown, with
@@ -857,7 +882,7 @@ session draws among them. `host/c/`.*
 A Mac's GPU is Metal's, and each host above comes to it through a
 library: Dawn, which is 10 megabytes of the program, or MoltenVK, a
 library of 20 beside it. `out/ggg-metal` is the same host with neither:
-165 kilobytes, and what it is linked with is the system's. Two of its
+205 kilobytes, and what it is linked with is the system's. Two of its
 files are other, `gpu-metal.m` and `own-metal.m`, which are
 Objective-C, as Metal is said in; the window, the keys, the fonts, the
 sound, threads and the session are the same files.
@@ -890,7 +915,10 @@ the modules there, with the options and the keys that `out/ggg` has.
 And an app is one program with no engine in it, its module made into
 C (below), on this host as on Vulkan's: `./build native-metal sand`
 makes `out/sand-metal`, 304 kilobytes, and an app with threads,
-`out/galaxy-metal`, 203.
+`out/galaxy-metal`, 203. A program that computes is made so by its
+path: `./build native-metal tests/compute.schwa` makes
+`out/compute-metal`, which takes its arguments as any command does,
+`out/compute-metal cells.bin`.
 
 What was measured there:
 
@@ -920,13 +948,15 @@ What is other in it than in the hosts above:
 - **What Metal tells no shader, the host does**: how many words a
   memory is, and how many groups a run is of, in a buffer of the
   host's own words, number 30 (`schwa/msl.schwa` says which word is
-  which). Of a run whose groups a buffer says, the host reads the
-  buffer as it is when the run is given, and not as the GPU has made
-  it by then.
-- **A buffer's bytes are the host's to write** at any time, and Metal
-  does what it was given in order: so the host waits for what was
-  given before it writes a buffer, which read it as it was. A
-  texture's texels are written by the GPU itself, in that order.
+  which). Of a run whose groups a buffer says, the GPU copies
+  them there from the buffer, ahead of the run.
+- **What a module writes to a buffer goes in order**, with the runs and
+  the passes that Metal was given: it is put in a buffer of the host's
+  own, and the GPU copies it from there once it is so far. Nobody waits,
+  unless more than 256 MB would be so on the way. Of 1000 runs, with 256
+  KB written ahead of each, the whole took 0.1 seconds, where it took
+  0.45 as long as the host waited for the GPU at each write. Where the
+  GPU has nothing left to do, the host writes the buffer itself.
 - **A texture's smaller levels are made by Metal** (`shader-mips`),
   and not by a shader of the host's that draws each: of a format that
   Metal can draw on and sample between.
@@ -1260,33 +1290,44 @@ not yet, so an app with more than 2 GB of memory would fail there.
   in order. `js/ggg-file.js` makes it for a host in JavaScript, and
   `c/folder.h` for one in C. Node's host, the window under Node and the
   programs in C list a folder; a browser says -1, which is none.
+- A folder made (`file` `make-folder`), and a file given another path in
+  the place of what has it (`rename`), in one step, as POSIX has both.
+  Node's host of a program and those in C have them.
 - Files open, by a handle (`file` `open`, `take`, `put`, `close`): the
   system's number of the file and 1, so that 1, 2 and 3 are a
   program's standard input, output and error, and every thread has the
   same; 0 is what a host that has none of these gives. A read takes
   what has come, up to the room it is given, and sleeps until some
-  has: 0 is the end. A write goes on until all of it is written. Each
+  has: 0 is the end. A write goes on until all of it is written. A
+  read from a place in the file (`take-from`, whose place is an i64, a
+  BigInt to JavaScript) gives all that was asked for but where the file
+  ends, and moves nothing; how long the file is (`how-long`) is an f64,
+  so that a host that has none of these may return a plain 0. Each
   function of the files' that fails returns -1, and the host keeps why
   for the thread, until another fails: `file` `error`, a kind that
   `ggg/host.schwa` names, the same on every host, and `error-code`,
-  the system's own number. Node's host of a program and the program in
-  C have them; the hosts with a window not yet.
+  the system's own number. Node's host of a program and those in C have
+  them (`c/files.h`), the one with a window for its apps too, and for
+  their threads; a page has none, nor has the window under Node.
 - `ggg/gpu.schwa`: frames by records, buffers, textures, passes,
-  shaders that compute, fonts. The shaders are in the module, in a
-  section named "wgsl". A font's glyphs are drawn a character at a
-  time, as the module asks (`font` `glyph`, by a code of Unicode's),
-  into an atlas of a byte of cover for each pixel, 2048 across, in
-  rows, with a pixel to spare around each; the module decides which
-  characters there are, and what any other is drawn as. A character
-  that the font has not is drawn in a font that has it, as a browser
-  does: the host in C asks fontconfig for the fonts it would choose for
-  the family, in order, and takes the first that has it. One that no
-  font has is some glyph that shows: the face's U+FFFD in C. Emptied
-  (`font` `reset`), the atlas sends nothing again: the rows drawn on
-  after are sent, and the glyphs asked for after are all in them.
-  `js/ggg-font.js` and `c/font.c` do so. The rows drawn on since the
-  frame before go to the GPU before a pass is run too, as well as with
-  the frame: a pass may draw text (`ggg/onto.schwa`). And a shader's
+  shaders that compute, fonts. A host that can wait for the GPU, as no
+  page can, reads a buffer at once (`take`), which is what a program
+  has in place of the answer that comes to an app (`read`).
+  The shaders are in the module, in a section named "wgsl". A font's
+  glyphs are drawn a character at a time, as the module asks (`font`
+  `glyph`, by a code of Unicode's), into an atlas of a byte of cover
+  for each pixel, 2048 across, in rows, with a pixel to spare around
+  each; the module decides which characters there are, and what any
+  other is drawn as. A character that the font has not is drawn in a
+  font that has it, as a browser does: the host in C asks fontconfig
+  for the fonts it would choose for the family, in order, and takes
+  the first that has it. One that no font has is some glyph that
+  shows: the face's U+FFFD in C. Emptied (`font` `reset`), the atlas
+  sends nothing again: the rows drawn on after are sent, and the
+  glyphs asked for after are all in them. `js/ggg-font.js` and
+  `c/font.c` do so. The rows drawn on since the frame before go to the
+  GPU before a pass is run too, as well as with the frame: a pass may
+  draw text (`ggg/onto.schwa`). And a shader's
   memories named "records", "extras" and "screen" are the frame's own
   in the frame, but in a pass they are what the module has bound by
   those names, if it has. How long a frame took to

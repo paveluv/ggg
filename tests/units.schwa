@@ -19,6 +19,7 @@
           (ggg lock)
           (ggg pool)
           (internals (ggg file))
+          (only (ggg sort) str-before?)
           (schwa fail)
           (schwa forms)
           (internals (schwa reader))
@@ -153,6 +154,75 @@
 
 (func (labelled [n i32]) -> (@ str)
   (string-of "<" (int n) ">"))
+
+;; Strings built while another is, by hand, and other things taken of the
+;; frame between its parts: each part is where it is to be.
+(test a-string-within-a-string
+  (frame-reset!)
+  (sb-begin)
+  (sb-str "a ")
+  (sb-str (labelled 1))
+  (sb-byte 32)
+  (let ([kept (frame-new i32 3)])
+    (set! (^ (+ kept 2)) 77)
+    (sb-int -5)
+    (sb-str (string-of (str (labelled 2)) (str (labelled 3))))
+    (sb-begin)
+    (sb-str "in")
+    (drop (frame-alloc 100))
+    (sb-begin)
+    (sb-str "most")
+    (let ([innermost (sb-end)] [inner (sb-end)])
+      (sb-str innermost)
+      (sb-str inner))
+    (drop (frame-alloc 9))
+    (let ([s (sb-end)])
+      (check (str=? s "a <1> -5<2><3>mostin"))
+      (check (= (^ (+ kept 2)) 77))))
+  ;; and none is open after
+  (let ([at (frame-mark)])
+    (drop (string-of "x"))
+    (check (<= (- (frame-mark) at) 12))))
+
+(test strings-in-columns
+  (frame-reset!)
+  (check (str=? (string-of "[" (int 7 4) "]") "[   7]"))
+  (check (str=? (string-of "[" (int -7 4) "]") "[  -7]"))
+  (check (str=? (string-of "[" (int 1234 4) "]") "[1234]"))
+  (check (str=? (string-of "[" (int -1234 4) "]") "[-1234]"))
+  (check (str=? (string-of "[" (int 0 2) "]") "[ 0]"))
+  (check (str=? (string-of (int -2147483648 12)) " -2147483648"))
+  (check (str=? (string-of "[" (left "ab" 4) (right "cd" 4) "]")
+                "[ab    cd]"))
+  (check (str=? (string-of (left "abc" 2) (right "def" -1)) "abcdef"))
+  ;; by characters, and not by bytes
+  (check (str=? (string-of (right "é…" 4) (left "ü" 2) "|") "  é…ü |"))
+  (check (str=? (string-of (chr #\a) (chr #xe9) (chr #x2026) (chr #x1f600)
+                           (chr #xd800) (chr -1))
+                "aé…😀��")))
+
+(test strings-found
+  (check (= (str-find "a/bc/bcd" "bc" 0) 2))
+  (check (= (str-find "a/bc/bcd" "bc" 3) 5))
+  (check (= (str-find "a/bc/bcd" "bcd" -9) 5))
+  (check (= (str-find "a/bc/bcd" "x" 0) -1))
+  (check (= (str-find "a" "ab" 0) -1))
+  (check (= (str-find "ab" "" 1) 1))
+  (check (= (str-find "ab" "" 2) 2))
+  (check (= (str-find "ab" "" 3) -1))
+  (check (= (str-find-last "a/bc/bcd" "/") 4))
+  (check (= (str-find-last "a/bc/bcd" "a") 0))
+  (check (= (str-find-last "a/bc/bcd" "e") -1))
+  (check (= (str-find-last "" "e") -1)))
+
+(test a-frame-of-its-own
+  (frame-reset!)
+  (let ([at (frame-mark)])
+    (for (i 0 10000)
+      (with-frame
+        (drop (labelled i))
+        (drop (frame-alloc 1000))))
+    (check (= (frame-mark) at))))
 
 ;; Bytes of UTF-8, and what each run of them is read as: where it
 ;; begins, how many bytes there are from there, the code, and how many
@@ -2586,6 +2656,80 @@
   (check (= (i32.load ((@ i32) (i32 test-no-number))) #x7fc00000))
   (check (= (copysign 2.0 -0.0) -2.0))
   (check (= (copysign -2.0 0.0) 2.0)))
+
+;; A choice between numbers written out is of the type that it stands
+;; beside, after it too, or that is wanted; and what chooses is asked
+;; once.
+(func (chosen-late [c i32] [x f64]) -> f64
+  (* (if c 30.0 40.0) x))
+(func (chosen-wanted [c i32]) -> f64
+  (/ (if c 36.0 23.0) (cond [(= c 2) 4.0] [else 2.0])))
+(func (chosen-wide [c i32] [n i64]) -> i64
+  (+ (if c 1 2) (case c [(0) 10] [else 20]) n))
+(var times-asked i32 0)
+(func (ask-again) -> i32
+  (inc! times-asked)
+  times-asked)
+(func (chosen-once [x f64]) -> i32
+  (set! times-asked 0)
+  (let ([big (< (if (ask-again) 1.0 2.0) x)])
+    (+ (* 10 times-asked) big)))
+
+(test choices-of-numbers
+  (check (= (chosen-late 1 2.0) 60.0))
+  (check (= (chosen-late 0 2.0) 80.0))
+  (check (= (chosen-wanted 0) 11.5))
+  (check (= (chosen-wanted 2) 9.0))
+  (check (= (chosen-wide 0 (shl (i64 1) 40)) (+ (shl (i64 1) 40) 12)))
+  (check (= (chosen-once 3.0) 11))
+  (check (= (f64x2.extract_lane 1 (f64x2 (if six 0.1 0.2))) 0.1)))
+
+;; Data of a layout is a list for each record, of what its fields hold in
+;; their order: numbers, places, a record in it, several of a thing, and
+;; first those of the layout that it begins as.
+(layout corner [x f32] [y f32])
+(layout tune
+  [name (@ str)] [note (@? str)] [from f64] [bars i32] [kind u8]
+  [at corner] [marks i16 3] [ends corner 2] [after (@? tune)] [big i64])
+(layout marked (sub corner) [name i32] [flags u8 2])
+(buffer more-tunes tune 2)
+(data test-corners corner (1.0 2) (half six) (0 (/ six 4)))
+(data test-tunes tune
+  ("one" none 1.5 (* six 2) 255 (3 4) (1 -2 3) ((5 6) (7 8)) none -1)
+  ["two" "second" 2.5 7 0 (-3.0 -4.0) (0 0 0) ((0 0) (0 1))
+   (+ more-tunes 1) 9])
+(data test-marked marked (1 2 "abc" (1 2)))
+(data test-no-tunes tune)
+;; a macro may write the table
+(macro (corners name (row ...) ...)
+  (data name corner (row ...) ...))
+(corners made-corners (1 2) (3 4))
+
+(test data-of-a-layout
+  (check (= (corner.x (+ test-corners 1)) 0.5))
+  (check (= (corner.y (+ test-corners 1)) 6.0))
+  (check (= (corner.y (+ test-corners 2)) 1.5))
+  (check (= (size-of test-corners) 24))
+  (check (= (size-of test-no-tunes) 0))
+  (check (= (size-of test-tunes) (* 2 (size-of tune))))
+  (check (= (corner.x (+ made-corners 1)) 3.0))
+  (let ([two (+ test-tunes 1)])
+    (check (str=? (tune.name test-tunes) "one"))
+    (check (not (tune.note test-tunes)))
+    (check (= (tune.bars test-tunes) 12))
+    (check (= (tune.kind test-tunes) 255))
+    (check (= (^ (+ (tune.marks test-tunes) 1)) -2))
+    (check (= (corner.x (+ (tune.ends test-tunes) 1)) 7.0))
+    (check (= (tune.big test-tunes) -1))
+    (check (str=? (tune.name two) "two"))
+    (check (str=? (sure (tune.note two)) "second"))
+    (check (= (tune.from two) 2.5))
+    (check (= (corner.y (tune.at two)) -4.0))
+    (check (= (i32 (tune.after two)) (i32 (+ more-tunes 1))))
+    (check (= (tune.big two) 9)))
+  (check (= (marked.y test-marked) 2.0))
+  (check (str=? ((@ str) (marked.name test-marked)) "abc"))
+  (check (= (^ (+ (marked.flags test-marked) 1)) 2)))
 
 ;; A macro's own variable is not its user's, whatever each is called.
 (macro (add-ten x)

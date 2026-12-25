@@ -44,7 +44,9 @@
 #                        out/sand-native: its module made into C, and
 #                        compiled with the host on Vulkan
 #   ./build native-metal sand   the same with the host on Metal,
-#                        out/sand-metal
+#                        out/sand-metal; either makes a program that
+#                        uses the GPU a binary too, by its path:
+#                        ./build native-metal tests/compute.schwa
 #   ./build measure      builds the apps and the games both ways, and
 #                        says what a change to the language is weighed
 #                        by: the compiler's bytes and the time it takes
@@ -486,8 +488,12 @@ case "${1:-all}" in
     node tools/test.mjs out/lanes.wasm
     compile tests/sound.schwa
     node tools/test.mjs out/sound.wasm
+    compile tests/sort.schwa
+    node tools/test.mjs out/sort.wasm
     compile tests/clip.schwa
     node tools/test.mjs out/clip.wasm
+    compile tests/wav-file.schwa
+    node tools/test.mjs out/wav-file.wasm
     compile tests/ui.schwa
     node tools/test.mjs out/ui.wasm
     compile tests/unicode.schwa
@@ -507,8 +513,8 @@ case "${1:-all}" in
     node tests/mp3.mjs out/mp3.wasm
     # and the same again of modules that check what they do with their
     # memory; and that such a module stops at each mistake with it
-    for name in units threads matrix lanes sound clip ui unicode numbers \
-      urls; do
+    for name in units threads matrix lanes sound sort clip wav-file ui \
+      unicode numbers urls; do
       with_checks "tests/$name.schwa"
       node tools/test.mjs "out/checks/$name.wasm"
     done
@@ -656,6 +662,16 @@ $runtime has none"
     name="$(basename "$source" .schwa)"
     said="$(node tools/run.mjs out/schwac.wasm "$source" "out/$name.wasm" \
       "$words")" || { echo "$said" >&2; exit 1; }
+    # the GPU's functions are the hosts', which have a window too
+    if node -e 'process.exit(WebAssembly.Module.imports(
+      new WebAssembly.Module(require("fs").readFileSync(process.argv[1])))
+      .some((i) => i.module === "gpu") ? 0 : 1)' "out/$name.wasm"; then
+      native=native
+      [ "$(uname)" = Darwin ] && native=native-metal
+      echo "build: $source uses the GPU, which a binary made by ./build \
+program has nothing of: ./build $native $source makes one that has it" >&2
+      exit 1
+    fi
     binary "out/$name.wasm" "out/native/$name" "out/$name-program"
     echo "out/$name-program: $(wc -c < "out/$name-program") bytes"
     # it may end with 0 and never have looked at the blocks that it
@@ -768,7 +784,11 @@ $wasmtime/min"
   native|native-metal)
     # WABT and SIMDE are where a release of each is unpacked: here, if
     # they say nothing and it is; or else the tools are the system's
-    [ -n "$2" ] || { echo "build: it is ./build $1 NAME" >&2; exit 1; }
+    [ -n "$2" ] || {
+      echo "build: it is ./build $1 NAME, or a file's path" >&2
+      exit 1
+    }
+    app="$(basename "$2" .schwa)"
     # on Vulkan, with the module's shaders in SPIR-V; or on Metal, with
     # them in its language
     if [ "$1" = native-metal ]; then
@@ -780,7 +800,7 @@ $wasmtime/min"
       links="-framework Metal -framework QuartzCore -framework Foundation \
 -framework CoreGraphics"
       objects=out/native/host-metal
-      program="out/$2-metal"
+      program="out/$app-metal"
       quiet="$quiet -fno-objc-arc"
     else
       gpu="host/c/gpu-vulkan.c host/c/own-vulkan.c"
@@ -788,11 +808,11 @@ $wasmtime/min"
       packages="sdl3 freetype2 fontconfig libpng vulkan"
       links=""
       objects=out/native/host
-      program="out/$2-native"
+      program="out/$app-native"
     fi
     top=""
-    for at in "apps/$2.schwa" "games/$2.schwa" "tests/$2.schwa"; do
-      [ -e "$at" ] && top="$at"
+    for at in "$2" "apps/$2.schwa" "games/$2.schwa" "tests/$2.schwa"; do
+      [ -f "$at" ] && top="$at"
     done
     [ -n "$top" ] || { echo "build: there is no app $2" >&2; exit 1; }
     [ -z "$WABT" ] && [ -e host/c/unpacked/wabt/bin/wasm2c ] &&
@@ -812,20 +832,20 @@ ${SIMDE:-/usr/include}/simde/wasm/simd128.h"
       host_needs "SDL3, FreeType, fontconfig, libpng and for Vulkan its \
 headers (libvulkan-dev), and pkg-config finds not all of them"
     compiler
-    made="out/native/$2-$shaded"
+    made="out/native/$app-$shaded"
     mkdir -p "out/$shaded" "$made" "$objects"
     said="$(node tools/run.mjs out/schwac.wasm "$top" \
-      "out/$shaded/$2.wasm" "$shaded$(besides)")" ||
+      "out/$shaded/$app.wasm" "$shaded$(besides)")" ||
       { echo "$said" >&2; exit 1; }
     # the module as C, and what stands between that and the host
-    "$wasm2c" --enable-threads "out/$shaded/$2.wasm" -n app \
+    "$wasm2c" --enable-threads "out/$shaded/$app.wasm" -n app \
       -o "$made/app.c" || {
-      echo "build: wasm2c makes no C of $2. As it is released it has \
+      echo "build: wasm2c makes no C of $app. As it is released it has \
 none of a thread's waiting for another: ./build wasm2c makes one that \
 has" >&2
       exit 1
     }
-    node tools/native.mjs "$2" "out/$shaded/$2.wasm" "$made/app.h" \
+    node tools/native.mjs "$app" "out/$shaded/$app.wasm" "$made/app.h" \
       > "$made/glue.c"
     with="${WABT:+-I$WABT/include} -I$runtime ${SIMDE:+-I$SIMDE} \
 -DWASM_RT_ENABLE_SIMD"

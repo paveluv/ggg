@@ -35,15 +35,23 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
 ```
 
 - A name is its library's own unless exported. A library may export
-  what it imports. Two meanings for one name in one file is refused:
-  a name that an import gives can't be defined, and the mistake says
-  how that import leaves it out, `(except (ggg base) rows)` or `(only
-  (ggg base) name ...)`. Where a library's name is one that the file
-  has already, import the library with a prefix: each of its names is
-  then written with the prefix before it, and is nothing without
-  (fields, macros and hooks too: `sh:frame.w`, `(impl (sh:app-init)
-  ...)`). A prefix may be put on an `only` or an `except`. Nor can a
-  name of schwa's own be defined: a form, an operator or an
+  what it imports.
+- A name means one thing in all of a file. What the file defines goes
+  before what a library that it imports whole gives, and so does what
+  an `(only ...)` names: a library's new name breaks no file that has it
+  already. A layout of the file's goes before a library's with all its
+  fields. A name that two libraries both give, imported whole, is
+  neither's: that is refused where the file uses it, and the mistake
+  says how to leave one out, `(except (ggg base) rows)`. Three names
+  can't be defined, and are refused: one that an `(only ...)` names; an
+  imported hook's, whose body is an `(impl ...)`; and, by what a macro
+  writes, any that an import gives.
+- Where a file wants a library's name and its own, import the library
+  with a prefix: each of its names is then written with the prefix
+  before it, and is nothing without (fields, macros and hooks too:
+  `sh:frame.w`, `(impl (sh:app-init) ...)`). A prefix may be put on an
+  `only` or an `except`.
+- A name of schwa's own can't be defined: a form, an operator or an
   instruction's name (`any`, `lane`, `i32.add`), or a macro of the
   prelude (`when`). A word that means something only inside a form,
   `then` or `eq`, may be a name.
@@ -66,6 +74,7 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
 (data primes i32 2 3 5 7)               ; static, with values: of u8,
                                         ; i8, u16, i16, i32, i64, f32, f64
 (data names (@ str) "one" "two")        ; of places: (^ (+ names 1))
+(data boxes rec (1 0.0 2.5 ...) ...)    ; of records, a list for each
 (func (area [w f32] [h f32]) -> f32 (* w h))
 (func inline (half [x f32]) -> f32 (* x 0.5))
 (func (div-rem [a i32] [b i32]) -> (i32 i32) (values (/ a b) (rem a b)))
@@ -86,6 +95,15 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
   constants come first. (A field that is a place may name a later
   layout.) If one stands too low, the mistake says where: `meters is not
   a type: it is defined further down, on line 12`.
+- **A table of records.** `(data tracks track ("one" 1.5 12) ("two" 2.5
+  7))` is `data` of a layout: a list for each record, with what each of
+  its fields holds, in the layout's order. `tracks` is an `(@ track)`,
+  and `(track.bars (+ tracks 1))` is 7. Each value is of its field's type
+  or refused, and a list with too few or too many is too. A field that is
+  a place takes a string, a place that is known as the module is built,
+  or `none` under `(@? T)`. A field that is a record, or several of a
+  thing, takes a list. A macro may write the rows. A layout that takes
+  types, and a field that is a vector, have no such data.
 - **Layout.** `(rec.x p)` reads a field of the record at the place `p`,
   an `(@ rec)`; a number is refused ([places.md](places.md)). `(set!
   (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes (of a
@@ -146,17 +164,21 @@ returns the program's status, 0 for success:
 Types are `i32 i64 f32 f64`, vectors ([vectors.md](vectors.md)),
 references ("The rest of WebAssembly", below). A literal takes the type
 its place wants: `1` beside an `f32` is `1.0`. Whole numbers are written
-`42`, `#xff`, `#\a` (a character); truths are `i32`, zero or not. There
-are no implicit conversions between variables: `(f32 n)`, `(i32 x)`
-(drops the fraction, never traps), `(i64 n)`, `(f64 x)`, `(f32-u n)`,
-`(i64-u n)`.
+`42`, `#xff`, `#b101`, `#\a` (a character); truths are `i32`, zero or
+not. There are no implicit conversions between variables: `(f32 n)`,
+`(i32 x)` (drops the fraction, never traps), `(i64 n)`, `(f64 x)`,
+`(f32-u n)`, `(i64-u n)`.
 
 - Operands are worked out in the order written, each once: `(min a
   (local.tee a 9))` is of `a` as it was.
-- A choice between literals takes the type of the operand before it:
-  `(>= n64 (if far 32 64))`; and so an if's second branch takes the
-  first's, `(if sun (f64 1) (if area 2 4))`, and a cond's clauses the
-  first's. Nothing else is guessed: `(i64 ...)` says.
+- A choice between literals takes the type of what it stands beside:
+  `(>= n64 (if far 32 64))`, `(* (if soft 0.5 1.0) x64)`, or that is
+  wanted of it, through operators too: `(sqrt-f64 (/ (if c 36.0 23.0)
+  20.0))`. So an if's second branch takes the first's, `(if sun (f64 1)
+  (if area 2 4))`, and a cond's clauses the first's. Nothing else is
+  guessed: `(i64 ...)` says. A variable of a `let` is not such a choice:
+  `[turn (* 4.0 pi)]` is an `f32`, and beside an `f64` it is refused,
+  with its name and the line of its `let`. Say `[turn f64 (* 4.0 pi)]`.
 - Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole
   number, so an `i32` place refuses it, and so does a place moved by
   it. `(i32 (/ 7 2))` is 3, as `(i32 x)` of a float is, and as `/` of
@@ -240,9 +262,24 @@ A string in code is its address: its length, an i32, and then its bytes
 str)` ([places.md](places.md)). `(= s "text")` would compare addresses,
 and is refused: `(str=? s "text")` is whether they hold the same, `(=
 (i32 s) (i32 tag))` whether they are one string (a string known as the
-module is built is placed once, so a constant makes a tag). `(string-of
-"n = " (int n) " " (str s))` builds one that lasts the frame; `(str+ "a"
-name 3)` joins strings and numbers as the module is built.
+module is built is placed once, so a constant makes a tag). `(str+ "a"
+name 3)` joins strings and numbers as the module is built, and
+`string-of` builds one as it runs, that lasts the frame
+([memory.md](memory.md)):
+
+```scheme
+(string-of "n = " (int n) ", " (str s))  ; a number, and any string
+(string-of (int n 6) (right s 9) (left t 12))   ; in so many columns
+(string-of (chr #x2026))                 ; a character by its code
+(say "n = " (int n))                     ; the same to the log: ggg/say
+(str-find s "=" 0) (str-find-last s "/") ; which byte of it, or -1
+(str-before? a b)                        ; the order: ggg/sort
+```
+
+A string that is longer than its columns is there whole, and columns are
+of characters, not of bytes. `(right (fixed-string x 1) 8)` is a decimal
+in 8 of them. `say` takes back what it took of the frame, so that a loop
+of any length may say things.
 
 ### Exceptions
 

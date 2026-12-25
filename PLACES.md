@@ -591,15 +591,14 @@ On the branch `places`, each step a commit that the suite passes.
     79 of being interruptible, the look at the host's word where
     `held-value` and `at-written` begin and in the new loop.
   - **What is refused.** A place in another memory, `(data x (@ rec
-    m) ...)`, and a layout's name alone, `(data x rec ...)`: `data
-    is of u8, i32, i64, f32 or f64, or of (@ type)`. Data kept aside
+    m) ...)`. (And a layout's name alone, `(data x rec ...)`, which
+    came later: it is data of records.) Data kept aside
     of places, `data-aside`: aside it is in no memory, and holds no
     address in one. `none` under `(@ T)`; a number in strict code; a
     read past the last, as of any data.
-  - **Rows that mix strings and numbers are `i32` still**: `demos`
-    in `apps/demos.schwa`, two strings and three numbers a row. A
-    string among an `i32`'s values is its address as it was, and is
-    read with a cast. `WISHLIST.md`, "A table of rows".
+  - **Rows that mix strings and numbers were `i32` still**: `demos`
+    in `apps/demos.schwa`, two strings and three numbers a row. Such
+    rows are data of a layout since (`schwa-manual/language.md`).
   - **Found on the way, and fixed apart.** Data with a string in it,
     and a constant made of a buffer, wait for memory: they are worked
     out when a function first names them.

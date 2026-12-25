@@ -101,6 +101,7 @@ second, and so does a change of how loud.
                                            ; is sent
 (wav-load who path) (wav-read who at bytes)   ; a clip, or none
 (wav-save who path c) (wav-size c) (wav-write! c at)
+(wav-save-as who path c 24)             ; in 16 or 24 bits, or 32: floats
 (mp3-load who path) (mp3-read who at bytes)   ; a clip of 16-bit frames
 ```
 
@@ -113,12 +114,33 @@ said as the clip plays, and what was sent already and is past the new
 end is not heard.
 
 A WAV is what a clip keeps, 16-bit or float, one side or two, so it is
-read and written as it is. The game side is never told what the sound
+read and written as it is. One of 24 bits is a clip of floats, which hold
+such numbers exactly. The game side is never told what the sound
 side heard: where a clip is, is the clock's, and one whose frames ran
 out there (a long frame, a hidden page) goes on where they did.
 `(sound-hush)` leaves clips alone. A module that imports `ggg/clip` has
 its sound side fill `sound-room` and `sound-fill`, hooks of
 `ggg/sound`; one that doesn't pays nothing for it.
+
+A program reads and writes WAVs of any number of sides a piece at a
+time, whatever their length up to a WAV's 4 GB (`ggg/wav-file.schwa`,
+which needs no clip, and no sound side). Frames are f32s, a number for
+each side:
+
+```scheme
+(when-some (w (wav-open who "take.wav"))   ; none: (wav-mistake) is why
+  (wav-go! w (* 60 (wav-file.rate w)))     ; a minute into it: what is
+  (let ([n (wav-take! w at 48000)]) ...)   ; before is not read; fewer
+  (wav-close! w))                          ; frames only where it ends
+(when-some (w (wav-make who "mix.wav" sides rate bits frames))
+  (wav-put! w at n)                        ; and so on, `frames` in all
+  (wav-close! w))                          ; whether all of it is there
+(wav-file.sides w) (wav-file.bits w) (wav-file.frames w)
+```
+
+`bits` is 16, 24 or 32 (floats). A number past full scale is put at it,
+and `wav-file.over` counts them. A file that was cut short has fewer
+`frames` than its head says, `(wav-file.said w)`.
 
 An MP3 is decoded here, whole, as it is read (`ggg/mp3.schwa`): MPEG-1,
 2 and 2.5 of layer III, one side or two, at any rate of bits or of

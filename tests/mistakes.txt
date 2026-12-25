@@ -1,5 +1,6 @@
 > a value that nothing uses
-line 3: f: a body: a value is left unused (drop it)
+line 4: f: a body: a value of type i32 is left unused (drop it)
+  in (= x 1)
 > a function that nothing calls is checked
 line 3: unused: the function wants i32, has f32
 > the line is the form's, not its function's
@@ -350,7 +351,8 @@ line 4: f: node.value: (@? node) may be none: it is compared by = and !=, and a
 test makes (@ node) of it
   in (node.value (node.next n))
 > what a record's place holds
-line 4: f: ^: (@ pt) is a place of a record, which is read by its fields
+line 4: f: ^: (@ pt) is a place of a record, which is read by its fields, and
+copied whole by memory.copy
   in (^ p)
 > what a number holds
 line 3: f: ^ takes a place, and is given i32
@@ -466,7 +468,8 @@ line 6: f: none is no place, and (@ shot) is always one
   in (set! s none)
   in (if-some (t s) (then (set! s none) (shot.on t)) (else 0))
 > and set there to what may be none
-line 8: f: s wants (@ shot), has (@? shot)
+line 8: f: s wants (@ shot), has (@? shot): a test found s to be a place here,
+and (while-some (x s step) ...) goes on until there is none
   in (set! s (find 1))
   in (if-some (t s) (then (set! s (find 1)) (set! n (shot.on t))))
 > the name of a place in the branch where it is none
@@ -493,7 +496,8 @@ taken
 > a walk with its step in its head is taken
 taken
 > the variable of a walk set in its body to what may be none
-line 8: f: n wants (@ node), has (@? node)
+line 8: f: n wants (@ node), has (@? node): a test found n to be a place here,
+and (while-some (x n step) ...) goes on until there is none
   in (set! n (node.next at))
   in (block continue (set! sum (+ sum (node.value at))) (set! n (node.next at))
 (begin))
@@ -517,7 +521,8 @@ line 11: f: l wants (@ pair), has (@? form)
   in (set! l (pair.cdr p))
   in (block continue (set! l (pair.cdr p)) (set! n (+ n 1)) (begin))
 > a jump back to a loop inside the form that found the place
-line 9: f: n wants (@ node), has (@? node)
+line 9: f: n wants (@ node), has (@? node): a test found n to be a place here,
+and (while-some (x n step) ...) goes on until there is none
   in (br top n (node.next at))
   in (if (< sum 9) (then (br top n (node.next at))))
 > a jump back to a loop that carries a value
@@ -720,7 +725,7 @@ line 3: it is (host-var name type "module" "field")
 > two functions to start with
 line 5: a start is a function that takes nothing and returns nothing
 > a constant of two values
-line 3: it is (const name value)
+line 3: it is (const name value): its number is of the type that it is used as
 > a name for two types
 line 3: it is (alias name type)
 > an array of two types
@@ -1227,10 +1232,12 @@ line 4: f: if: (@ str) is always a place, and is no test
 > a module's variable that says a number and is a string
 line 3: name wants i32, has (@ str)
 > a number in a string's field
-line 6: f: thing.name wants (@ str), has i32
+line 6: f: thing.name wants (@ str), has i32: (int n) in a string-of is a whole
+number's digits
   in (set! (thing.name things) n)
 > a number for a string in string-of
-line 4: f: sb-str wants (@ str), has i32
+line 4: f: sb-str wants (@ str), has i32: (int n) in a string-of is a whole
+number's digits
   in (sb-str it)
   in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
 > data of a place's type
@@ -1238,7 +1245,8 @@ taken
 > none in data of strings that are always one
 line 3: none is no place, and (@ str) is always one
 > a number in data of strings
-line 3: a number written out is no place: ((@ str) n) is the place that n is
+line 3: a number written out is no string: (int n) in a string-of is a whole
+number's digits
 > a string in data of places of something else
 line 4: data wants (@ shot), has (@ str)
 > the place after the last of data of strings
@@ -1247,9 +1255,55 @@ nothing is there
   in (^ (+ names 2))
   in (str.length (^ (+ names 2)))
 > data of a layout
-line 4: data is of u8, i8, u16, i16, i32, i64, f32 or f64, or of (@ type)
+taken
+> data of a layout, with no list for a record
+line 4: a record of shot in data is a list of its 2 fields, in their order, and
+not 1
+> a record of data that is short of a value
+line 5: a record of shot in data is a list of its 2 fields, in their order
+  in (3)
+> a record of data, with a value too many
+line 4: a record of shot in data is a list of its 1 field
+  in (1 2)
+> a value of a record that doesn't fit its field
+line 6: 256 doesn't fit a u8
+  in (3 256)
+> a number for a place in a record of data
+line 4: a number written out is no string: (int n) in a string-of is a whole
+number's digits
+  in (3 4)
+> none for a place that is always one, in a record of data
+line 4: none is no place, and (@ str) is always one
+  in (none 2)
+> a field of several, in a record of data
+line 5: shot.xs in data is a list of 3: (2 3)
+  in (1 (2 3))
+> a record in a record of data
+line 6: a record of shot in data is a list of its 2 fields, in their order
+  in (1 2 3)
+> a number for a record in a record of data
+line 5: a record of point in data is a list of its 2 fields, in their order,
+and not 2
+  in (1 2)
+> a string for a float in a record of data
+line 4: a string in data is its address, an i32
+  in ("one")
+> a vector in a record of data
+line 4: shot.xs is a vector, and data has none
+  in (1 2)
+> data of a layout that takes types
+line 4: list-of is a layout that takes types: it is (list-of T)
+> a record of such a layout in a record of data
+line 5: shot.all is of a layout that takes types, and data has no record of one
+  in (1 (none 2))
+> a mistake in a record of data that waited for memory
+line 5: an i32 is a whole number
+  in ("two" 1.5)
+> data kept aside of a layout, and of one that holds an address
+line 6: data kept aside is in no memory, and can't hold an address in it
 > data of places in another memory
-line 4: data is of u8, i8, u16, i16, i32, i64, f32 or f64, or of (@ type)
+line 4: data is of u8, i8, u16, i16, i32, i64, f32 or f64, of (@ type), or of a
+layout
 > a string in data of bytes
 line 3: a string in data is its address, an i32
 > data kept aside of strings
@@ -1321,10 +1375,124 @@ line 3: f: shr-s is not defined: shr takes a sign, and shr-u none
 line 3: a number written out is no place: ((@ u8) n) is the place that n is; of
 0, none is meant, which a (@? u8) may be
 > an f32 of a let, where an f64 is meant
-line 5: f: +: f32 and f64 don't mix: a number written out is an f32 where
-nothing says its type, as a let's [x 0.5] is; [x f64 0.5] says f64
+line 5: f: +: f32 and f64 don't mix: bias (line 4) is an f32, as a number
+written out is where nothing says its type: [bias f64 ...] says f64
   in (+ bias x)
   in (let ((bias (if p 0.5 1.0))) (+ bias x))
+> an f32 of a let, in what is worked out with an f64
+line 7: f: /: f64 and f32 don't mix: more (line 6) is an f32, as a number
+written out is where nothing says its type: [more f64 ...] says f64
+  in (/ p (+ 1.0 more))
+  in (let ((turn (/ (* 1.2 343.0) (* 4.0 (+ 1 2)))) (more (* turn 2.0))) (/ p
+(+ 1.0 more)))
+> an f32 of a let, given for an f64
+line 6: f: half wants f64, has f32: level (line 5) is an f32, as a number
+written out is where nothing says its type: [level f64 ...] says f64
+  in (half level)
+  in (let ((level (case k ((0) 74.0) (else 82.0)))) (half level))
+> an f32 of a let, set to an f64
+line 5: f: sum wants f32, has f64: sum (line 4) is an f32, as a number written
+out is where nothing says its type: [sum f64 ...] says f64
+  in (set! sum x)
+  in (let ((sum 0.0)) (set! sum x) x)
+> an i32 of a let, for a variable that is an i64
+line 4: f: m wants i64, has i32: n (line 4) is an i32, as a number written out
+is where nothing says its type: [n i64 ...] says i64
+  in (let ((n 5) (m i64 n)) m)
+> an f32 that a function says, beside an f64
+line 6: f: *: f64 and f32 don't mix: a number written out is an f32 where
+nothing says its type, as a let's [x 0.5] is; [x f64 0.5] says f64
+  in (* x y)
+  in (let ((y (half 1.0))) (* x y))
+> choices between numbers written out, before what says their type
+taken
+> a choice that is no float, before one
+line 4: f: *: i32 and f64 don't mix
+  in (* (if c k 40) x)
+> a bracket too many, found out where one closes nothing
+line 8: a ) too many, here or before: f, which begins on line 3, ends at column
+13 of line 8, and line 9 is indented as a part of it
+> one in a list of parameters
+line 3: a ) too many, here or before: f, which begins on line 3, ends at column
+26 of line 3, and more of it follows
+> one that another, missing further down, makes up for
+line 6: (if x (then (nop) x)) is not a definition: f, which begins on line 3,
+ends at column 11 of line 5, and line 6 is indented as a part of it
+  in (when x (nop) x)
+> numbers in hex as others write them, and in binary
+line 4: f: 0x1f is not defined: it is written #x1f
+  in (+ n 0x1f)
+  in (+ flags (+ n 0x1f))
+> a binary number with a digit of another kind
+line 3: #b takes the digits 0 and 1
+> a field read from the variable
+line 4: f: p.y is not defined: (pt.y p) is the field
+> and a field that there isn't
+line 4: f: p.z is not defined: p is of type (@ pt), which has the fields x and y
+> an operator of other languages
+line 3: f: && is not defined: schwa has (and a b)
+  in (&& a (! 1))
+  in (if (&& a (! 1)) 1 2)
+> a word for no place of other languages
+line 3: f: null is not defined: schwa has none, of a (@? x)
+  in (= p null)
+> the frame, as one that gives memory
+line 4: f: frame is not defined: schwa has (frame-new type count) for what
+lasts a frame
+  in (mem-alloc frame (mem-room 4 (size-of f64)))
+  in ((@ f64) (mem-alloc frame (mem-room 4 (size-of f64))))
+> a part of string-of by itself
+line 4: f: str is not a function: (str x) is a part of a string-of, and a
+string that is written out is one by itself
+  in (str s)
+  in (if c (str s) "-")
+> a vector read from a place of floats
+line 3: f: v128.load takes (@ v128), and is given (@ f32): ((@ f32x4) p) is the
+place of a vector there, which ^ reads and sets
+  in (f32x4.load (+ row 4))
+> a row of numbers, of the type of a place
+line 3: a number written out is no place: numbers in a row are (data row f64
+...)
+> an or of two places
+line 3: f: if: its branches are i32 and (@? str): (or a b) is 1 or 0, and
+(some-or a b) is the place a, or b where a is none
+  in (if c (or a b) b)
+> a list gone along by a name that a test gave
+line 5: f: g wants (@ grace), has (@? grace): a test found next to be a place
+here, and g is that variable, and (while-some (g next step) ...) goes on until
+there is none
+  in (set! g (grace.next g))
+  in (if-some (g next) (then (set! g (grace.next g)) 1) (else 0))
+> strings joined that the code works out
+line 3: f: str+: a part isn't known as the module is built, which is a string
+or a whole number: string-of joins what the code works out
+  in (str+ "a " name)
+> a float in a string
+line 3: f: sb-str wants (@ str), has f64: (fixed-string x digits), of (ggg
+decimal), is a float as a string
+  in (sb-str it)
+  in (begin (sb-begin) (sb-str it) (sb-str it) (sb-end))
+> a constant whose number has a type
+line 3: (f64 1.5) has a type, and a constant's number has none: it is of the
+type that it is used as
+> a test's name written as a string
+line 3: it is (test name form ...), and its name is a symbol, no string
+> two results as the code gives them
+line 3: (func f64 -> (values f64 f64)) is not a type: several results are a
+list, (f64 f64)
+> and in a function's head
+line 3: (values f64 f64) is not a type: several results are a list, (f64 f64)
+> and in a row
+line 3: several results are a list, -> (f64 f64)
+> a function's type by the form of its value
+line 4: (function thread-body) is not a type: thread-body by itself is the type
+> a result that the head doesn't say
+line 3: f: the function: a value of type f64 is left unused: drop it, or say ->
+f64 after the parameters
+> which of a let's forms leaves a value
+line 8: f: a body: a value of type f64 is left unused (drop it)
+  in (half b)
+  in (let ((b (* a 2.0)) (c 1)) (inc! c) (half b) (inc! c))
 > an export of a name that is not defined
 line 3: the export "example" names example!, which is not defined here: is the
 library that defines it imported?
@@ -1482,7 +1650,7 @@ line 5: f: seal is not defined
 line 5: f: faster is not defined
   in (faster x)
 > no help: a field of one letter, which is near to every other
-line 5: f: foe.vx is not defined
+line 5: f: foe.vx is not defined: foe has the fields x and y
   in (foe.vx e)
 > a letter that is missing inside a name of five
 line 4: f: indx is not defined: the nearest name is index
@@ -1681,9 +1849,26 @@ line 5: f: str-len is not defined: the nearest name is b:str-len
 line 1: (ggg base) doesn't export nothing-here
 > two prefixes, of names that are two
 taken
-> a name that an import gives
-line 3: str-len is imported from (ggg base), and can't be defined: import
-(except (ggg base) str-len), or (only (ggg base) name ...)
+> a name that an import gives: the file's own goes before it
+taken
+> in all of the file, and so not before it is defined
+line 3: str-len is not defined: it is defined further down, on line 4
+  in (+ str-len 1)
+> a layout's goes with its fields: those of the library's are not there
+line 6: g: vec.data is not defined: (ggg vec) exports it
+  in (vec.data v)
+  in (i32 (vec.data v))
+> and an import that names it does not give way
+line 4: str-len is imported from (ggg base), and can't be defined: (only (ggg
+base) ...) names it
+> a name that two imports give, which nothing uses
+taken
+> and which a function calls
+line 4: f: kit-area is not defined: (tests fixtures kit) and (tests compile lib
+kit) both export it: import (except (tests compile lib kit) kit-area)
+  in (kit-area 1.0)
+> and which an import names, that goes before
+taken
 > a place moved by a number with a fraction
 line 5: f: +: a place moves by a whole number of things, and this number has a
 fraction: (i32 ...) drops it
@@ -1733,3 +1918,5 @@ number times that
   in (size-of spot 4)
 > and as it is written
 taken
+> what is no number has no name
+line 3: nan is not defined: schwa has (/ 0.0 0.0)

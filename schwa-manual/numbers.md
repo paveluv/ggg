@@ -66,6 +66,21 @@ bits on every engine. Neither costs an app a byte until it calls them.
   so is -1 to an endless one, where JavaScript says NaN. Of f32s,
   `ln`, `log2`, `log10`, `exp`, `pow` are the f64's rounded, and a
   GPU's own in a shader.
+- **Hyperbolic**: `sinh-f64`, `cosh-f64` and `tanh-f64` are of
+  `ggg/hyperbolic`, a library of its own. The worst of 60,000 numbers
+  each is 0.54, 0.52 and 0.55 ulps off (V8's 1.63, 1.20 and 1.96), and
+  they are of the same bits everywhere too. Each works out e^x and e^-x
+  in two doubles, by `(exp-parts-f64 x)` of `ggg/math`, which gives h, l
+  and e: e^x is (h + l) 2^e.
+- **Random**: `(random)`, an f32 from 0 up to 1, and `(random-in lo
+  hi)`; `(random-normal)`, an f64 of the normal distribution, of a mean
+  of 0 and a deviation of 1: `(+ mean (* deviation (random-normal)))`.
+  `(rng-seed! 7)` plays the same numbers again, the same bits on every
+  engine.
+- **What is no number** has no name, and nor has the endless: `(const
+  nan (/ 0.0 0.0))` and `(const endless (/ 1.0 0.0))` make them, and a
+  `data` takes `(/ 0.0 0.0)` as it takes any number. `(!= x x)` is
+  whether x is none: nothing is equal to it, itself neither.
 - **How fast**, ns a call of a million random numbers, by Node and
   natively: sin or cos of angles up to 1000 7.9 and 6.3 (4.6 and 3.6
   of angles in order), `sin-cos-f64` 6.4 and 6.9, `tan-f64` 11.5 and
@@ -96,4 +111,5 @@ bits on every engine. Neither costs an app a byte until it calls them.
   (`sin-cos-f64` 1.7), `tan-f64` 1.8, `atan2-f64` 1.6, `asin-f64` and
   `acos-f64` 0.6, `atan-f64` 1.1, `exp-f64` 0.9, a logarithm 2.0 (1.5
   of it a table that the three and `pow-f64` share), `pow-f64` 3.6,
-  `fma-f64` 1.7, all thirteen 13.0 (fdlibm's ways took 9.2).
+  `fma-f64` 1.7, all thirteen 13.0 (fdlibm's ways took 9.2);
+  `sinh-f64` 1.1, `cosh-f64` 1.0, `tanh-f64` 2.9, `random-normal` 3.6.

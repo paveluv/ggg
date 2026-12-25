@@ -27,7 +27,7 @@
           ln-f64 log2-f64 log10-f64 exp-f64 pow-f64 sin-f64 cos-f64
           sin-cos-f64 tan-f64 asin-f64 acos-f64 atan-f64 atan2-f64
           exp-f64x2 sin-cos-f64x2 fma-f64 fma-f64x2 mul-high-u64
-          rng-seed! random random-in))
+          exp-parts-f64 rng-seed! random random-in random-normal))
 
 (const pi 3.141592653589793)
 (const tau (* 2 pi))
@@ -1015,6 +1015,20 @@
         (float-of (+ (bits-of y) e))
         (exp-far x y e))))
 
+;; e^x as (h + l) 2^e, of |x| up to 1400: h from 0.99 to 2 is the sum
+;; rounded, and l what that left, so that the two are within some 2^-58
+;; of it. For what is made of e^x, whose own error would else be added
+;; to (ggg/hyperbolic.schwa).
+(func (exp-parts-f64 [x f64]) -> (f64 f64 i32)
+  (let ([(t r) (exp-reduce x)]
+        [n (bits-of t)]
+        [th (exp-table exp-hi n)]
+        [p (+ r (* (* r r) (+ 0.5 (* r (exp-poly r)))))]
+        [rest (+ (exp-table exp-lo n) (* th p))]
+        [h (+ th rest)])
+    (values h (+ (- th h) rest)
+            (i32.wrap_i64 (shr (shl n exp-shift) 52)))))
+
 ;; Of two lanes, each as exp-f64 gives it, to the bit.
 (func (exp-f64x2 [x f64x2]) -> f64x2
   (if (i64x2.all_true (< (abs x) 708.0))
@@ -1234,3 +1248,16 @@
 
 (func inline (random-in [lo f32] [hi f32]) -> f32
   (+ lo (* (- hi lo) (random))))
+
+;; A number of the normal distribution, of a mean of 0 and a deviation of
+;; 1, by Box and Muller's way: the angle first, and then how far. (The
+;; other way round, a far one's angle would follow from how far it is, as
+;; the generator's next number is 48271 times this one.) Both are of all
+;; the state's 31 bits, over 0 and below 1, so that the farthest is 6.5.
+(func (random-normal) -> f64
+  (let ([turn (* tau (random-open))])
+    (* (sqrt (* -2.0 (ln-f64 (random-open)))) (cos-f64 turn))))
+
+(func (random-open) -> f64
+  (set! rng-state (rem (* rng-state 48271) 2147483647))
+  (/ (f64 rng-state) 2147483647.0))

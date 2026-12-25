@@ -14,12 +14,15 @@ No collector. Three kinds, cheapest first:
 - **A frame's**: `(frame-alloc n)`: a bump of a pointer, all taken back
   when the next frame begins (`string-of` uses it). A program of the
   command line has one frame for all it does: what it builds there in
-  a loop it takes back, `(let ([mark (frame-mark)]) ... (frame-back!
-  mark))`, keeping what lasts elsewhere: `(str-make who (str-span s))` is
-  a copy of a string, in memory from `who`, freed by `(heap-free (i32 s)
-  (str-room (str-len s)))`. A frame used up traps in
-  `frame-used-up`, and a heap that can't grow in `memory-used-up`, so
-  that the trace says which.
+  a loop it takes back, `(with-frame body ...)`, which has no value, or
+  `(let ([mark (frame-mark)]) ... (frame-back! mark))`, keeping what
+  lasts elsewhere: `(str-make who (str-span s))` is a copy of a string,
+  in memory from `who`, freed by `(heap-free (i32 s) (str-room (str-len
+  s)))`. A string that is built by hand, `(sb-begin)`, `(sb-str s)`,
+  `(sb-byte b)`, `(sb-int n)` and `(sb-end)`, may be so while others are
+  and while the frame gives memory: what there is of it then moves. A
+  frame used up traps in `frame-used-up`, and a heap that can't grow in
+  `memory-used-up`, so that the trace says which.
 - **The heap** (`ggg/heap.schwa`): `(heap-alloc n)`, `(heap-free at n)`:
   the size is said again on freeing, no header. Both are of addresses,
   so what `mem-new` gave is freed by `(heap-free (i32 p) (size-of
@@ -56,6 +59,7 @@ shot))`, and what comes out of it is a place of that:
 (vec-push! v) (vec-at v i)           ; an (@ shot), for its fields
 (vec-add! foes e) (vec-ref foes i)   ; a number or a place, itself
 (vec-count v) (vec-pop! v) (vec-shorten! v n) (vec-free! v)
+(vec-each (f v) ...)                 ; f the place of each, of none too
 ```
 
 A vector, a map or a text is made as a place that says what it holds, by
@@ -66,6 +70,18 @@ vector's end, or taking from an empty one, is a trap. A vector that is
 all zeros, as one in a buffer is at first, must be begun before anything
 is added to it: if it wasn't, the first push traps. `(vec-i32 v i)` and
 `(vec-push-i32! v x)` are of whole numbers.
+
+`(ggg sort)` puts things in order: `(vec-sort! v (function before
+sooner))` a vector's elements, by a function of two addresses that says
+whether what is at the first goes before what is at the second; `(sort!
+at n (function before sooner))` the n things from a place on; and
+`sort-f64!`, `sort-f32!`, `sort-i32!` and `sort-strs!` numbers and
+strings from the least up. What is equal stays in the order it was.
+
+```scheme
+(func (sooner [a i32] [b i32]) -> i32
+  (< (shot.at ((@ shot) a)) (shot.at ((@ shot) b))))
+```
 
 A vector or a map that grows moves what it holds, so a place in it is
 good only until something is added. `(vec-add! v x)` and `(map-set! m

@@ -109,9 +109,11 @@
   (let ([it x])
     (or (= it value) ...)))
 
-;; (check-near a b eps), in a test: checks that a is within eps of b.
+;; (check-near a b eps), in a test: checks that a is within eps of b. What
+;; check is given besides is what it says of one that fails, and that the
+;; numbers it keeps are a and b, not how far apart they are.
 (macro (check-near a b eps)
-  (check (< (abs (- a b)) eps)))
+  (check (< (abs (- a b)) eps) (check-near a b eps)))
 
 ;;; A place that may be none, (@? shot), is made a place that can't be,
 ;;; (@ shot), by a form that tests it and names what it found: nothing

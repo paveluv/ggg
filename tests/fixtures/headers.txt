@@ -9,13 +9,16 @@ top.schwa:1: the file doesn't begin (library name ...), nor (module name ...)
 > a header that is neither
 top.schwa:1: the file doesn't begin (library name ...), nor (module name ...)
 > a header that names another file
-top.schwa:1: the file's header names (out other), which is not where the file is
+top.schwa:1: the file's header names (out other), which is not where the file
+is: out/other.schwa in the folder that names begin from, and this is top.schwa
 > on the header's own line
-top.schwa:2: the file's header names (out other), which is not where the file is
+top.schwa:2: the file's header names (out other), which is not where the file
+is: out/other.schwa in the folder that names begin from, and this is top.schwa
 > a name that is no list
 top.schwa:1: the file's header names other, which is not where the file is
 > a library imported, whose file names another
-lib.schwa:1: the file's header names (out other), which is not where the file is
+lib.schwa:1: the file's header names (out other), which is not where the file
+is: out/other.schwa in the folder that names begin from, and this is lib.schwa
 > and one whose file has nothing in it
 lib.schwa:1: the file is empty
 > a layer that is no whole number

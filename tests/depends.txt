@@ -105,7 +105,7 @@ recompiled: get-y, get-x
 0
 > (layout p [x i32] [pad i32])
 then get-y no longer builds:
-get-y: p.y is not defined
+get-y: p.y is not defined: p has the fields x and pad
   in (p.y here)
 > (func (get-y) -> i32 0)
 redefined get-y
@@ -116,7 +116,7 @@ begun again: here
 recompiled: get-x
 no longer defined: p.y
 > (p.y here)
-p.y is not defined
+p.y is not defined: p has the fields x and pad
   in (p.y here)
 > (const step 1)
 defined step

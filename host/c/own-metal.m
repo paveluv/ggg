@@ -6,11 +6,13 @@
 // later, when the GPU has it: own_given hands those over, one at a
 // time.
 //
-// Metal does what it is given in the order it was given it, and a
-// buffer's bytes are the host's to write at any time: so before it
-// writes them the host waits for what was given, which read them as
-// they were. A texture's texels, and what is read back, go by the GPU
-// in that order themselves.
+// Metal does what it is given in the order it was given it, and what a
+// module writes to a buffer goes with that: a run given before it is to
+// read what was there before. So the bytes are put in a buffer of the
+// host's, which the GPU copies from when it is so far, and nobody waits.
+// Only where the GPU has nothing left to do does the host write the
+// buffer itself. A texture's texels, and what is read back, go by the
+// GPU in that order too.
 
 #include <math.h>
 #include <png.h>
@@ -147,13 +149,56 @@ uint32_t own_buffer(Layer *of, uint32_t words) {
   return number;
 }
 
+// So many bytes at the most are held for writes that the GPU has not
+// come to: past them the host waits until it has done all.
+enum { WRITES_MOST = 256 << 20 };
+static uint64_t written;        // since the GPU last had nothing to do
+
 void own_write(Layer *of, uint32_t number, uint32_t at, const uint8_t *words,
                uint32_t count) {
   Own *to = gpu_own(of, number);
-  if (!to->buffer || ((uint64_t)at + count) * 4 > to->size) return;
+  uint64_t size = (uint64_t)count * 4;
+  if (!count || !to->buffer || (uint64_t)at * 4 + size > to->size) return;
+  bool idle = gpu_idle();
+  if (!idle && written + size > WRITES_MOST) {
+    gpu_settled();
+    idle = true;
+  }
+  if (idle) {
+    written = 0;
+    memcpy((uint8_t *)to->buffer.contents + (size_t)at * 4, words, size);
+    return;
+  }
+  written += size;
+  @autoreleasepool {
+    id<MTLBuffer> from =
+      [gpu_device newBufferWithBytes:words
+                              length:size
+                             options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> commands = [gpu_queue commandBuffer];
+    id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
+    [copy copyFromBuffer:from
+            sourceOffset:0
+                toBuffer:to->buffer
+       destinationOffset:(NSUInteger)at * 4
+                    size:size];
+    [copy endEncoding];
+    gpu_given(commands);
+    [from release];             // the commands hold it until they are done
+  }
+}
+
+// Reads a buffer's words, once the GPU has done all that it was asked,
+// which is waited for. Returns whether there are such words.
+bool own_take(Layer *of, uint32_t number, uint32_t at, uint32_t words,
+              uint8_t *to) {
+  Own *from = gpu_own(of, number);
+  if (!from->buffer || words < 1
+      || ((uint64_t)at + words) * 4 > from->size) return false;
   gpu_settled();
-  memcpy((uint8_t *)to->buffer.contents + (size_t)at * 4, words,
-         (size_t)count * 4);
+  memcpy(to, (const uint8_t *)from->buffer.contents + (size_t)at * 4,
+         (size_t)words * 4);
+  return true;
 }
 
 // Asks for a buffer's words back, once the GPU has done what it was
@@ -671,7 +716,29 @@ void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
   }
   @autoreleasepool {
     uint32_t grid[4] = { across, down, deep, 0 };
+    uint32_t sizes[SIZES_GROUPS + 3];
+    memcpy(sizes, s->sizes, sizeof sizes);
     id<MTLCommandBuffer> commands = [gpu_queue commandBuffer];
+    // how many groups are run is told as the buffer has it by then: the
+    // GPU copies it among the host's words for the shader, first
+    Own *said = counts ? gpu_own(of, counts) : NULL;
+    if (said && (!said->buffer || ((uint64_t)at + 3) * 4 > said->size)) {
+      said = NULL;
+    }
+    id<MTLBuffer> told = nil;
+    if (said) {
+      told = [[gpu_device newBufferWithBytes:sizes
+                                      length:sizeof sizes
+                                     options:MTLResourceStorageModeShared]
+               autorelease];
+      id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
+      [copy copyFromBuffer:said->buffer
+              sourceOffset:(NSUInteger)at * 4
+                  toBuffer:told
+         destinationOffset:SIZES_GROUPS * 4
+                      size:12];
+      [copy endEncoding];
+    }
     id<MTLComputeCommandEncoder> pass = [commands computeCommandEncoder];
     [pass setComputePipelineState:s->compute];
     for (int k = 0; k < s->nmemories; k++) {
@@ -691,14 +758,8 @@ void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
     MTLSize group = MTLSizeMake(s->group[0] ? s->group[0] : 1,
                                 s->group[1] ? s->group[1] : 1,
                                 s->group[2] ? s->group[2] : 1);
-    uint32_t sizes[SIZES_GROUPS + 3];
-    memcpy(sizes, s->sizes, sizeof sizes);
-    Own *said = counts ? gpu_own(of, counts) : NULL;
-    if (said && said->buffer && ((uint64_t)at + 3) * 4 <= said->size) {
-      // how many groups are run is told as the buffer has it now
-      memcpy(sizes + SIZES_GROUPS,
-             (const uint8_t *)said->buffer.contents + (size_t)at * 4, 12);
-      [pass setBytes:sizes length:sizeof sizes atIndex:SIZES_BUFFER];
+    if (said) {
+      [pass setBuffer:told offset:0 atIndex:SIZES_BUFFER];
       [pass dispatchThreadgroupsWithIndirectBuffer:said->buffer
                               indirectBufferOffset:(NSUInteger)at * 4
                              threadsPerThreadgroup:group];

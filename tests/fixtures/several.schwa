@@ -4,7 +4,7 @@
 ;;; (tests/compile.sh).
 
 (module (tests fixtures several)
-  (import (ggg base)))
+  (import (ggg base) (only (ggg base) str-len)))
 
 ;; in a body
 (func (half [x i32]) -> i32
@@ -24,7 +24,7 @@
 ;; in a variable's first value
 (var count i32 (+ 1 frob))
 
-;; a name that an import gives
+;; a name that an import names
 (func (str-len [s i32]) -> i32 s)
 
 ;; in a function that nothing calls

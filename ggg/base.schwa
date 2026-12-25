@@ -15,9 +15,10 @@
   (layer 0) (uninterruptible)
   (import (ggg heap))
   (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
-          frame-mark frame-back! frame-spare-free!
+          frame-mark frame-back! with-frame frame-spare-free!
           str-len str-byte str-bytes str-room str-span str=? str-is?
           str-must-be-set str-make char-at bytes-hash digits-at digits-most
+          str-find str-find-last
           sb-begin sb-byte sb-str sb-int sb-end string-of))
 
 ;;; ---------------------------------------------------------------- the frame
@@ -74,6 +75,15 @@
     (when (or (< mark frame-from) (> mark frame-top)) (no-such-mark))
     (frame-unset! mark))
   (set! frame-top mark))
+
+;; (with-frame body ...) takes back what its body took of the frame: for
+;; the turns of a loop, or a part of a long run. What the body makes there
+;; is gone after it, and it has no value. A jump out of it (break, a
+;; return) takes nothing back.
+(macro (with-frame body ...)
+  (let ([mark (frame-mark)])
+    body ...
+    (frame-back! mark)))
 
 ;;; In a module that is built with `checks`, for tests (heap.schwa), what
 ;;; the frame hands out, and what it takes back, is filled with #x7f; and
@@ -341,26 +351,121 @@
       (set! h (* (bit-xor h (^ (+ bytes i))) 16777619)))
     h))
 
-;;; A string is built at the frame's top, and so lasts the frame. Between
-;;; sb-begin and sb-end nothing else may ask the frame for memory, nor
-;;; begin a string: string-of, below, sees to that itself.
+;; Where a string is in another, `from` its byte of that number on: the
+;; number of the byte that it begins at, or -1. "" is wherever it is
+;; looked for.
+(func (str-find [s (@ str)] [what (@ str)] [from i32]) -> i32
+  (str-must-be-set s)
+  (str-must-be-set what)
+  (for (i (max from 0) (+ (- (str-len s) (str-len what)) 1))
+    (when (str-is? what (+ (str-bytes s) i) (str-len what)) (return i)))
+  -1)
 
-(var sb-at i32 0)                       ; the string being built
+;; Where it is last: the end of a path from its last slash on is
+;; (let ([k (+ (str-find-last path "/") 1)])
+;;   (str-make who (+ (str-bytes path) k) (- (str-len path) k))).
+(func (str-find-last [s (@ str)] [what (@ str)]) -> i32
+  (str-must-be-set s)
+  (str-must-be-set what)
+  (for (i (- (str-len s) (str-len what)) -1 -1)
+    (when (str-is? what (+ (str-bytes s) i) (str-len what)) (return i)))
+  -1)
 
+;;; A string is built at the frame's top, and so lasts the frame.
+;;; Between sb-begin and sb-end what is called may ask the frame for
+;;; memory, or build a string itself: then the frame's top is not where
+;;; this one ended, and what there is of it is moved to go on there. So
+;;; that costs the frame its bytes once more; string-of, below, works
+;;; out all its parts before it begins.
+
+(var sb-at i32 0)                       ; the string being built, or 0
+(var sb-top i32 0)                      ; where its bytes end
+(var sb-outer i32 0)                    ; what is kept of the one that
+                                        ; was being built as it began, 0
+                                        ; if none was: the three of it
+
+;; One that was begun and never ended, as where a function returned
+;; between, is no more once the frame has taken its bytes back.
 (func (sb-begin)
-  (set! sb-at (frame-alloc 4)))
+  (let ([outer 0])
+    (when (<u (- sb-at (i32 frame-from)) (- frame-top frame-from))
+      (set! outer (frame-alloc 12))
+      (let ([kept ((@ i32) outer)])
+        (set! (^ kept) sb-at)
+        (set! (^ (+ kept 1)) sb-top)
+        (set! (^ (+ kept 2)) sb-outer)))
+    (set! sb-outer outer)
+    (set! sb-at (frame-alloc 4))
+    (set! sb-top (i32 frame-top))))
+
+;; Before more of it is written: at the frame's top.
+(func inline (sb-go-on!)
+  (when (!= (i32 frame-top) sb-top) (sb-move!)))
+
+(func (sb-move!)
+  (let ([n (- sb-top sb-at)]
+        [at (frame-alloc n)])
+    (memory.copy ((@ u8) at) ((@ u8) sb-at) n)
+    (set! sb-at at)))
+
+;; After it: that is where it ends.
+(func inline (sb-ends!)
+  (set! sb-top (i32 frame-top)))
 
 (func (sb-byte [b i32])
+  (sb-go-on!)
   (when (>= frame-top frame-end) (frame-used-up))
   (i32.store8 frame-top b)
-  (inc! frame-top))
+  (inc! frame-top)
+  (sb-ends!))
 
 (func (sb-str [s (@ str)])
   (str-must-be-set s)
+  (sb-go-on!)
   (let ([n (str-len s)])
     (when (>u n (- frame-end frame-top)) (frame-used-up))
     (memory.copy frame-top (str-bytes s) n)
-    (inc! frame-top n)))
+    (inc! frame-top n))
+  (sb-ends!))
+
+;; Adds a character by its code, in UTF-8: what is no character's code
+;; is U+FFFD.
+(func (sb-char [c i32])
+  (when (or (>u c #x10ffff) (= (shr c 11) #x1b)) (set! c #xfffd))
+  (cond
+    [(< c #x80) (sb-byte c)]
+    [else
+     (cond
+       [(< c #x800) (sb-byte (bit-or #xc0 (shr c 6)))]
+       [else
+        (cond
+          [(< c #x10000) (sb-byte (bit-or #xe0 (shr c 12)))]
+          [else (sb-byte (bit-or #xf0 (shr c 18)))
+                (sb-byte (bit-or #x80 (bit-and (shr c 12) 63)))])
+        (sb-byte (bit-or #x80 (bit-and (shr c 6) 63)))])
+     (sb-byte (bit-or #x80 (bit-and c 63)))]))
+
+;; How many characters a string has: its bytes but for those that go on
+;; with one.
+(func (str-chars [s (@ str)]) -> i32
+  (let ([n 0])
+    (for (i 0 (str-len s))
+      (when (!= (bit-and (str-byte s i) #xc0) #x80) (inc! n)))
+    n))
+
+;; Adds a string to the left or the right of `width` characters, blanks
+;; in the rest; one that is longer as it is.
+(func (sb-left [s (@ str)] [width i32])
+  (sb-str s)
+  (sb-blanks (- width (str-chars s))))
+
+(func (sb-right [s (@ str)] [width i32])
+  (str-must-be-set s)
+  (sb-blanks (- width (str-chars s)))
+  (sb-str s))
+
+(func (sb-blanks [n i32])
+  (for (i 0 n) (sb-byte 32)))
 
 ;; The most digits that a number has in decimal: an i64's, without its
 ;; sign.
@@ -394,22 +499,45 @@
   (when (< n 0)
     (sb-byte 45)
     (set! n (- 0 n)))
+  (sb-go-on!)
   (when (> (+ frame-top digits-most) frame-end) (frame-used-up))
   (inc! frame-top (digits-at (i64-u n) frame-top))
+  (sb-ends!)
   ;; where the digits were worked out is not handed out
   (when (built-for? checks)
     (mem-unset! frame-top (min digits-most (- frame-end frame-top)))))
 
-;; Returns the string built since sb-begin.
+;; The same to the right of `width` places.
+(func (sb-int-right [n i32] [width i32])
+  (let ([left (if (< n 0) (- 0 n) n)]
+        [places (if (< n 0) 2 1)])
+    (while (>=u left 10)
+      (set! left (/u left 10))
+      (inc! places))
+    (sb-blanks (- width places))
+    (sb-int n)))
+
+;; Returns the string built since sb-begin. One that was being built then
+;; is so again.
 (func (sb-end) -> (@ str)
-  (i32.store ((@ i32) sb-at) (- (i32 frame-top) sb-at 4))
-  ((@ str) sb-at))
+  (let ([s ((@ str) sb-at)]
+        [outer sb-outer])
+    (set! (str-len s) (- sb-top sb-at 4))
+    (set! sb-at 0)
+    (when outer
+      (let ([kept ((@ i32) outer)])
+        (set! sb-at (^ kept))
+        (set! sb-top (^ (+ kept 1)))
+        (set! sb-outer (^ (+ kept 2)))))
+    s))
 
 ;; (string-of part ...) returns a string that lasts the frame, made of
-;; its parts: "text" as it is, (int n) a whole number in decimal, and
-;; (str s) a string. Every part is worked out, in the order written,
-;; before the string is begun: so a part may be a call of what builds a
-;; string itself, or takes the frame's memory some other way.
+;; its parts: "text" as it is, or any string; (int n) a whole number in
+;; decimal, and (int n width) one to the right of so many places; (str s)
+;; a string, (left s width) and (right s width) one at the left or the
+;; right of so many characters; and (chr c) a character by its code.
+;; Every part is worked out, in the order written, before the string is
+;; begun.
 (macro (string-of part ...)
   (string-parts (part ...) ()))
 
@@ -424,9 +552,21 @@
   [(string-parts (('int n) part ...) (step ...))
    (let ([it n])
      (string-parts (part ...) (step ... (sb-int it))))]
+  [(string-parts (('int n width) part ...) (step ...))
+   (let ([it n] [wide width])
+     (string-parts (part ...) (step ... (sb-int-right it wide))))]
   [(string-parts (('str s) part ...) (step ...))
    (let ([it s])
      (string-parts (part ...) (step ... (sb-str it))))]
+  [(string-parts (('left s width) part ...) (step ...))
+   (let ([it s] [wide width])
+     (string-parts (part ...) (step ... (sb-left it wide))))]
+  [(string-parts (('right s width) part ...) (step ...))
+   (let ([it s] [wide width])
+     (string-parts (part ...) (step ... (sb-right it wide))))]
+  [(string-parts (('chr c) part ...) (step ...))
+   (let ([it c])
+     (string-parts (part ...) (step ... (sb-char it))))]
   [(string-parts (text part ...) (step ...))
    (let ([it text])
      (string-parts (part ...) (step ... (sb-str it))))])
