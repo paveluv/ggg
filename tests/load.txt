@@ -301,7 +301,6 @@ then gloss no longer builds:
 gloss doesn't have its hook's signature
 > :load (out load paint)
 out/load/paint.schwa:8: coat!: coat is not defined: the nearest name is coats
-  in (set! coat (+ coat 1))
   in (inc! coat)
 > (coat!)
 4
