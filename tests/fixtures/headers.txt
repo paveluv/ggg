@@ -159,14 +159,13 @@ value, which may be one that can be stopped
 > an inline function of one has no loop
 top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
 uninterruptible
-  in (loop continue (inc! n) (when (> n 100) (return n)) (br continue))
-  in (block break (loop continue (inc! n) (when (> n 100) (return n)) (br
-continue)))
+  in (forever (inc! n) (when (> n 100) (return n)))
+  in (with-it n)
 > nor one that is for any type
 top.schwa:4: f: with-it is inline and has a loop, which can be stopped: LIB is
 uninterruptible
-  in (loop continue (if (< n 100) (then (inc! n) (br continue))))
-  in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
+  in (while (< n 100) (inc! n))
+  in (with-it there n)
 > nor does it go round by calling itself last
 top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
 uninterruptible
@@ -177,8 +176,8 @@ taken
 > and one with a loop is not written out where it can be stopped
 top.schwa:3: f: up is written out and has a loop, which can be stopped: LIB is
 uninterruptible
-  in (loop continue (if (< n 100) (then (inc! n) (br continue))))
-  in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
+  in (while (< n 100) (inc! n))
+  in (inline up n)
 > its hook is given its body by a library that says the word too
 top.schwa:3: filled is a hook of LIB, which is uninterruptible, and NAME isn't
 > as here
