@@ -578,7 +578,7 @@
     (fluid-let ([*cur-fn* f] [*cur-forms* '()] [*lazy-ok* #t] [*locals* '()]
                 [*local-names* (make-eq-hashtable)] [*labels* '()]
                 [*rethrow* #f] [*refs* '()] [*code-lib* #f]
-                [*inlining* '()] [*around* '()] [*inline-exit* #f])
+                [*inlining* '()] [*inline-exit* #f])
       (let* ([n (ex form '() #f)] [t (node-type n)])
         (cond [(eq? t 'lit) (default-type (lit-value n))]
               [(eq? t 'str) 'i32]
@@ -681,7 +681,8 @@
   (memory-back!))
 
 (define (build-statement! form)
-  (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
+  (fluid-let ([*inline-writes* (make-eq-hashtable)]
+              [*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))

@@ -244,9 +244,8 @@
 (expose "left-as-it-is-by-hand" left-as-it-is-by-hand)
 (expose "settled" settled)
 (expose "settled-by-hand" settled-by-hand)
-;; loops in loops: a `for` is written with its body in four places, and
-;; what the body sets is looked for in one of them. In all, there would
-;; be a million of the innermost to go through, and no memory for them
+;; The compiler follows just the selected width and stride, even when
+;; an inline call supplies a constant to ten nested loops.
 (func inline (rounds [n i32]) -> i32
   (let ([count 0])
     (for (a 0 n) (for (b 0 n) (for (c 0 n) (for (d 0 n) (for (e 0 n)

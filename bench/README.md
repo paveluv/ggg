@@ -210,17 +210,13 @@ The compiler is 339,523 bytes before and 339,801 after, 278 more.
    is what the f32's instruction gives; a vector's lane by lane, of
    `+ - * /` of lanes of 32 or 64 bits and of the operators on bits;
    not where the instruction would trap, nor where a NaN is in it. And
-   before the body of an inline call is written out, the compiler reads
-   it, its macros written out, for a `set!`, a `local.tee` or a jump
-   back to a loop that names a parameter, or for the function's own
-   name, which goes round (`params-set`): a number given to a parameter
-   that none of those names is known in the body, and so an operator of
-   it and another constant is one constant, and an `if` or a `case` of
-   it is the branch that it takes. Should the compiler set one that it
-   took for unset, it stops, and says so. Not in what must be known
-   (`unroll`, `static-assert`): the compiler in schwa expands every
-   inline function alone as well, to find its mistakes, and there it
-   is given no number. Not what a call leaves, still (`stays!`).
+   an inline call can use a constant operand in its arithmetic and
+   branch tests. A write to the parameter invalidates those choices.
+   The compiler used to scan the macro-expanded source to guess which
+   parameters might change. It now observes the resolved writes. See
+   [the compiler comparison](../SCHWA-CHANGES.md). Compile-time
+   requirements such as `unroll` and `static-assert` still apply to the
+   function on its own, before any arguments are supplied.
 
    smooth4's width `(- e1 e0)` is the vector `(f32x4 0.5)` now, and
    smooth-inline's `(f32.sub 0.75 0.25)` is 0.5. `why/smooth4-pmin` is

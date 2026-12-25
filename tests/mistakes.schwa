@@ -3040,3 +3040,47 @@
 ;;; an update does not turn a slot holding a place into a number
 (buffer a (@? i32) 2)
 (func (f [i i32]) (inc! (i32.load (+ a i))))
+;;; a known zero step after another inline call sets its own step
+(macro (itself x) x)
+(func inline (walk [s i32] [m i32])
+  (when m (set! (itself s) 1))
+  (for (i 0 1 s) (nop)))
+(func (f) (walk 1 1) (walk 0 0))
+;;; a known zero step before another inline call sets its own step
+(macro (itself x) x)
+(func inline (walk [s i32] [m i32])
+  (when m (set! (itself s) 1))
+  (for (i 0 1 s) (nop)))
+(func (f) (walk 0 0) (walk 1 1))
+;;; an inline retry that reaches another call of the same function
+(buffer dummy i32 1)
+(func inline (walk [s i32] [m i32])
+  (when m (set! s 1))
+  (for (i 0 1 s) (nop)))
+(func inline (outer [n i32] [v (@ T)])
+  (any T)
+  (loop top
+    (if (= n 0) (walk 0 0) (walk 1 1))
+    (when n (br top n 0))))
+(func (f) (outer 1 dummy))
+;;; a recursive call can keep a branch that another caller skips
+(func inline (gate) -> i32
+  (type-is? (outer 0) i64))
+(func inline (outer [s i32]) -> i32
+  (when (gate) (inc! s))
+  (for (i 0 1 s) (nop))
+  s)
+(func (f) -> i32 (drop (gate)) (outer 0))
+;;; a separate caller cannot hide a zero step by blocking inlining
+(func inline (gate) -> i32
+  (type-is? (outer 0) i64))
+(func inline (outer [s i32]) -> i32
+  (when (gate) (inc! s))
+  (for (i 0 1 s) (nop))
+  s)
+(func (f) -> i32 (outer 0))
+;;; a collision of inline write hashes cannot hide a zero step
+(func inline (walk [s i32] [m i32])
+  (when m (set! s 1))
+  (for (i 0 1 s) (nop)))
+(func (f) (walk 1 -29791) (walk 0 0))

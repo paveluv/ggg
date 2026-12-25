@@ -193,10 +193,10 @@
 ;;; number may be a read of a parameter that borrowed the number, and
 ;;; one that reads a variable may be a read of a let's variable that
 ;;; borrowed that one: then `other` is what the borrower is known by,
-;;; less than 0, and the first such has in `count` how many read it,
-;;; and in `b` when the borrower was last set (expand.schwa,
-;;; number-read). Nothing reads those of an instruction of either shape
-;;; afterwards.
+;;; less than 0. On the original constant, `other` holds the parameter
+;;; index plus one during expansion. Its final read count is in `count`.
+;;; A borrowed variable keeps its last write in `b` (expand.schwa,
+;;; number-read). These fields never appear in the encoded instruction.
 ;;;
 ;;; `args` is a row of the instructions that work out its operands,
 ;;; which are written before it: the compiler makes an instruction with

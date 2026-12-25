@@ -1217,10 +1217,6 @@
   [param-sets i32]                      ; the same count for each
                                         ; parameter, a word each, of the
                                         ; code as it was last made
-  [may-set i32]                         ; which of its parameters its
-                                        ; body may set, a bit each, as
-  [asked i32]                           ; it was found when `c-seq` was
-                                        ; this (params-set)
   [refs (vec i32)]                      ; the definitions it names
   [anys i32]                            ; the types that it is written
                                         ; for any of, the names of its
@@ -1245,10 +1241,6 @@
   [type i32]                            ; its type's number in the module
   [attended i32]                        ; it looks for the host's
                                         ; attention as it is come into
-  [told i32]                            ; the parameters that its body
-                                        ; was found to set as a call was
-                                        ; written out, a bit each
-                                        ; (written-out)
   ;; in a session
   [hooked i32]                          ; it was declared a hook, filled
                                         ; or not

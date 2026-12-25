@@ -115,9 +115,10 @@ found, each time in V8, the least of 15 or 21 runs:
   two variables, which V8 did at every turn: smoothstep four at a time
   by `pmin` and `pmax` was 38.7 ms, and is 32.9 now that the compiler
   works it out (2026-12-11, the two timed against each other on one
-  CPU), the time of the width worked out by hand. A body that sets the
-  parameter, even once, has a variable of it, and nothing of it is
-  worked out; nor of what a call leaves.
+  CPU), the time of the width worked out by hand. A write to the
+  parameter requires a local. A write to a shadowing binding, a value
+  carried by a block exit or a write in a skipped branch leaves the
+  constant available. A call result still stays where it is used.
 - **On a core that another thread shares, an instruction counts.**
   `(f32x4.load (+ ((@ f32x4) xs) j))` added the buffer's address to
   the count shifted at each load, until the address went into the

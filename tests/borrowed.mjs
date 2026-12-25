@@ -11,6 +11,7 @@
 // be the same bytes: their variables, and their code. The first pair
 // is held to the bytes themselves besides, and so is a let where an
 // operand is wanted, which is its body there and no block.
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const path = process.argv[2];
@@ -87,6 +88,18 @@ held('end-of', '00 20 00 20 01 41 10 74 6a 0b');
 // one i32; then a, the let's b set to a * 3 and kept on the stack, b,
 // b + b, add, and the end: no block around the let
 held('let-in-sum', '01 01 7f 20 00 20 00 41 03 6c 22 01 20 01 6a 6a 0b');
+
+// Check meaning independently of the bodies used for byte comparison.
+const run = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+for (const x of [-2147483648, -5, 0, 1, 2147483647]) {
+  assert.equal(run.shadowed(x), (50 + x) | 0);
+  assert.equal(run.carried(x), x ? 56 : 49);
+  assert.equal(run.changed(x), (25 + Math.imul(x + 2, x + 2) + x) | 0);
+}
+assert.equal(run.jumped(), 10);
+assert.equal(run.mixed(), 113);
+assert.equal(run['wide-call'](), 53);
+assert.deepEqual(run.restarted(), [14, 28]);
 
 console.log(`a call that is written out costs what its body does, where ` +
             `its operands are variables or numbers, and a let's variable ` +

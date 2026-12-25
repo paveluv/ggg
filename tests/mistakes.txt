@@ -1972,3 +1972,27 @@ line 4: f: cup.n is given as its struct is made, and not set
 line 4: f: i32.store takes (@ i32), and is given (@ (@? i32)): ^ sets it, and
 ((@ i32) p) says that it holds a number
   in (inc! (i32.load (+ a i)))
+> a known zero step after another inline call sets its own step
+line 7: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (walk 0 0)
+> a known zero step before another inline call sets its own step
+line 7: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (walk 0 0)
+> an inline retry that reaches another call of the same function
+line 12: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (walk 0 0)
+> a recursive call can keep a branch that another caller skips
+line 9: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (outer 0)
+> a separate caller cannot hide a zero step by blocking inlining
+line 9: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (outer 0)
+> a collision of inline write hashes cannot hide a zero step
+line 6: f: for: a step of 0 never comes to the end
+  in (for (i 0 1 s) (nop))
+  in (walk 0 0)

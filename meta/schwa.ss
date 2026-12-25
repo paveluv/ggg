@@ -2054,9 +2054,9 @@
 
 (define (set-of! w)
   (cond
-    ;; a number that the body was told it could know: the body is
-    ;; written out again, with a variable for it (written-out)
-    [(fixed-number? w) ((vector-ref *inline-again* 4) w)]
+    ;; A constant parameter carries its index, including through an alias.
+    [(let ([n (number-named w)]) (and n (vector-ref n 1)))
+     => (lambda (slot) ((vector-ref *inline-again* 4) slot))]
     [else
      (set! *set-clock* (+ *set-clock* 1))
      (hashtable-set! *last-set* w *set-clock*)
@@ -2920,18 +2920,14 @@
 ;;; next that reads it has its own, so that what names it in the body
 ;;; is one parameter's.
 ;;;
-;;; An operand that is a number written out is borrowed too: the
-;;; parameter is no variable then, and where the body reads it the
-;;; number is written again. Such a parameter is known by a name that
-;;; is no variable's, and every read of it is one form, the same
-;;; wherever it is in the code, which is how a read is told from the
-;;; same number written elsewhere; the reads are counted. So a body
-;;; that sets the parameter is mended as it is of a variable; and so is
-;;; one that reads a number so often, or so long a number, that it
-;;; would be fewer bytes read from a variable (dearer?). To the body it
-;;; is a variable all the while: no code is chosen by it as the module
-;;; is built, and it is no place that is known then.
-;;;
+;;; A parameter given a number can be folded into arithmetic and
+;;; branch tests. Its reads keep the identity of the parameter, even
+;;; through a narrowing alias. If the body writes it, earlier folds
+;;; may already have discarded a branch. Give it a local and expand
+;;; again. Each such retry removes one constant from consideration.
+;;; Once the body is final, a number used often enough to make a
+;;; local cheaper is copied too (reads-in, dearer?).
+
 ;;; A let's variable that is another variable and no more, [b a],
 ;;; borrows as a parameter does: it is known by a name that is no
 ;;; variable's, and every read of it is one form, a read of `a`, the
@@ -2955,14 +2951,8 @@
 ;;; variables by its parameters alone.
 
 (define *inline-fns* (make-eq-hashtable))
-(define *written-out* (make-eq-hashtable)) ; the ones that have been,
-                                        ; each with the parameters that
-                                        ; its body was found to set as a
-                                        ; call was written out, a bit
-                                        ; each
+(define *written-out* (make-eq-hashtable)) ; used by the session
 (define *inlining* '())                 ; the ones being written out
-(define *around* '())                   ; and the blocks around the call
-                                        ; of each, a list each
 (define *inline-exit* #f)               ; (label . function): where a
                                         ; return in one goes
 (define *inline-again* #f)              ; of the one being written out:
@@ -2979,8 +2969,8 @@
                                         ; and of their types, as called;
                                         ; and what leaves the body where
                                         ; it sets a parameter that has a
-                                        ; number known in it: called
-                                        ; with what that is known by
+                                        ; constant value, called with
+                                        ; the parameter index
 
 ;; The lets' variables that have borrowed, the innermost first: each a
 ;; vector of what it is known by, the variable that it borrowed, whether
@@ -3021,22 +3011,15 @@
                                    (> (vector-ref borrowed k) 0))
                               (loop (cdr names) (+ k 1))))))))))
 
-;; What is borrowed by a name that is no variable's, in the function
-;; being expanded: a number that a parameter has, or the variable that
-;; a let's variable has. The name, to what a read of it is and how many
-;; reads there are, a vector, which are counted once the body is written
-;; out (reads-in); and each form that is a read of it, to the name.
+;; A borrower has a name of its own. The first element is what a read
+;; leaves. The second is the parameter index for a constant, otherwise
+;; #f. After expansion a constant's index gives way to its read count.
+;; A third element records a field offset when there is one.
 (define *numbers* (make-eq-hashtable))
 (define *number-names* (make-eq-hashtable))
 
 (define (number-named name) (hashtable-ref *numbers* name #f))
 (define (number-name w) (hashtable-ref *number-names* w #f))
-
-;; The numbers that are known in the body that they are given to, which
-;; never sets the parameter (borrows?).
-(define *fixed-numbers* (make-eq-hashtable))
-
-(define (fixed-number? name) (hashtable-ref *fixed-numbers* name #f))
 
 ;; What reads it: a form of its own each time, known for whose it is.
 (define (number-read name)
@@ -3131,53 +3114,39 @@
 ;; what the parameter is known by then. 1 of a variable: the operand is
 ;; a read of it and no more, and nothing has set it since the clock
 ;; said `since`, which was before the first operand. 3 of a number
-;; written out. And 1 of a read that is known for whose it is, a
-;; number's that a parameter of the caller's borrowed or a let's
-;; variable's: the parameter is known as that is, unless something has
-;; set that since then too, or the variable under it. And 0 if a
-;; parameter before has what this one would: `before` is what was
-;; borrowed so far. A number, or a read of a number that is known, is a
-;; number of the parameter's own, known in the body where the body never
-;; sets it, `fixed`; and a vector is borrowed only then.
-(define (borrows? x since before t fixed)
+;; written out, including a constant passed on by another inline call.
+;; A borrowed local stays borrowed if it has not changed. 4 of a
+;; record within a record (part-borrows?).
+(define (borrows? x since before t k)
   (let-values
       ([(how name)
         (cond
           [(part-borrows? x t since)
            (let ([name (gensym "part")])
              (hashtable-set! *numbers* name
-                             (vector (cadr x) 0 (cadr (caddr x))))
+                             (vector (cadr x) #f (cadr (caddr x))))
              (values 4 name))]
           [(not (and (pair? x)
                      (memq (car x) '(local.get i32.const i64.const
                                                f32.const f64.const
                                                v128.const))))
            (values 0 #f)]
-          ;; a read of a known number is a number, though a call left it
-          ;; (stays!)
-          [(and (number-name x)
-                (or (eq? (car x) 'local.get)
-                    (not (fixed-number? (number-name x)))))
+          [(and (eq? (car x) 'local.get) (number-name x))
            (let ([name (number-name x)])
              (values (if (or (set-since? name since)
-                             (and (eq? (car x) 'local.get)
-                                  (set-since? (cadr x) since)))
+                             (set-since? (cadr x) since))
                          0
                          1)
                      name))]
           [(eq? (car x) 'local.get)
            (values (if (set-since? (cadr x) since) 0 1) (cadr x))]
-          [(or fixed (not (eq? (car x) 'v128.const)))
+          [else
            (let ([name (gensym "number")]
                  [read (list-copy x)])
              (hashtable-delete! *number-names* x)
-             (hashtable-set! *numbers* name (vector read 0))
+             (hashtable-set! *numbers* name (vector read k))
              (hashtable-set! *number-names* read name)
-             (when fixed (hashtable-set! *fixed-numbers* name #t))
-             (values 3 name))]
-          [else
-           (hashtable-delete! *number-names* x)
-           (values 0 #f)])])
+             (values 3 name))])])
     (if (memq name before)
         (values 0 #f)
         (values how name))))
@@ -3218,109 +3187,7 @@
 (define (inline? f) (hashtable-ref *inline-fns* f #f))
 (define (written-out? f) (hashtable-ref *written-out* f #f))
 (define (written-out! f)
-  (unless (written-out? f) (hashtable-set! *written-out* f 0)))
-
-;; Whether the operands of a call have a number among them, or a read
-;; that is known as one is.
-(define (row-numbers? given)
-  (exists (lambda (x)
-            (and (pair? x)
-                 (memq (car x) '(i32.const i64.const f32.const f64.const
-                                           v128.const))
-                 (or (not (number-name x))
-                     (fixed-number? (number-name x)))))
-          given))
-
-;; Which of a function's parameters its body may set, a bit each: one
-;; that it names in a set!, a local.tee or a jump back to a loop, with
-;; its macros written out; and all of them where it names itself, as a
-;; call that goes round does (ex-again). A parameter it never sets that
-;; is given a number has that number in the body, known as the module
-;; is built: to its operators, and to an if or a case of it. Not where
-;; the module must know a number (untyped): a function that is written
-;; out is checked alone too by the compiler in schwa, where it is given
-;; none.
-;;
-;; The body is read here and not expanded. So a parameter is missed that
-;; the body sets by another name, one that if-some, if-is or case-is
-;; gave it, or by a macro that stands for it. The set itself tells of
-;; those, once the body is expanded (set-of!, vary!).
-;;
-;; A macro may write out what it is given more than once: a `for`
-;; picks a single loop according to its width and step. Go into the
-;; use of a macro once, even where another has written it out again,
-;; so that a nest of loops doesn't take exponential time.
-(define *uses-seen* #f)
-
-(define (params-set f)
-  (fluid-let ([*code-lib* (fn-body-lib f)]
-              [*own-forms* (or *own-forms* *cur-forms*)]
-              [*uses-seen* (make-eq-hashtable)])
-    (sets-row (fn-body f) f #f)))
-
-;; A row of forms, or a row of bindings or clauses whose first part
-;; names something. Such a name begins no call, even to a macro.
-(define (sets-row row f bindings?)
-  (let loop ([p row] [set 0])
-    (if (pair? p)
-        (loop (cdr p)
-              (bitwise-ior set
-                           (if (and bindings? (pair? (car p)))
-                               (sets-row (cdar p) f #f)
-                               (sets-in (car p) f))))
-        set)))
-
-(define (sets-in form f)
-  (cond
-    [(id? form) (if (eq? (id-name form) (fn-name f)) -1 0)]
-    [(not (pair? form)) 0]
-    [(hashtable-ref *uses-seen* form #f) 0]
-    [(and (id? (car form))
-          (not (hashtable-ref *special* (id-name (car form)) #f))
-          (let ([d (lookup (car form))]) (and (macro? d) d)))
-     => (lambda (m)
-          (hashtable-set! *uses-seen* form #t)
-          (macro-in! m 1000)
-          (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
-            (sets-in (macro-expand m form) f)))]
-    [else
-     (let ([word (and (id? (car form)) (pair? (cdr form))
-                      (id-name (car form)))])
-       (case word
-         [(let)
-          (bitwise-ior (sets-row (cadr form) f #t)
-                       (sets-row (cddr form) f #f))]
-         [(if-some if-is unroll)
-          (bitwise-ior (if (pair? (cadr form))
-                           (sets-row (cdadr form) f #f) 0)
-                       (sets-row (cddr form) f #f))]
-         [(case-is case)
-          (bitwise-ior (sets-in (cadr form) f)
-                       (sets-row (cddr form) f #t))]
-         [else
-          (bitwise-ior (case word
-                         [(set! inc! dec! local.tee) (named-in (cadr form) f)]
-                         [(br) (if (pair? (cddr form))
-                                   (named-in (caddr form) f)
-                                   0)]
-                         [else 0])
-                       (sets-row form f #f))]))]))
-
-;; Which of f's parameters a form names, a bit each, where it is a name
-;; or (values name ...).
-(define (named-in form f)
-  (cond
-    [(id? form)
-     (let loop ([ps (fn-params f)] [k 0])
-       (cond
-         [(or (null? ps) (= k 31)) 0]
-         [(eq? (id-name form) (id-name (caar ps)))
-          (bitwise-arithmetic-shift-left 1 k)]
-         [else (loop (cdr ps) (+ k 1))]))]
-    [(and (pair? form) (named? (car form) 'values))
-     (fold-left (lambda (set x) (bitwise-ior set (named-in x f))) 0
-                (cdr form))]
-    [else 0]))
+  (hashtable-set! *written-out* f #t))
 
 ;; How many forms of WAT w read what a name that is no variable's
 ;; borrowed, however deep: what is left of the reads that the body
@@ -3335,25 +3202,18 @@
            (loop (cdr w) (+ n (reads-in (car w) name)))
            n))]))
 
-;; Gives the parameter of a function being written out that is known by
-;; a number, `told`, a variable instead, and returns what sets that to
-;; the number. The function keeps which parameter it was, so that its
-;; later calls begin with a variable for it, and no body is written out
-;; more often than its parameters are many.
-(define (vary! f again told params)
-  (let loop ([ps params] [names (vector-ref again 0)] [k 0] [before '()])
-    (cond
-      [(eq? (car names) told)
-       (let ([w (new-local! (caar ps) (cdar ps))]
-             [number (list-copy (vector-ref (number-named told) 0))])
-         (hashtable-set! *written-out* f
-                         (bitwise-ior (written-out? f)
-                                      (bitwise-arithmetic-shift-left 1 k)))
-         (vector-set! again 0 (append (reverse before) (cons w (cdr names))))
-         (vector-set! (vector-ref again 2) k 0)
-         `(local.set ,(set-of! w) ,number))]
-      [else
-       (loop (cdr ps) (cdr names) (+ k 1) (cons (car names) before))])))
+;; Give one parameter its own variable. The order of these allocations
+;; must be the same on a retry of the enclosing call.
+(define (vary! again k params)
+  (let* ([p (list-ref params k)]
+         [names (vector-ref again 0)]
+         [n (number-named (list-ref names k))]
+         [number (list-copy (vector-ref n 0))]
+         [w (new-local! (car p) (cdr p))])
+    (vector-set! again 0 (append (list-head names k)
+                                 (cons w (list-tail names (+ k 1)))))
+    (vector-set! (vector-ref again 2) k 0)
+    `(local.set ,(set-of! w) ,number)))
 
 (define (ex-inline f args vars)
   (written-out! f)
@@ -3375,6 +3235,18 @@
                        (given-type (fn-result f) (fn-name f))
                        (car *any-binding*))))))
 
+;; Only real writes add an entry. A retry may expose new calls, so
+;; match the inputs, the types as called and the calling context.
+;; Recursive calls stay calls, which can change a branch choice.
+(define *inline-writes* (make-eq-hashtable))
+
+(define (write-key params names)
+  (list (and *cur-fn* (fn-seq *cur-fn*)) (map fn-seq *inlining*)
+        (map (lambda (p w)
+               (let ([n (number-named w)])
+                 (cons (cdr p) (and n (vector-ref n 1) (vector-ref n 0)))))
+             params names)))
+
 ;; The rest of it, the operands being worked out: `params` and `result`
 ;; are the function's, with the types that the call said, and `env` what
 ;; its names of types stand for.
@@ -3382,11 +3254,6 @@
   (let ([name (fn-name f)])
     (let* ([each? (= (length given) (length params))]
            [borrowed (make-vector (length params) 0)]
-           ;; the parameters that the body may set, where a number is
-           ;; given
-           [set (if (and each? (row-numbers? given))
-                    (bitwise-ior (params-set f) (written-out? f))
-                    -1)]
            ;; in the order written, which map doesn't promise; and an
            ;; operand that reads a variable makes none, or that is a
            ;; number, where the parameter can be that
@@ -3399,10 +3266,7 @@
                         (let-values ([(how theirs)
                                       (if each?
                                           (borrows?
-                                           (car given) since before (cdar ps)
-                                           (and (< k 31)
-                                                (not (bitwise-bit-set? set
-                                                                       k))))
+                                           (car given) since before (cdar ps) k)
                                           (values 0 #f))])
                           (vector-set! borrowed k how)
                           (let ([w (if (> how 0)
@@ -3438,10 +3302,26 @@
            [want (and (valued? result) result)]
            [l (make-label key (label-id key) #f want #f '() #f)]
            [again (vector names #f borrowed (map cdr params) #f)]
+           [table (hashtable-ref *inline-writes* f #f)]
+           [prior (and table
+                       (hashtable-ref table (write-key params names) #f))]
+           [sets (if prior
+                     (append sets
+                             (let loop ([ks (cdr prior)])
+                               (if (null? ks)
+                                   '()
+                                   (let ([set (vary! again (car ks) params)])
+                                     (cons set (loop (cdr ks)))))))
+                     sets)]
            [locals *locals*]
            [refs *refs*]
+           [picks *picked*]
            [body
             (let expand ()
+              ;; A failed attempt may have made a loop or a return.
+              (vector-set! again 1 #f)
+              (label-type-set! l #f)
+              (set! *picked* picks)
               (let ([n (call/1cc
                         (lambda (leave)
                           (vector-set! again 4 leave)
@@ -3452,7 +3332,6 @@
                                       [*inline-again* again]
                                       [*borrowings* '()]
                                       [*code-lib* (fn-body-lib f)]
-                                      [*around* (cons *labels* *around*)]
                                       [*labels* (list l)]
                                       [*rethrow* #f]
                                       [*any-env* env]
@@ -3466,13 +3345,20 @@
                                       want)
                              want))))])
                 (cond
-                  [(symbol? n)
+                  [(integer? n)
                    ;; it was left at a set. What this added to the
                    ;; function is taken back, and the parameter is a
                    ;; variable
                    (locals-back! locals)
                    (set! *refs* refs)
-                   (set! sets (append sets (list (vary! f again n params))))
+                   (unless prior
+                     (unless table
+                       (set! table (make-hashtable equal-hash equal?))
+                       (hashtable-set! *inline-writes* f table))
+                     (set! prior (list (write-key params names)))
+                     (hashtable-set! table (car prior) prior))
+                   (set-cdr! prior (append (cdr prior) (list n)))
+                   (set! sets (append sets (list (vary! again n params))))
                    (set! locals *locals*)
                    (set! refs *refs*)
                    (expand)]
@@ -3935,7 +3821,7 @@
                    (let* ([w (gensym "variable")]
                           [read (list 'local.get (cadr value))]
                           [r (vector w (cadr value) #f name type)])
-                     (hashtable-set! *numbers* w (vector read 0))
+                     (hashtable-set! *numbers* w (vector read #f))
                      (hashtable-set! *number-names* read w)
                      (set! *borrowings* (cons r *borrowings*))
                      (loop (cdr bindings)
@@ -4224,14 +4110,10 @@
     (label-jumped-set! l #t)
     l))
 
-;; Whether what is being made may be come to again before the function
-;; returns: it is in a loop, or in what is written out in one, or in a
-;; function written out that calls itself, which goes round.
+;; A tail call can turn any surrounding inline call into a loop later.
+;; Trim removes redundant initializers once all loops are known.
 (define (come-again?)
-  (or (exists label-loop? *labels*)
-      (exists (lambda (f around)
-                (or (= (params-set f) -1) (exists label-loop? around)))
-              *inlining* *around*)))
+  (or (pair? *inlining*) (exists label-loop? *labels*)))
 
 ;; Expands forms whose values are wanted together: one form's own, or
 ;; several's in a row.
@@ -4384,12 +4266,12 @@
             (schwa-error "~a: ~a is no variable from before the loop: a \
                           jump back to a loop sets one, (br loop v value)"
                          who (short-form name)))
-          (make-node
-           `(%seq (local.set ,(set-of! (cadr b))
-                             ,(ex-given b (cadr rest) vars (label-vars l)
-                                        (id-name name)))
-                  (br ,(label-wat l)))
-           'never))
+          (let ([value (ex-given b (cadr rest) vars (label-vars l)
+                                 (id-name name))])
+            (make-node
+             `(%seq (local.set ,(set-of! (cadr b)) ,value)
+                    (br ,(label-wat l)))
+             'never)))
         (make-node `(br ,(label-wat l)
                         ,@(jump-values (list l) rest vars 'br))
                    'never))))
@@ -4938,9 +4820,8 @@
                 (assq (cadr form) vars))])
     (unless b
       (schwa-error "local.tee: it is (local.tee variable value)"))
-    (make-node `(local.tee ,(set-of! (cadr b))
-                           ,(ex-given b (caddr form) vars vars 'local.tee))
-               (cddr b))))
+    (let ([value (ex-given b (caddr form) vars vars 'local.tee)])
+      (make-node `(local.tee ,(set-of! (cadr b)) ,value) (cddr b)))))
 
 ;;; -- what the collector keeps
 ;;; A struct or an array is made where the engine keeps it, and not in
@@ -5809,7 +5690,7 @@
     (if part
         (let ([name (gensym "part")])
           (hashtable-set! *numbers* name
-                          (vector `(local.get ,local) 0 (cdr part)))
+                          (vector `(local.get ,local) #f (cdr part)))
           (values name `(local.set ,(set-of! local) ,(car part))))
         (values local `(local.set ,(set-of! local) ,(co v t 'at))))))
 
@@ -6009,10 +5890,8 @@
   (let-values ([(what lib) (resolve place vars)])
     (cond
       [(pair? what)
-       (make-node `(local.set ,(set-of! (cadr what))
-                              ,(ex-given what value vars vars
-                                         (id-name place)))
-                  'void)]
+       (let ([v (ex-given what value vars vars (id-name place))])
+         (make-node `(local.set ,(set-of! (cadr what)) ,v) 'void))]
       [(not what) (not-a "" place " is not defined" wants-variable vars)]
       [(not (and (gvar? what) (gvar-mutable? what)))
        (schwa-error "~s can't be set" (id-name place))]
@@ -8964,12 +8843,10 @@
   (fluid-let ([*cur-fn* f]
               [*code-lib* #f]
               [*inlining* '()]
-              [*around* '()]
               [*inline-again* #f]
               [*last-set* (make-eq-hashtable)]
               [*numbers* (make-eq-hashtable)]
               [*number-names* (make-eq-hashtable)]
-              [*fixed-numbers* (make-eq-hashtable)]
               [*borrowings* '()]
               [*stays* (make-eq-hashtable)]
               [*own-forms* #f]

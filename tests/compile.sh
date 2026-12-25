@@ -283,13 +283,16 @@ done
 # and a parameter that is set by a macro that stands for it is found as
 # the call is written out, which is then done again: once for each, and
 # not for each time that the call it is in is done again, or 12 deep in
-# one another, of 4 parameters each, they are more than memory holds
+# one another, of 4 parameters each, they are more than memory holds.
+# A retry can also expose a new call before the one already seen.
 {
   echo '(module (out deep))'
   echo '(macro (itself v) v)'
+  echo '(func inline (extra [x i32]) -> i32 (+ x 5))'
   echo '(func inline (f0 [a i32] [b i32] [c i32] [d i32]) -> i32 a)'
   for i in $(seq 1 12); do
     echo "(func inline (f$i [a i32] [b i32] [c i32] [d i32]) -> i32"
+    echo '  (when (= a 0) (drop (extra a)))'
     echo "  (let ([under (f$((i - 1)) 1 2 3 4)])"
     for v in a b c d; do echo "    (set! (itself $v) (+ $v 1))"; done
     echo "    (+ a under)))"

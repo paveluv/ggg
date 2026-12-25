@@ -100,7 +100,7 @@
 ;;; whose test is one is the branch that it takes. Not what a call left
 ;;; (stays!), nor a borrower's read, unless that is of a number given to
 ;;; a function that is written out, whose body never sets the parameter
-;;; (number-read, params-set). Not where the instruction would trap, nor
+;;; (number-read, vary!). Not where the instruction would trap, nor
 ;;; where it leaves a NaN, whose bits WebAssembly doesn't say.
 
 ;; Whether WAT form w is a constant of a type, known as the module is
@@ -108,9 +108,7 @@
 (define (known? w)
   (and (pair? w)
        (memq (car w) '(i32.const i64.const f32.const f64.const v128.const))
-       (not (stays? w))
-       (let ([name (number-name w)])
-         (or (not name) (fixed-number? name)))))
+       (not (stays? w))))
 
 ;; A whole number's bits, as the number with a sign that they are.
 (define (signed v bits)

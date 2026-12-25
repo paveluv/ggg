@@ -39,9 +39,8 @@
     ;; back as each answer begins, before a sweep (files-forget!)
     near-files near-who near-forms
     ;; begun anew before anything reads them: for each function that is
-    ;; trimmed (trim!) or asked about (params-set), and for each form
-    ;; that is defined (definition-begins!)
-    just-set sets uses-seen written-by-macro))
+    ;; trimmed (trim!) and each form defined (definition-begins!)
+    just-set sets written-by-macro))
 
 (define (forms path)
   (call-with-input-file path
