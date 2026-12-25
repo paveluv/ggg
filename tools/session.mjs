@@ -54,12 +54,16 @@ export function statementsOf(text) {
 // `begun` is what it answers as it begins: the libraries' pieces. The
 // desktop's core (desktop/core.schwa, ./build core) is one too, which
 // writes each session's shaders in the language that `shading` says,
-// as ggg/gpu.schwa numbers them, if it is given.
-export function schwaSession(libraries, path = 'out/repl.wasm', shading) {
+// as ggg/gpu.schwa numbers them, if it is given. repl.wasm can poll a
+// synchronous predicate during expansion. It must return without throwing
+// so the compiler can roll back the statement on cancellation.
+export function schwaSession(libraries, path = 'out/repl.wasm', shading,
+                             cancelled = () => false) {
   if (!existsSync(path)) {
     throw new Error(`there is no ${path}: ./build repl makes it`);
   }
-  const repl = nodeInstance(new WebAssembly.Module(readFileSync(path)), []);
+  const repl = nodeInstance(new WebAssembly.Module(readFileSync(path)), [],
+                            undefined, { compiler: { cancelled } });
   if (shading) repl.shading(shading);
   // Writes a text where the compiler has room for it, has it do `what`
   // with the text, and returns the lines of its answer.

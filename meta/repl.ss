@@ -152,8 +152,9 @@
               fns)
     (for-each
      (lambda (f)
-       (guard (c [#t (memory-back!)
-                     (hashtable-set! *unusable* f (why c (fn-name f)))])
+       (guard (c [(not (expansion-stop? c))
+                  (memory-back!)
+                  (hashtable-set! *unusable* f (why c (fn-name f)))])
          (expand-fn! f)
          (within-pages!)
          (memory-keep!)))
@@ -185,19 +186,20 @@
        (hashtable-values (lib-defs lib)))
       ;; what its globals begin as may have no room in memory: then it
       ;; has no piece, and none of its functions is in the session
-      (guard (c [#t (memory-back!)
-                    (for-each
-                     (lambda (f)
-                       (unless (hashtable-ref *unusable* f #f)
-                         (hashtable-set! *unusable* f (why c (fn-name f)))))
-                     fns)
-                    (answer! "say\t" (lib-label lib)
-                             " is left out, because "
-                             (one-line
-                              (if (schwa-error? c)
-                                  (apply format (condition-message c)
-                                         (condition-irritants c))
-                                  (condition-text c))))])
+      (guard (c [(not (expansion-stop? c))
+                 (memory-back!)
+                 (for-each
+                  (lambda (f)
+                    (unless (hashtable-ref *unusable* f #f)
+                      (hashtable-set! *unusable* f (why c (fn-name f)))))
+                  fns)
+                 (answer! "say\t" (lib-label lib)
+                          " is left out, because "
+                          (one-line
+                           (if (schwa-error? c)
+                               (apply format (condition-message c)
+                                      (condition-irritants c))
+                               (condition-text c))))])
         ;; in the order they were defined in, and not the table's own
         (answer-piece! (lib-label lib)
                        (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
@@ -388,8 +390,9 @@
 (define-syntax still-builds
   (syntax-rules ()
     [(_ name e)
-     (guard (c [#t (schwa-error "then ~s no longer builds:~%~a" name
-                                (condition-text c))])
+     (guard (c [(expansion-stop? c) (raise c)]
+               [else (schwa-error "then ~s no longer builds:~%~a" name
+                                  (condition-text c))])
        e)]))
 
 ;; Defines again what is made of what a statement defined, `own` its
@@ -614,15 +617,15 @@
 ;; Whether a form defines: its word is a definer's, or a macro's whose
 ;; forms define.
 (define (defines? form)
-  (and (pair? form) (list? form) (symbol? (car form))
-       (let ([head (car form)])
+  (and (pair? form) (list? form) (id? (car form))
+       (let ([head (id-name (car form))])
          (cond
            [(hashtable-ref *definers* head #f) #t]
            [(eq? head 'begin) (and (pair? (cdr form)) (defines? (cadr form)))]
            [else
             (let ([m (lookup head)])
               (and m (macro? m)
-                   (defines? (form->datum (macro-expand m form)))))]))))
+                   (in-macro m (defines? (macro-expand m form)))))]))))
 
 ;; A global that is defined again with the type it has keeps its place,
 ;; and is given its first value again.
@@ -641,6 +644,14 @@
   (let ([scope (hashtable-copy (lib-scope session))]
         [imports (hashtable-ref *imports* session '())]
         [loaded *loaded*]
+        [pieced *pieced*]
+        [kept *kept*]
+        [sent *segments-sent*]
+        [table *table-fns*]
+        [home (hashtable-copy *home* #t)]
+        [placed (hashtable-copy *placed* #t)]
+        [unusable (hashtable-copy *unusable* #t)]
+        [valued (hashtable-copy *valued* #t)]
         [promised *promised*]
         [shaders *shader-names*]
         [exports *exports*]
@@ -661,6 +672,17 @@
                            (unless (memq lib loaded)
                              (hashtable-delete! *libs* (lib-name lib))))
                          *loaded*)
+               ;; None of the pieces in this statement went to the host.
+               (let ([n (length table)])
+                 (for-each (lambda (f) (place-back! f n)) *table-fns*))
+               (set! *table-fns* table)
+               (set! *home* home)
+               (set! *placed* placed)
+               (set! *unusable* unusable)
+               (set! *valued* valued)
+               (set! *segments-sent* sent)
+               (set! *kept* kept)
+               (set! *pieced* pieced)
                (set! *loaded* loaded)
                (set! *promised* promised)
                (set! *shader-names* shaders)
@@ -670,7 +692,12 @@
                (set! *host-memory* given)
                (for-each hook-back! hooks)
                (raise c)])
-      (for-each (lambda (spec) (import! session spec)) specs))))
+      (for-each (lambda (spec) (import! session spec)) specs)
+      (fluid-let ([*import-konsts* '()])
+        (guard (c [#t (set! *placed-konsts*
+                            (append *placed-konsts* *import-konsts*))
+                      (raise c)])
+          (piece-libraries!))))))
 
 ;; Builds a statement. Whether it is refused or not, what it placed in
 ;; memory is taken back, but for what is in a piece: nothing else that
@@ -681,13 +708,13 @@
   (memory-back!))
 
 (define (build-statement! form)
+  (expansion-reset!)
   (fluid-let ([*inline-writes* (make-eq-hashtable)]
               [*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))
        (import-all! (cdr form))
-       (piece-libraries!)
        (answer! "say\timported "
                 (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]
       [(and (defines? form) (same-var? form))

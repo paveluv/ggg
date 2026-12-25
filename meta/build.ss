@@ -57,6 +57,7 @@
     ;; a module made before is no more, unless it is to be kept: a build
     ;; that fails leaves none, and so nothing runs what it was
     (when (file-exists? made) (delete-file made))
+    (when (file-exists? wat) (delete-file wat))
     (load "meta/load.ss")
     (for-each
      (lambda (word)
@@ -75,8 +76,9 @@
                       top file, (module ~s ...)"
                      top (lib-name lib))))
     (unless (file-directory? "out") (mkdir "out"))
-    (when (file-exists? wat) (delete-file wat))
-    (call-with-output-file wat print-module)
+    ;; Expansion can stop while the module is being written.
+    (guard (c [else (when (file-exists? wat) (delete-file wat)) (raise c)])
+      (call-with-output-file wat print-module))
     (let ([size (assemble-file wat made)])
       (when kept (rename-file made wasm))
       (printf "~a: ~a bytes; ~a: ~a bytes of memory laid out\n" wasm size

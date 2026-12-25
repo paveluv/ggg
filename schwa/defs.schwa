@@ -50,6 +50,8 @@
    form-in! forms-out! forms-none! short-form cur-forms
    cur-fn cur-line in-fn! at-line! oops forms-lent! forms-own! macro-in!
    macro-out! macros-none! macro-deep macro-deep! for-another
+   expansion-reset! expansion-cancelled? expansion-stopped expansion-limit
+   macro-work! unroll-work! inline-work! expression-work!
    checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label lib-own-label
@@ -2498,29 +2500,85 @@
 (func (forms-own! [was i32])
   (set! own-forms was))
 
-;; How many uses of macros are being written out, each in what the one
-;; before it stands for. A macro that is used in its own template with
-;; no rule to end it would go on until the compiler had no room left:
-;; it is stopped here, and said. `most` is how deep they may be: 1000 in
-;; a function's code, and 200 among definitions, each of which takes
-;; more of the compiler's room.
+;; Expansion is charged to the entire build or session statement,
+;; including unsuccessful inline attempts. Backtracking and recovering
+;; from an ordinary error must never buy another allowance.
+(var macro-left i32 0)
+(var unroll-left i32 0)
+(var inline-left i32 0)
+(var work-left i32 0)
+(var until-poll i32 0)
+(var expansion-stopped i32 0)
+(var last-macro i32 -1)
+
+(const macro-max 1048576)
+(const unroll-max 262144)
+(const inline-max 32768)
+(const work-max 2097152)
+
+;; A host can observe a stop request without trapping in the middle
+;; of a session update. It must leave the compiler alone while polling.
+(hook (expansion-cancelled?) -> i32 0)
+
+(func (expansion-reset!)
+  (set! macro-left macro-max)
+  (set! unroll-left unroll-max)
+  (set! inline-left inline-max)
+  (set! work-left work-max)
+  (set! until-poll 0)
+  (set! expansion-stopped 0)
+  (macros-none!))
+
+(func (expansion-limit [what (@ str)] [n i32]) -> never
+  (set! expansion-stopped 1)
+  (oops (string-of "expansion limit: " (str what) " (" (int n) ")")))
+
+;; Poll on the first charge, then once per 256 visits. The fast path
+;; touches no host state. The compiler's own code pays for these checks.
+(func (poll-expansion!)
+  (unless until-poll
+    (when (expansion-cancelled?)
+      (set! expansion-stopped 1)
+      (oops "expansion cancelled"))
+    (set! until-poll 256))
+  (dec! until-poll))
+
+(func (macro-work! [n i32])
+  (poll-expansion!)
+  (when (>u n macro-left) (expansion-limit "macro" macro-max))
+  (dec! macro-left n))
+
+(func (unroll-work!)
+  (poll-expansion!)
+  (unless unroll-left (expansion-limit "unroll" unroll-max))
+  (dec! unroll-left))
+
+(func (inline-work!)
+  (poll-expansion!)
+  (unless inline-left (expansion-limit "inline" inline-max))
+  (dec! inline-left))
+
+;; A small template can reuse a subtree twice without copying it.
+;; Count visits even for expressions which fold to a constant.
+(func (expression-work!)
+  (poll-expansion!)
+  (unless work-left (expansion-limit "work" work-max))
+  (dec! work-left))
+
+;; Active depth protects the compiler's call stack independently of
+;; the total work allowance, including macros that nest an if or a let.
 (var macro-deep i32 0)
 
-(func (macro-in! [m (@ def)] [most i32])
+(func (macro-in! [m (@ def)])
+  (set! last-macro (def.atom m))
   (inc! macro-deep)
-  (when (> macro-deep most)
-    (set! macro-deep 0)
-    (oops (string-of "the macro " (str (atom-str (sure c-atoms) (def.atom m)))
-                     " is used in what macros stand for, "
-                     (int most) " deep: one that uses itself needs "
-                     "a rule that ends it"))))
+  (when (> macro-deep 200) (expansion-limit "macro depth" 200)))
 
 (func (macro-out!)
-  (when (> macro-deep 0) (dec! macro-deep)))
+  (when macro-deep (dec! macro-deep)))
 
-;; A form of a file's own, a statement and a function each begin with
-;; no macro in use: a mistake may have left some counted.
 (func (macros-none!)
+  (set! last-macro -1)
   (set! macro-deep 0))
 
 ;; Puts the count back to what it was, where work was left half done.
@@ -2569,6 +2627,22 @@
     (short-form! out form)
     (text->str c-who out)))
 
+;; Never print the operands of a stopped expansion. Their printed
+;; size can grow exponentially while the forms still share storage.
+(func (expansion-chain! [out (@ (vec u8))] [base i32] [depth i32])
+  (let ([forms (sure cur-forms)] [n 0])
+    (for (i (- depth 1) (- base 1) -1)
+      (let ([f ((@? form) (vec-i32 forms i))])
+        (when (and (= (form-kind f) kind-pair) (form-id? (form-car f)))
+          (text-str! out (if n " <- " "\n  expanding "))
+          (let ([name (form-name (sure c-forms) (form-car f))])
+            (text-str! out (if (> (str-len name) 80) "..." name)))
+          (inc! n)
+          (when (= n 6) (return)))))
+    (when (and (= n 0) macro-deep (>= last-macro 0))
+      (text-str! out "\n  expanding ")
+      (text-str! out (atom-str (sure c-atoms) last-macro)))))
+
 (func (oops [message (@ str)]) -> never
   (let ([out (text-of c-who)]
         [forms (sure cur-forms)]
@@ -2581,11 +2655,12 @@
       (text-str! out (atom-str (sure c-atoms) (fn.atom (sure cur-fn))))
       (text-str! out ": "))
     (text-str! out message)
-    ;; in which form, and in which around that
-    (for (i (- depth 1) (max (- base 1) (- depth 3)) -1)
-      (text-byte! out 10)
-      (text-str! out "  in ")
-      (short-form! out ((@? form) (vec-i32 forms i))))
+    (if expansion-stopped
+        (expansion-chain! out base depth)
+        (for (i (- depth 1) (max (- base 1) (- depth 3)) -1)
+          (text-byte! out 10)
+          (text-str! out "  in ")
+          (short-form! out ((@? form) (vec-i32 forms i)))))
     ;; the line is the innermost form's that is the definition's own,
     ;; which a long function's mistake is found by
     (let ([line (if cur-fn (fn.line (sure cur-fn)) cur-line)]

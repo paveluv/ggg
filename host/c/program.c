@@ -65,6 +65,7 @@ struct w2c_args;
 struct w2c_file;
 struct w2c_thread;
 struct w2c_net;
+struct w2c_compiler;
 
 /* the commit that the program was built at, which the build says */
 #ifndef GGG_BUILT
@@ -182,6 +183,13 @@ u32 w2c_host_built(struct w2c_host* host, u32 at, u32 bytes) {
   (void)host;
   if (length <= bytes) memcpy(address(at, length), GGG_BUILT, length);
   return length;
+}
+
+/* A standalone compiler has no embedding requesting a cooperative stop.
+ * Ctrl-C keeps its usual process-level behavior. */
+u32 w2c_compiler_cancelled(struct w2c_compiler* compiler) {
+  (void)compiler;
+  return 0;
 }
 
 /* What a program that is interruptible asks when the word it looks at

@@ -23,7 +23,12 @@
 ;;; length, and then lines, as session.schwa says them.
 
 (module (schwa repl)
-  (import (ggg heap) (ggg base) (schwa session)))
+  (import (ggg heap) (ggg base) (schwa defs) (schwa session)))
+
+;; A nonzero answer at a poll refuses this statement through the
+;; compiler's usual rollback path. The session stays usable.
+(host-func (cancelled?) -> i32 "compiler" "cancelled")
+(impl (expansion-cancelled?) -> i32 (cancelled?))
 
 (var made-in (@? arena) none)           ; what the session is made in
 (var sent (@? str) none)                ; the text that the host wrote

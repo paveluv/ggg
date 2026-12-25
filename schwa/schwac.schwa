@@ -50,6 +50,11 @@
           (schwa suggest) (schwa expand) (schwa shade) (schwa wgsl)
           (schwa spirv) (schwa msl)))
 
+;; An embedding can stop a file build through the same poll as a REPL.
+;; An ordinary command-line host returns zero.
+(host-func (cancelled?) -> i32 "compiler" "cancelled")
+(impl (expansion-cancelled?) -> i32 (cancelled?))
+
 ;; Returns a file's name without the directories it is in and without
 ;; what follows its last dot: games/fireflies.schwa is fireflies.
 (func (name-of-file [path (@ str)]) -> (@ str)

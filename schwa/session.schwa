@@ -280,6 +280,7 @@
     (catch (mistake message path line)
       (ex-back!)
       (memory-back!)
+      (when expansion-stopped (throw mistake message path line))
       (return (why f message)))))
 
 ;; Builds a library's piece: all of its functions that build in a
@@ -347,6 +348,7 @@
       (catch (mistake message path line)
         (ex-rest!)
         (memory-back!)
+        (when expansion-stopped (throw mistake message path line))
         (for (i 0 (vec-count fns))
           (let ([f ((@ fn) (vec-i32 fns i))])
             (unless (fn.unusable f)
@@ -359,11 +361,16 @@
 ;; Gives every library that is loaded and has none its piece: each
 ;; after the ones it imports.
 (func (piece-libraries!)
-  (for (i 0 (vec-count (sure c-loaded)))
-    (let ([l ((@ lib) (vec-i32 (sure c-loaded) i))])
-      (unless (lib.pieced l)
-        (set! (lib.pieced l) 1)
-        (library-piece! l)))))
+  (pieces-begin!)
+  (try
+    (for (i 0 (vec-count (sure c-loaded)))
+      (let ([l ((@ lib) (vec-i32 (sure c-loaded) i))])
+        (unless (lib.pieced l)
+          (library-piece! l)
+          (set! (lib.pieced l) 1))))
+    (catch (mistake message path line)
+      (pieces-back!)
+      (throw mistake message path line))))
 
 ;;; ---------------------------------------------------------------- the session
 
@@ -1673,7 +1680,8 @@
       (return 0))
     (catch (mistake message path line)
       (checking-rest! 0)
-      (unless lacked (throw mistake message path line))
+      (when (or expansion-stopped (not lacked))
+        (throw mistake message path line))
       (ex-back!)
       (set! (fn.unusable f) (why f message))
       (return 0)))
@@ -2280,7 +2288,11 @@
       [else
        (let ([m (lib-ref c-lib head)])
          (if-is (m macro-def m)
-           (then (defines? (macro-expand m form)))
+           (then
+             (macro-in! m)
+             (let ([answer (defines? (macro-expand m form))])
+               (macro-out!)
+               answer))
            (else 0)))])))
 
 ;; A global that is defined again with the type it has keeps its place,
@@ -2306,6 +2318,7 @@
         (import! l (form-car specs) 0 0)
         (in-lib! l)
         (set! specs (form-cdr specs)))
+      (piece-libraries!)
       (catch (mistake message path line)
         (loads-back! l kept)
         (in-lib! l)
@@ -2327,7 +2340,8 @@
       (catch (mistake message path line)
         (values-back! taken)
         (memory-back!)
-        (unless (room-made?) (throw mistake message path line))
+        (when (or expansion-stopped (not (room-made?)))
+          (throw mistake message path line))
         (answers-back!)
         (statement! form l)))))
 
@@ -2338,9 +2352,8 @@
   (at-line! 0)
   (cond
     [(headed? form w-import)
-     (import-all! l (form-cdr form))
      (let ([taken values-taken])
-       (piece-libraries!)
+       (import-all! l (form-cdr form))
        (text-str! (sure answers) "say\timported")
        (let ([specs (form-cdr form)])
          (while specs
@@ -2573,6 +2586,7 @@
 ;; for a while is given back, its own text too. `text` is what it is to
 ;; answer, if it is a text.
 (func (answer-begins! [text (@? str)])
+  (expansion-reset!)
   (answer-empty!)
   ;; a file may have been written since the last answer
   (files-forget!)
@@ -2907,6 +2921,7 @@
     (return (reshade! shade-all (vec-of c-who i32)))
     (catch (mistake message path line)
       (values-back! taken)
+      (when expansion-stopped (throw mistake message path line))
       (text-str! (sure answers)
                  "say\tthe shaders are left as they were, because ")
       (one-line! message)))
@@ -3010,6 +3025,7 @@
   (try
     (let ([forms (forms-of text)])
       (while forms
+        (expansion-reset!)
         (statement! (form-car forms) (sure session))
         (answered-now!)
         (set! forms (form-cdr forms))))
@@ -3040,11 +3056,12 @@
 (func (child-answer [text (@ str)]) -> (@ str)
   (answer-begins! text)
   (let ([above (sure session)]
+        [was-tree tree]
+        [n (vec-count (sure sessions))]
         [kept (loads-keep (sure session))]
         [taken values-taken])
     (try
-      (let ([n (vec-count (sure sessions))]
-            [name (form-cons (sure c-forms)
+      (let ([name (form-cons (sure c-forms)
                              (form-symbol-named (sure c-forms) "repl")
                              (form-cons (sure c-forms)
                                         (form-int (sure c-forms) (i64 n))
@@ -3068,6 +3085,10 @@
         (return (text->str scratch (sure answers))))
       (catch (mistake message path line)
         ;; one that didn't begin leaves nothing of what it loaded
+        (set! session above)
+        (set! tree was-tree)
+        (vec-shorten! (sure sessions) n)
+        (values-back! taken)
         (loads-back! above kept)
         (memory-back!)
         (ex-rest!)
@@ -3239,7 +3260,8 @@
         (catch (mistake message path line)
           (ex-rest!)
           (memory-back!)
-          (unless (room-made?) (throw mistake message path line))
+          (when (or expansion-stopped (not (room-made?)))
+            (throw mistake message path line))
           (answers-back!)
           (load! (form-car forms)))))
     (memory-back!)
@@ -3273,6 +3295,7 @@
           (fail (string-of "after " (str (lib-label l))
                            " is what to define or to run in it")))
         (while forms
+          (expansion-reset!)
           (in-statement! (form-car forms) l)
           (answered-now!)
           (set! forms (form-cdr forms))))
@@ -3554,8 +3577,8 @@
               (unless (gathered? files n)
                 (drop (load-library! n (loading.line e))))))))
       (in-lib! s)
-      (set! pieces 1)
       (piece-libraries!)
+      (set! pieces 1)
       (answered-now!)
       ;; a library that every session has may be loaded again among them
       (for (i 0 (vec-count files))

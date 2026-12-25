@@ -224,6 +224,12 @@ fi
 echo "and it builds itself as Chez builds it; built by itself, the same again"
 node tests/high.mjs
 
+# Limits count work across a build. Cancelling a session edit rolls
+# back that statement and preserves earlier definitions.
+node tests/expansion.mjs
+by_schwa schwa/repl.schwa out/repl.wasm
+node tests/cancel.mjs
+
 # and a project in a folder of its own, built from there: a library is
 # looked for in the working folder, and then in each that --lib says,
 # in order; where none has it, the compiler says where it looked

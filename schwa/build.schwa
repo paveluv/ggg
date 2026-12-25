@@ -1322,9 +1322,12 @@
          (set! (gvar.init g) (i32 (konst-of atom (form-car init) line)))
          (catch (mistake message path at)
            (ex-back!)
+           (when expansion-stopped (throw mistake message path at))
            (try
              (set! (gvar.made g) (i32 (made-init (form-car init) type)))
-             (catch (mistake its its-path its-line) (ex-back!)))
+             (catch (mistake its its-path its-line)
+               (ex-back!)
+               (when expansion-stopped (throw mistake its its-path its-line))))
            (unless (gvar.made g)
              (throw mistake message path at))))])
     ;; a variable is held to its type in its first value:
@@ -2267,9 +2270,8 @@
                             (str (outside-said)))))
          (fail-at c-path line
              (string-of (str (short-form form)) " is not a definition"
-                        (str (meant (form-car form) wants-definition
-                                    none)))))
-       (macro-in! (sure m) 200)
+                        (str (meant (form-car form) wants-definition none)))))
+       (macro-in! (sure m))
        (let ([depth (form-in! (i32 form))]
              [was written-by-macro]
              [form (form-plain (sure c-forms)
@@ -3029,7 +3031,8 @@
 ;; kept as many as it says stops.
 (func (said! [form (@? form)] [f (@? fn)] [at i32] [message (@ str)]
              [path (@? str)] [line i32])
-  (unless said-most (throw mistake message path line))
+  (when (or expansion-stopped (not said-most))
+    (throw mistake message path line))
   (let ([follows (names-refused? form)]
         [w (if (writing-out) (writing-out) f)])
     ;; and what was being expanded, which may be what a macro wrote, or
@@ -3283,6 +3286,7 @@
     (set! refused (vec-of who i32))
     (set! said-in (vec-of who i32))
     (expand-new!)
+    (expansion-reset!)
     (load-prelude!)))
 
 ;; Returns a session's own library: a module's top file that has no

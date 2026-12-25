@@ -37,7 +37,7 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
-  (export macro-expand use-site-id ident-lib ident-macro not-taken!
+  (export macro-expand form-plain use-site-id ident-lib ident-macro not-taken!
           pattern-vars!))
 
 ;;; ---------------------------------------------------------------- uses
@@ -213,6 +213,7 @@
            (set! (took.what (bound.took b)) (i32 form))
            b))]
     [(kind-pair)
+     (macro-work! 1)
      (cond
        [(quoted? p)
         (let ([word (form-car (form-cdr p))])
@@ -240,6 +241,9 @@
         [vars (vec-of c-who i32)])
     (unless (and (form-list? form) (>= n 0)) (return (no-fit)))
     (pattern-vars! part vars)
+    ;; Pay for the rows before allocating. Check the product in i64.
+    (let ([slots (* (i64 n) (+ (i64 (vec-count vars)) 1))])
+      (macro-work! (i32 (min slots 2147483647))))
     ;; a row of what each variable took, one row after another
     (let ([count (vec-count vars)]
           [rows ((@ took)
@@ -324,13 +328,16 @@
       (let ([(b next) (part-at s i binds)])
         (cond
           [b
-           (text-bytes! (sure joining) (+ (str-bytes s) from) (- i from))
-           (part-text! (sure b) e)
+           (let ([before (text-size (sure joining))])
+             (text-bytes! (sure joining) (+ (str-bytes s) from) (- i from))
+             (part-text! (sure b) e)
+             (macro-work! (- (text-size (sure joining)) before)))
            (set! i next)
            (set! from next)
            (set! any 1)]
           [else (inc! i)])))
     (when any
+      (macro-work! (- n from))
       (text-bytes! (sure joining) (+ (str-bytes s) from) (- n from)))
     any))
 
@@ -338,6 +345,7 @@
 ;; first pair and its last.
 (func (list-add [first (@? form)] [last (@? form)] [x (@? form)])
   -> ((@? form) (@? form))
+  (macro-work! 1)
   (let ([p (form-cons (sure c-forms) x none use-line)])
     (cond
       [last
@@ -469,7 +477,30 @@
 
 ;;; ---------------------------------------------------------------- using
 
+;; Returns a form as its user would have written it: every identifier
+;; in it is the symbol of its name.
+(func (form-plain [fs (@ forms)] [f (@? form)]) -> (@? form)
+  (case-is f
+    [(id form-id) (form-symbol fs (form-id.atom id))]
+    [(_ form-pair)
+     (let ([first (@? form-pair) none]
+           [last (@? form-pair) none])
+       (while-is (pair form-pair f (form-pair.cdr pair))
+         (macro-work! 1)
+         (let ([p (form-cons fs (form-plain fs (form-pair.car pair)) none
+                             (form-pair.line pair))])
+           (if-some (l last)
+             (then (set! (form-pair.cdr l) p))
+             (else (set! first p)))
+           (set! last p)))
+       ;; it was a pair, so there is a last
+       (when f
+         (set! (form-pair.cdr (sure last)) (form-plain fs f)))
+       first)]
+    [else f]))
+
 (func (macro-expand [m (@ macro-def)] [form (@? form)]) -> (@? form)
+  (macro-work! 1)
   (let ([e (expn-new m (form-car form))]
         [rules (macro-def.rules m)]
         [was use-line])

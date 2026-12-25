@@ -47,7 +47,7 @@
           form-cons form-ident
           form-atom form-name form-int-value form-float-value form-str
           form-car form-cdr form-line form-set-cdr! form-length
-          form-list? form-expn form-plain
+          form-list? form-expn
           form-dump! form-write! form-equal?))
 
 (consts 0
@@ -241,27 +241,6 @@
 (func (form-list? [f (@? form)]) -> i32
   (while-is (p form-pair f (form-pair.cdr p)))
   (= f none))
-
-;; Returns a form as its user would have written it: every identifier
-;; in it is the symbol of its name.
-(func (form-plain [fs (@ forms)] [f (@? form)]) -> (@? form)
-  (case-is f
-    [(id form-id) (form-symbol fs (form-id.atom id))]
-    [(_ form-pair)
-     (let ([first (@? form-pair) none]
-           [last (@? form-pair) none])
-       (while-is (pair form-pair f (form-pair.cdr pair))
-         (let ([p (form-cons fs (form-plain fs (form-pair.car pair)) none
-                             (form-pair.line pair))])
-           (if-some (l last)
-             (then (set! (form-pair.cdr l) p))
-             (else (set! first p)))
-           (set! last p)))
-       ;; it was a pair, so there is a last
-       (when f
-         (set! (form-pair.cdr (sure last)) (form-plain fs f)))
-       first)]
-    [else f]))
 
 ;;; ---------------------------------------------------------------- writing
 ;;; A form written out so that two readers can be held to each other:

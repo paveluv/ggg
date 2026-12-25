@@ -38,11 +38,10 @@
 // The session is in a thread of its own (tools/repl-worker.mjs): the
 // compiler, what it builds, and what runs. This thread is the terminal.
 // It sends a statement and writes what comes back, and while the
-// statement runs it still has the keys: ctrl-G, Escape or ctrl-C stops
-// what runs, and the session goes on with all it had. That is the word
-// that a module which is interruptible looks at (schwa/expand.schwa),
-// in the session's memory, which the two threads share: this one raises
-// bit 1 of it.
+// statement expands or runs it still has the keys. In a Schwa session,
+// ctrl-G, Escape or ctrl-C raises bit 1 of a word in shared memory.
+// The compiler polls it while expanding and the module checks it while
+// running (schwa/expand.schwa). The session survives either stop.
 import { createInterface } from 'node:readline';
 import { Worker } from 'node:worker_threads';
 import { raiseStop } from '../host/js/ggg-thread.js';
@@ -77,6 +76,8 @@ session.on('error', (e) => {
 // Has the session do a thing, and returns when it is done.
 function ask(what) {
   return new Promise((done) => {
+    // A late key for the previous answer must not cancel this expansion.
+    if (word) Atomics.and(word, 0, ~(1 | 1 << 31));
     answered = done;
     session.postMessage(what);
   });
@@ -112,10 +113,9 @@ function command(line) {
   return undefined;
 }
 
-// ctrl-C: what runs is stopped; with nothing running, what was being
-// typed is let go, and a session that isn't typed ends. What runs is
-// stopped where nothing is half changed (ggg/host.schwa): where that is
-// long in coming, a second ctrl-C stops it at once.
+// Ctrl-C cancels expansion or stops execution. While idle it discards
+// the current line or ends a piped session. A second ctrl-C asks for an
+// immediate stop during execution (ggg/host.schwa).
 function interrupt() {
   if (answered) {
     if (word) {
@@ -149,8 +149,8 @@ process.stdin.on('keypress', (_, key) => {
 });
 
 if (terminal) {
-  console.log(`a session with ${libraries.join(' ')}; ctrl-G or Escape `
-              + 'stops what runs, ctrl-D ends it');
+  const keys = chez ? '' : 'ctrl-G or Escape stops expansion or execution, ';
+  console.log(`a session with ${libraries.join(' ')}; ${keys}ctrl-D ends it`);
   prompt();
 }
 for await (const line of typed) {

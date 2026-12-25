@@ -48,7 +48,7 @@ function sessionNew(label, above) {
     ran: () => one.done(),
     imports: (piece, memory, kept) =>
       nodeImports(piece, () => memory, [], memory, kept),
-    word: (buffer, byte) => { one.word = { buffer, at: byte }; },
+    word: (buffer, byte) => { one.word = new Int32Array(buffer, byte, 1); },
   });
   return one;
 }
@@ -70,15 +70,26 @@ function tell() {
   const { word } = sessions[at];
   if (word && word !== told) {
     told = word;
-    parentPort.postMessage({ word });
+    parentPort.postMessage({ word: { buffer: word.buffer,
+                                     at: word.byteOffset } });
   }
 }
 
 // -- the compiler
 
+// The terminal can raise the same word while Wasm is expanding a form.
+// Consume both stop bits, preserving the threads' bell and end bits.
+function cancelled() {
+  const { word } = sessions[at];
+  if (!word || !(Atomics.load(word, 0) & 1)) return false;
+  Atomics.and(word, 0, ~(1 | 1 << 31));
+  return true;
+}
+
 const compiler = chez
   ? chezSession(libraries)
-  : schwaSession(['(interruptible)', '(shared-memory 16384)', ...libraries]);
+  : schwaSession(['(interruptible)', '(shared-memory 16384)', ...libraries],
+                 undefined, undefined, cancelled);
 
 let count = 0;                          // how many pieces there were
 

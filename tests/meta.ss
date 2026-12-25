@@ -1720,10 +1720,10 @@
 
 ;;; A macro that never ends is stopped.
 (check-user "a macro that uses itself with no end is said"
-  "the macro m is used in what macros stand for, 1000 deep" '()
+  "expansion limit: macro depth (200)" '()
   '(macro (m x) (m x))
   '(func (f) -> i32 (+ 1 (m 1))))
-(check-user "among definitions too" "200 deep: one that uses itself" '()
+(check-user "among definitions too" "expansion limit: macro depth (200)" '()
   '(macro (m x) (begin (m x)))
   '(m 1))
 (check-user "and one that ends is not, though it goes deep" #f '()
@@ -1734,6 +1734,42 @@
      (count 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24
             25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45
             46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64)))
+
+;;; Limits belong to a build. A successful turn and the work of
+;;; copying its forms count even when the body leaves no instructions.
+(expansion-reset! 100 6 100 100)
+(check-user "two turns with two pairs each fit exactly" #f '()
+  '(func (f) (unroll (i 0 2) (nop))))
+(check-user "the next function shares that allowance"
+  "expansion limit: unroll (6)" '()
+  '(func (f) (unroll (i 0 1))))
+(expansion-reset! 100 100 1 100)
+(check-user "a retry costs a second inline body"
+  "expansion limit: inline (1)" '()
+  '(func inline (set-x [x i32]) (set! x 2))
+  '(func (f) (set-x 1)))
+(expansion-reset! 8 100 100 100)
+(check-user "template and pattern repetitions cost macro work"
+  "expansion limit: macro (8)" '()
+  '(macro (seq x ...) (begin x ...))
+  '(func (f) (seq (nop) (nop) (nop))))
+(expansion-reset! 100 100 100 3)
+(check-user "even a folded form uses up work"
+  "expansion limit: work (3)" '()
+  '(func (f) -> i32 (+ 1 2 3)))
+
+;;; A host can request cancellation once expansion is underway.
+;;; The next build gets a fresh allowance and completes.
+(expansion-reset!)
+(let ([polls 0])
+  (parameterize ([expansion-cancelled?
+                  (lambda () (set! polls (+ polls 1)) (= polls 3))])
+    (check-user "cancellation during expansion"
+      "expansion cancelled\n  expanding unroll" '()
+      '(func (f) (unroll (i 0 4096) (nop))))))
+(expansion-reset!)
+(check-user "another build can complete" #f '()
+  '(func (f) (unroll (i 0 4096) (nop))))
 
 (printf "~a of ~a meta checks pass\n" (- checked failed) checked)
 (exit (if (zero? failed) 0 1))

@@ -114,29 +114,94 @@
         (format "~a:~a" (substring where 0 colon) line)
         where)))
 
-;; How many uses of macros are being written out, each in what the one
-;; before it stands for: a macro that is used in its own template with
-;; no rule to end it is stopped, and said. `most` is how deep they may
-;; be: 1000 in a function's code, and 200 among definitions.
+;; Expansion work belongs to one build or one session statement. A
+;; retry or a new function uses what is left of the same allowance.
+;; An embedding can supply a cancellation predicate for the build.
+(define expansion-cancelled? (make-parameter (lambda () #f)))
+(define *limits* #f)
+(define *remaining* #f)
+(define *until-poll* 0)
+(define *expanding-macro* #f)
+
+(define expansion-reset!
+  (case-lambda
+    [() (expansion-reset! 1048576 262144 32768 2097152)]
+    [(macro unroll inline work)
+     (set! *limits* (vector macro unroll inline work))
+     (set! *remaining* (vector-copy *limits*))
+     (set! *until-poll* 0)]))
+
+(expansion-reset!)
+
+;; Ordinary errors can lead to another attempt (a global initializer)
+;; or leave one function out (a session import). An interrupted build
+;; has to stop instead. Keep its diagnostic small even when a template
+;; has duplicated a shared subtree many times.
+(define-condition-type &expansion-stop &error
+  make-expansion-stop expansion-stop?)
+
+(define (expansion-stop what)
+  (define (head x)
+    (let ([s (symbol->string (id-name x))])
+      (if (> (bytevector-length (string->utf8 s)) 80) "..." s)))
+  (let loop ([forms *cur-forms*] [heads '()] [room 6])
+    (cond
+      [(or (null? forms) (zero? room))
+       (let ([chain (cond
+                      [(pair? heads)
+                       (format "~%  expanding ~{~a~^ <- ~}" (reverse heads))]
+                      [*expanding-macro* (format "~%  expanding ~a"
+                                                 *expanding-macro*)]
+                      [else ""])])
+         (raise (condition (make-expansion-stop)
+                           (make-who-condition 'schwa)
+                           (make-message-condition
+                            (string-append (error-prefix) what chain)))))]
+      [(and (pair? (car forms)) (id? (caar forms)))
+       (loop (cdr forms) (cons (head (caar forms)) heads) (- room 1))]
+      [else (loop (cdr forms) heads room)])))
+
+(define (limit-hit what limit)
+  (expansion-stop (format "expansion limit: ~a (~a)" what limit)))
+
+(define (expansion-charge! kind amount)
+  (when (zero? *until-poll*)
+    (when ((expansion-cancelled?)) (expansion-stop "expansion cancelled"))
+    (set! *until-poll* 256))
+  (set! *until-poll* (- *until-poll* 1))
+  (let ([left (- (vector-ref *remaining* kind) amount)])
+    (when (< left 0)
+      (limit-hit (vector-ref '#(macro unroll inline work) kind)
+                 (vector-ref *limits* kind)))
+    (vector-set! *remaining* kind left)))
+
+(define (macro-work!) (expansion-charge! 0 1))
+(define (unroll-work!) (expansion-charge! 1 1))
+
+;; Bound the host stack independently of the total work.
 (define *macro-deep* 0)
 
-(define (macro-in! m most)
-  (when (>= *macro-deep* most)
-    (schwa-error "the macro ~a is used in what macros stand for, ~a deep: \
-                  one that uses itself needs a rule that ends it"
-                 (macro-name m) most)))
+(define-syntax in-macro
+  (syntax-rules ()
+    [(_ m body ...)
+     (fluid-let ([*expanding-macro* (macro-name m)]
+                 [*macro-deep* (+ *macro-deep* 1)])
+       (when (> *macro-deep* 200) (limit-hit "macro depth" 200))
+       body ...)]))
+
+(define (error-prefix)
+  (cond
+    [*cur-fn*
+     (format "~a~a: "
+             (if (fn-where *cur-fn*)
+                 (format "~a: " (where-within (fn-where *cur-fn*)))
+                 "")
+             (fn-name *cur-fn*))]
+    [*cur-where* (format "~a: " (where-within *cur-where*))]
+    [else ""]))
 
 (define (schwa-error fmt . args)
-  (let ([where (cond
-                 [*cur-fn*
-                  (format "~a~a: "
-                          (if (fn-where *cur-fn*)
-                              (format "~a: "
-                                      (where-within (fn-where *cur-fn*)))
-                              "")
-                          (fn-name *cur-fn*))]
-                 [*cur-where* (format "~a: " (where-within *cur-where*))]
-                 [else ""])]
+  (let ([where (error-prefix)]
         [in (if (pair? *cur-forms*)
                 (format "~%  in ~a" (short-form (car *cur-forms*)))
                 "")]
@@ -148,6 +213,9 @@
 
 (define (schwa-error? c)
   (and (who-condition? c) (eq? (condition-who c) 'schwa)))
+
+(define (recoverable? c)
+  (and (schwa-error? c) (not (expansion-stop? c))))
 
 (define (condition-text c)
   (call-with-string-output-port (lambda (p) (display-condition c p))))
@@ -1229,6 +1297,7 @@
 ;; Returns what the pattern's variables take if form fits it, as
 ;; ((variable . taken) ...) ahead of binds, or #f if it doesn't.
 (define (match p form binds)
+  (when (pair? p) (macro-work!))
   (cond
     [(eq? p '_) binds]
     [(symbol? p) (cons (cons p form) binds)]
@@ -1240,19 +1309,22 @@
      (let ([after (length (cddr p))])
        (and (list? form)
             (>= (length form) after)
-            (let* ([n (- (length form) after)]
-                   [each (map (lambda (x) (match (car p) x '()))
-                              (list-head form n))])
-              (and (not (memq #f each))
-                   (match (cddr p) (list-tail form n)
-                          (append
-                           (map (lambda (v)
-                                  (cons v
-                                        (make-multi
-                                         (map (lambda (b) (cdr (assq v b)))
-                                              each))))
-                                (pattern-vars (car p)))
-                           binds))))))]
+            (let ([n (- (length form) after)] [vars (pattern-vars (car p))])
+              ;; Reserve the whole table up front. Stop at the first
+              ;; mismatch, just as the compiler in Schwa does.
+              (expansion-charge! 0 (* n (+ 1 (length vars))))
+              (let loop ([k n] [rest form] [rows '()])
+                (cond
+                  [(zero? k)
+                   (let ([each (reverse rows)])
+                     (define (column v)
+                       (define (item b) (cdr (assq v b)))
+                       (cons v (make-multi (map item each))))
+                     (match (cddr p) rest (append (map column vars) binds)))]
+                  [(match (car p) (car rest) '())
+                   => (lambda (row)
+                        (loop (- k 1) (cdr rest) (cons row rows)))]
+                  [else #f])))))]
     [(pair? form)
      (let ([binds (match (car p) (car form) binds)])
        (and binds (match (cdr p) (cdr form) binds)))]
@@ -1294,19 +1366,20 @@
           [else
            (schwa-error "the macro ~s: ~a is no part of a name" (expn-macro e)
                         (short-form x))])))
-    (let loop ([i 0] [from 0] [parts '()] [any? #f])
+    (define (bytes text) (bytevector-length (string->utf8 text)))
+    (let loop ([i 0] [from 0] [parts '()])
       (cond
         [(= i n)
-         (and any?
-              (apply string-append
-                     (reverse (cons (substring text from n) parts))))]
+         (and (pair? parts)
+              (let ([end (substring text from n)])
+                (expansion-charge! 0 (bytes end))
+                (apply string-append (reverse (cons end parts)))))]
         [(and (char=? (string-ref text i) #\<) (part i))
          => (lambda (found)
-              (loop (cdr found) (cdr found)
-                    (cons* (text-of (car found)) (substring text from i)
-                           parts)
-                    #t))]
-        [else (loop (+ i 1) from parts any?)]))))
+              (let ([a (substring text from i)] [b (text-of (car found))])
+                (expansion-charge! 0 (+ (bytes a) (bytes b)))
+                (loop (cdr found) (cdr found) (cons* b a parts))))]
+        [else (loop (+ i 1) from parts)]))))
 
 ;; Returns a template written out for one use of its macro: its
 ;; variables as what they took, its user's words as the user would have
@@ -1336,10 +1409,12 @@
     [(pair? t)
      (cond
        [(and (pair? (cdr t)) (ellipsis? (cadr t)))
-        (append (instantiate-each (car t) binds e)
-                (instantiate (cddr t) binds e))]
-       [else (cons (instantiate (car t) binds e)
-                   (instantiate (cdr t) binds e))])]
+        (let ([items (instantiate-each (car t) binds e)])
+          (append items (instantiate (cddr t) binds e)))]
+       [else
+        (let ([item (instantiate (car t) binds e)])
+          (macro-work!)
+          (cons item (instantiate (cdr t) binds e)))])]
     [else t]))
 
 ;; Returns the variables that a template's symbol or string holds in
@@ -1385,12 +1460,14 @@
     (let loop ([lists lists])
       (if (null? (car lists))
           '()
-          (cons (instantiate t (append (map cons vars (map car lists)) binds)
-                             e)
-                (loop (map cdr lists)))))))
+          (let* ([own (append (map cons vars (map car lists)) binds)]
+                 [item (instantiate t own e)])
+            (macro-work!)
+            (cons item (loop (map cdr lists))))))))
 
 ;; Returns the form that a use of macro m stands for.
 (define (macro-expand m form)
+  (macro-work!)
   (let ([e (make-expn* m (car form))])
     (let loop ([rules (macro-rules m)])
       (cond
@@ -1526,10 +1603,14 @@
 ;; the constants that were given a value since, each with what it was.
 (define *kept* (list 16 '() '()))
 (define *placed-konsts* '())            ; ((constant . value) ...)
+;; A session import may have to take back several complete pieces.
+(define *import-konsts* #f)
 
 ;; Keeps what is placed: something that stays was built of it.
 (define (memory-keep!)
   (set! *kept* (list *static-top* *segments* *held*))
+  (when *import-konsts*
+    (set! *import-konsts* (append *placed-konsts* *import-konsts*)))
   (set! *placed-konsts* '()))
 
 ;; Takes back what was placed since: the constants wait as they did.
@@ -2334,6 +2415,7 @@
 ;; ((identifier wat-name . type) ...); hint is the type its place wants,
 ;; or #f, which only literals with no other clue use.
 (define (ex form vars hint)
+  (expansion-charge! 3 1)
   (cond
     [(number? form) (make-node form 'lit)]
     [(boolean? form) (make-node (if form 1 0) 'lit)]
@@ -2598,9 +2680,7 @@
           [(hashtable-ref *special* name #f)
            => (lambda (p) (p form vars hint))]
           [(macro? what)
-           (macro-in! what 1000)
-           (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
-             (ex (macro-expand what form) vars hint))]
+           (in-macro what (ex (macro-expand what form) vars hint))]
           [(op? what)
            ;; a field's record says its memory, which is not named
            ;; first, as it was before a place said it
@@ -3329,6 +3409,8 @@
            [picks *picked*]
            [body
             (let expand ()
+              (when (>= (length *inlining*) 128) (limit-hit "inline depth" 128))
+              (expansion-charge! 2 1)
               ;; A failed attempt may have made a loop or a return.
               (vector-set! again 1 #f)
               (label-type-set! l #f)
@@ -5732,7 +5814,8 @@
                                (values #f #f))])
     (cond
       [(and what (macro? what))
-       (ex-pair `(set! ,(macro-expand what place) ,value) vars hint)]
+       (in-macro what
+         (ex-pair `(set! ,(macro-expand what place) ,value) vars hint))]
       [(and what (op? what) (op-setter what))
        (field-of-one what (cdr place))
        (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
@@ -5779,8 +5862,7 @@
          [before '()])
     (cond
       [(macro? m)
-       (macro-in! m 1000)
-       (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
+       (in-macro m
          (ex-update (list (car form) (macro-expand m place) by) vars hint))]
       [else
        (when (and (pair? place) (pair? (cdr place)))
@@ -6240,26 +6322,29 @@
     (unless (and (exact? from) (integer? from) (exact? to) (integer? to))
       (schwa-error "unroll: it counts whole numbers, not ~s to ~s" from to))
     (when (> (- to from) 4096)
-      (schwa-error "unroll: ~s times is a loop's work" (- to from)))
+      (limit-hit "unroll count" 4096))
     (let loop ([k from] [stmts '()])
       (if (>= k to)
           (make-node `(%seq ,@(reverse stmts)) 'void)
           ;; a form that is written out again is on the line it was
-          (let ([forms (let put ([x (cddr form)])
-                         (cond [(eq? x i) k]
-                               [(pair? x)
-                                (let ([new (cons (put (car x))
-                                                 (put (cdr x)))]
-                                      [src (hashtable-ref *form-sources*
-                                                          x #f)])
-                                  (when src
-                                    (hashtable-set! *form-sources* new src))
-                                  new)]
-                               [else x]))])
-            (loop (+ k 1)
-                  (append (reverse (stmt-forms (ex-body forms vars #f)
-                                               "unroll"))
-                          stmts)))))))
+          (begin
+            (unroll-work!)
+            (let* ([forms (unroll-forms (cddr form) i k)]
+                   [body (ex-body forms vars #f)])
+              (loop (+ k 1)
+                    (append (reverse (stmt-forms body "unroll")) stmts))))))))
+
+(define (unroll-forms x i k)
+  (cond
+    [(eq? x i) k]
+    [(pair? x)
+     (unroll-work!)
+     (let* ([a (unroll-forms (car x) i k)]
+            [new (cons a (unroll-forms (cdr x) i k))]
+            [src (hashtable-ref *form-sources* x #f)])
+       (when src (hashtable-set! *form-sources* new src))
+       new)]
+    [else x]))
 
 ;; (static-assert test "message") refuses to build the module, with the
 ;; message, unless the test holds; the test must be known by then.
@@ -6748,13 +6833,15 @@
 (define-special (place-of form vars hint)
   (define (bad)
     (schwa-error "place-of: it is of a field or a load"))
-  (unless (and (= (length form) 2) (pair? (cadr form)) (id? (caadr form)))
-    (bad))
-  (let ([place (cadr form)])
+  (unless (= (length form) 2) (bad))
+  (let ([place (let expand ([place (cadr form)])
+                 (unless (and (pair? place) (id? (car place))) (bad))
+                 (let ([m (lookup (car place))])
+                   (if (macro? m)
+                       (in-macro m (expand (macro-expand m place)))
+                       place)))])
     (let-values ([(what lib) (resolve (car place) '())])
       (cond
-        [(and what (macro? what))
-         (ex `(place-of ,(macro-expand what place)) vars hint)]
         [(and what (op? what) (hashtable-ref *field-offsets* what #f))
          => (lambda (offset)
               (unless (= (length place) 2)
@@ -6911,6 +6998,16 @@
     [(_ (name form) body ...)
      (hashtable-set! *definers* 'name (lambda (form) body ...))]))
 
+;; A definition gets a plain copy. A template can use one input in
+;; several places, so each occurrence copied here costs work too.
+(define (definition-datum x)
+  (cond
+    [(pair? x)
+     (macro-work!)
+     (let ([head (definition-datum (car x))])
+       (cons head (definition-datum (cdr x))))]
+    [else (id-name x)]))
+
 ;; Makes the definition that a library's top-level form is. A use of a
 ;; macro among the definitions stands for the definitions that its
 ;; template writes, as if they were written there: their words mean what
@@ -6928,10 +7025,9 @@
                      (name ...) ...)"
                     (short-form form))]
       [(and m (macro? m))
-       (macro-in! m 200)
-       (fluid-let ([*cur-forms* (cons form *cur-forms*)]
-                   [*macro-deep* (+ *macro-deep* 1)])
-         (define-form! (form->datum (macro-expand m form))))]
+       (in-macro m
+         (fluid-let ([*cur-forms* (cons form *cur-forms*)])
+           (define-form! (definition-datum (macro-expand m form)))))]
       [(hashtable-ref *outside* *cur-where* #f)
        => (lambda (said)
             (schwa-error "~a is not a definition: ~a" (short-form form)
@@ -7486,8 +7582,8 @@
              [else
               (want-init)
               ;; a string is placed if the global is ever used
-              (let ([v (guard (c [(and (schwa-error? c)
-                                       (guard (c [(schwa-error? c) #f])
+              (let ([v (guard (c [(and (recoverable? c)
+                                       (guard (c [(recoverable? c) #f])
                                          (global-init-wat (car init) type)))
                                   => (lambda (wat) wat)])
                          (const-value-or-later (car init)

@@ -5202,7 +5202,11 @@
           [op (word-instr (form-atom head))])
       (cond
         [(is? macro-def d)
-         (ex-set-to (macro-expand (sure-is macro-def d) place) value vars)]
+         (macro-in! (sure d))
+         (let ([p (macro-expand (sure-is macro-def d) place)]
+               [n (ex-set-to p value vars)])
+           (macro-out!)
+           n)]
         [(is? field d)
          (ex-field (sure-is field d) (form-cdr place) value vars)]
         [(is? accessor d)
@@ -5399,7 +5403,7 @@
     ;; A macro may give another macro, or a variable.
     (when (and (= (form-kind place) kind-pair) (form-id? (form-car place)))
       (when-is (m macro-def (lookup (form-car place)))
-        (macro-in! m 1000)
+        (macro-in! m)
         (let ([p (macro-expand m place)]
               [n (ex-update (form-cons fs (form-car form) (list2 p by line)
                                        line)
@@ -7385,7 +7389,8 @@
 ;; (place-of (rec.x r)), or of what a load reads, or of a macro that
 ;; stands for either: where the field is, and not what is in it.
 (func (ex-place-of [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (let ([place (if (= (form-length form) 2) (form-car (form-cdr form)) none)])
+  (let ([place (if (= (form-length form) 2) (form-car (form-cdr form)) none)]
+        [deep macro-deep])
     (forever
       (unless (and (= (form-kind place) kind-pair)
                    (form-id? (form-car place)))
@@ -7395,8 +7400,10 @@
             [op (word-instr (form-atom head))]
             [args (form-cdr place)]
             [offset i64 0])
+        (unless (is? macro-def d) (macro-deep! deep))
         (cond
           [(is? macro-def d)
+           (macro-in! (sure d))
            (set! place (macro-expand (sure-is macro-def d) place))]
           [(is? field d)
            (unless (= (form-length place) 2)
@@ -7578,6 +7585,7 @@
      (let ([first (@? form) none]
            [last (@? form) none])
        (while (= (form-kind x) kind-pair)
+         (unroll-work!)
          (let ([p (form-cons (sure c-forms)
                              (form-subst (form-car x) from to) none
                              (form-line x))])
@@ -7604,9 +7612,11 @@
                               "where unroll ends")]
           [first (@? instr) none]
           [last (@? instr) none])
-      (when (> (- to from) 4096)
-        (oops "unroll: that many times is a loop's work"))
+      ;; The span of two ordered i64 bounds may need all 64 bits.
+      (when (and (< from to) (>u (- to from) 4096))
+        (expansion-limit "unroll count" 4096))
       (for (k from to)
+        (unroll-work!)
         (let ([forms (form-subst (form-cdr (form-cdr form)) i
                                  (form-int (sure c-forms) k))]
               [(a b) (stmt-row (ex-body forms vars 0) "unroll")])
@@ -8104,7 +8114,7 @@
 ;; 2 once the body has set either.
 (layout written
   [next (@? written)] [fn (@ fn)] [locals (@ i32)] [again (@? label)]
-  [borrowed (@ i32)]
+  [borrowed (@ i32)] [depth i32]
   [before (@? choice)]
   [types (@ i32)])                      ; its parameters', as called
 
@@ -8543,6 +8553,10 @@
           [was-borrowings borrowings])
       (set! (written.fn mark) f)
       (set! (written.next mark) inlining)
+      (set! (written.depth mark)
+            (if-some (w inlining) (then (+ (written.depth w) 1)) (else 1)))
+      (when (> (written.depth mark) 128)
+        (expansion-limit "inline depth" 128))
       (set! (written.before mark) choices)
       (set! (written.locals mark) locals)
       (set! (written.borrowed mark) borrowed)
@@ -8564,6 +8578,7 @@
             [picks picked]
             [body
              (loop again
+               (inline-work!)
                ;; A failed attempt may have made a loop or a return.
                (set! (written.again mark) none)
                (set! (label.type l) 0)
@@ -8782,7 +8797,7 @@
                none)])
     (cond
       [(is? macro-def d)
-       (macro-in! (sure d) 1000)
+       (macro-in! (sure d))
        (let ([n (ex (macro-expand (sure-is macro-def d) form) vars hint)])
          (macro-out!)
          n)]
@@ -9045,6 +9060,7 @@
 ;; the type its place wants, or 0, which only numbers with no other clue
 ;; use.
 (func (ex [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
+  (expression-work!)
   (case (form-kind form)
     [(kind-int) (node-whole (form-int-value form))]
     [(kind-float) (node-float (form-float-value form))]

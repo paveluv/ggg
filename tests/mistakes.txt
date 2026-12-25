@@ -97,15 +97,11 @@ line 3: int is not a type
 > a definition that is none
 line 3: (fun (f (x i32)) -> i32 x) is not a definition
 > a macro that never ends
-line 6: f: the macro m is used in what macros stand for, 1000 deep: one that
-uses itself needs a rule that ends it
-  in (m 1)
-  in (m 1)
+line 6: f: expansion limit: macro depth (200)
+  expanding m <- m <- m <- m <- m <- m
 > among definitions
-line 5: the macro m is used in what macros stand for, 200 deep: one that uses
-itself needs a rule that ends it
-  in (m 1)
-  in (m 1)
+line 5: expansion limit: macro depth (200)
+  expanding m <- m <- m <- m <- m <- m
 > an offset that is no number
 line 3: f: a number is wanted after the =
   in (i32.load offset=-4 p)
