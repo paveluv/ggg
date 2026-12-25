@@ -1996,6 +1996,7 @@
 
 (define (stays! n)
   (hashtable-delete! *read-from* n)
+  (hashtable-delete! *tests* n)
   (let* ([w (node-wat n)]
          [w (if (and (seq? w) (pair? (cdr w)) (null? (cddr w)))
                 (cadr w)
@@ -2058,7 +2059,9 @@
       [(and (eq? nt 'lit) (not (values-type? t)))
        (list (lit-node->wat n t))]
       [(eq? nt 'str) (tail-forms (materialize n #f) t who)]
-      [(type-fits? nt t) (seq-forms n)]
+      [(or (type-fits? nt t)
+           (and (place? t) (type-fits? (node-type (proved n)) t)))
+       (seq-forms n)]
       [(eq? nt 'never)
        (let ([forms (seq-forms n)])
          (if (and (pair? forms) (jump? (car (last-pair forms))))
@@ -2106,8 +2109,12 @@
 (define (make-seq stmts tail hint)
   (if (null? stmts)
       tail
-      (let ([tail (materialize tail hint)])
-        (make-node `(%seq ,@stmts ,@(seq-forms tail)) (node-type tail)))))
+      (let* ([tail (materialize tail hint)]
+             [n (make-node `(%seq ,@stmts ,@(seq-forms tail)) (node-type tail))]
+             [fact (and (place? (node-type tail))
+                        (hashtable-ref *proof* tail #f))])
+        (when fact (hashtable-set! *proof* n fact))
+        n)))
 
 ;;; ---------------------------------------------------------------- expanding
 
@@ -2365,9 +2372,7 @@
       (if (null? forms)
           (let ([nodes (reverse done)])
             (if alike? (agreed name nodes all vars since) nodes))
-          (let ([n (if (and (pair? done) (settles? name (car done)))
-                       (car done)
-                       (ex (car forms) vars hint))])
+          (let ([n (ex (car forms) vars hint)])
             (loop (cdr forms)
                   (or hint
                       (and alike? (memq (node-type n) '(i32 i64 f32 f64))
@@ -2409,6 +2414,118 @@
     [(_ (name form vars hint) body ...)
      (hashtable-set! *special* 'name (lambda (form vars hint) body ...))]))
 
+;; A fact uses the resolved binder, not the WAT name two independent
+;; variables may borrow. Each entry is (id version origin). A write
+;; replaces its version and removes the proof. Lists are persistent,
+;; so restoring an alternative's entry state takes one set!.
+(define *facts* '())
+(define *exits* '())                      ; label -> reaching facts or #f
+(define *proof* (make-weak-eq-hashtable)) ; read node -> fact at the read
+(define *tests* (make-weak-eq-hashtable)) ; test node -> true / false exits
+
+(define (nullable-local? b)
+  (and b (place? (cddr b)) (place-maybe? (cddr b))))
+
+(define (fact-with b version origin)
+  (let ([prior (assq b *facts*)])
+    (cons (list b version origin)
+          (if prior (remq prior *facts*) *facts*))))
+
+(define (wrote! b)
+  (when (nullable-local? b)
+    (set! *facts* (fact-with b (gensym) #f))))
+
+;; #f denotes no ordinary successor. Keep a proof only if every
+;; incoming version has one, keeping both origins when they differ.
+(define (join-facts a b)
+  (cond
+    [(or (not a) (eq? a b)) b]
+    [(not b) a]
+    [else
+     (fold-left
+      (lambda (out x)
+        (let ([y (assq (car x) b)])
+          (cond
+            [(eq? x y) (cons x out)]
+            [(and y (caddr x) (caddr y))
+             (cons (list (car x)
+                         (if (eq? (cadr x) (cadr y)) (cadr x) (gensym))
+                         (list 'join (caddr x) (caddr y))) out)]
+            [else out])))
+      '() a)]))
+
+(define (normal-facts n)
+  (and (not (eq? (node-type n) 'never)) *facts*))
+
+(define (jump-facts! l state)
+  (let ([to (assq l *exits*)])
+    (when to (set-cdr! to (join-facts (cdr to) state)))))
+
+;; Proofs belong to reads. A later operand may have written the
+;; variable before the first operand is checked for its use.
+(define (proved n)
+  (if (and (place? (node-type n)) (hashtable-ref *proof* n #f))
+      (retyped n (place-sure (node-type n)))
+      n))
+
+(define (test-paths n)
+  (or (hashtable-ref *tests* n #f)
+      (let ([b (hashtable-ref *read-from* n #f)])
+        (cons (if (nullable-local? b)
+                  (let ([prior (assq b *facts*)])
+                    (fact-with b (if prior (cadr prior) b)
+                               (if (pair? *cur-forms*) (car *cur-forms*) n)))
+                  *facts*)
+              *facts*))))
+
+(define (test-result n yes no)
+  (unless (eq? yes no) (hashtable-set! *tests* n (cons yes no)))
+  n)
+
+;; Each operand sees the facts of the edge reaching it. The other
+;; exits join on the short-circuit side. A value used without a branch
+;; takes the intersection of both outcomes.
+(define (logical-op name proc forms vars)
+  (let ([and? (eq? name 'and)])
+    (let loop ([forms forms] [done '()] [other #f])
+      (let* ([n (ex (car forms) vars #f)]
+             [paths (test-paths n)]
+             [next (if and? (car paths) (cdr paths))]
+             [more? (pair? (cdr forms))]
+             [stop? (and more? (settles? name n))]
+             [other (if (and more? (lit? n) (not stop?))
+                        other
+                        (join-facts other (if and? (cdr paths) (car paths))))]
+             [done (cons (as-truth n name) done)])
+        (cond
+          [(eq? name 'not) (test-result (apply-meta proc done) next other)]
+          [(or (not more?) stop?)
+           (set! *facts* (join-facts next other))
+           ;; A nonfinal truth still has a suffix, so (or 7 ...) is 1.
+           (let* ([args (if stop? (cons (car done) done) done)]
+                  [result (apply-meta proc (reverse args))])
+             (if and? (test-result result next other)
+                 (test-result result other next)))]
+          [else
+           (set! *facts* next)
+           (loop (cdr forms) done other)])))))
+
+(define (compare-place name operands)
+  (let* ([args (if (and (pair? (cdr operands))
+                        (memq name '(+ - < <= > >= <u <=u >u >=u)))
+                   (map proved operands)
+                   operands)]
+         [n (apply-meta place-op (list name args))]
+         [read (and (memq name '(= !=))
+                    (cond [(none? (car operands)) (cadr operands)]
+                          [(none? (cadr operands)) (car operands)]
+                          [else #f]))])
+    (if read
+        (let ([paths (test-paths read)])
+          (if (eq? name '=) (test-result n (cdr paths) (car paths))
+              (test-result n (car paths) (cdr paths))))
+        n)))
+
 ;; Each binder gets a fresh entry in vars. Its identity survives
 ;; sharing or changing the WAT local used for its value.
 ;; Expands a form to a node. vars is the variables in scope, as
@@ -2441,7 +2558,10 @@
 
 (define (read-variable b)
   (let ([n (read-local (cadr b) (cddr b))])
-    (when (place? (cddr b)) (hashtable-set! *read-from* n b))
+    (when (place? (cddr b))
+      (hashtable-set! *read-from* n b)
+      (let ([fact (assq b *facts*)])
+        (when (and fact (caddr fact)) (hashtable-set! *proof* n fact))))
     n))
 
 (define (ex-id id vars)
@@ -2591,7 +2711,7 @@
 ;; given, of a node: a place that it is given is of what it reads; and
 ;; nothing else is given in the module's own memory.
 (define (memory-at at name align m)
-  (let ([t (node-type at)])
+  (let* ([at (proved at)] [t (node-type at)])
     (cond
       [(place? t)
        (when (place-maybe? t) (not-for-place name t))
@@ -2681,6 +2801,10 @@
            => (lambda (p) (p form vars hint))]
           [(macro? what)
            (in-macro what (ex (macro-expand what form) vars hint))]
+          [(and (op? what) (memq name '(not and or))
+                (eq? (op-name what) name))
+           (op-takes! name (op-proc what) (length (cdr form)))
+           (logical-op name (op-proc what) (cdr form) vars)]
           [(op? what)
            ;; a field's record says its memory, which is not named
            ;; first, as it was before a place said it
@@ -2699,13 +2823,9 @@
                [(or (hashtable-ref *field-offsets* what #f)
                     (hashtable-ref *struct-fields* what #f))
                 (apply-meta (op-proc what) operands)]
-               ;; a place is a truth: whether it is one
-               [(memq name '(not and or))
-                (apply-meta (op-proc what)
-                            (map (lambda (n) (as-truth n name)) operands))]
                ;; a place has few operators, and they are its own
                [(exists (lambda (n) (place? (node-type n))) operands)
-                (apply-meta place-op (list name operands))]
+                (compare-place name operands)]
                [else
                 (fluid-let ([*tee* (and (eq? form *tee-form*)
                                         (or *tee-near* (not (eq? name '-))))])
@@ -3419,6 +3539,7 @@
                         (lambda (leave)
                           (vector-set! again 4 leave)
                           (fluid-let ([*inlining* (cons f *inlining*)]
+                                      [*facts* '()] [*exits* '()]
                                       [*own-forms* (or *own-forms*
                                                        *cur-forms*)]
                                       [*inline-exit* (cons l f)]
@@ -3827,7 +3948,10 @@
   (unless (and (pair? (cdr form)) (list? (cadr form)))
     (schwa-error "it is (let ([name value] ...) form ...)"))
   (fluid-let ([*borrowings* *borrowings*])
-    (let-bindings form vars hint *borrowings*)))
+    (let ([n (let-bindings form vars hint *borrowings*)])
+      ;; Do not accumulate out-of-scope facts across unrolled turns.
+      (set! *facts* (filter (lambda (f) (memq (car f) vars)) *facts*))
+      n)))
 
 ;; Keeps what a let says of a variable that it gives no type, which
 ;; `var` is then: `b` is its [name value].
@@ -4041,20 +4165,23 @@
   (unless (and (list? form) (<= 3 (length form) 4))
     (schwa-error "it is (if test branch), or (if test branch branch)"))
   ;; a constant of a type is known too
-  (let* ([test (untyped (ex (cadr form) vars 'i32) #t)]
+  (let* ([source (ex (cadr form) vars 'i32)]
+         [test (untyped source #t)]
          [rest (cddr form)])
     (cond
       [(lit? test)
        (unless (and (exact? (lit-value test)) (integer? (lit-value test)))
          (schwa-error "if: ~s is not a truth" (lit-value test)))
        (set! *picked* (+ *picked* 1))
+       (let ([edges (test-paths source)])
+         (set! *facts* (if (zero? (lit-value test)) (cdr edges) (car edges))))
        (cond [(not (zero? (lit-value test)))
               (if-branch (car rest) #f vars hint)]
              [(pair? (cdr rest)) (if-branch (cadr rest) #t vars hint)]
              [else (make-node '(%seq) 'void)])]
       [else
        (if-of (co (as-truth test "if") 'i32 "if's test") rest vars vars
-              hint)])))
+              hint test)])))
 
 ;; A branch of an if: a form, or several, the first branch's as (then
 ;; form ...) and the second's as (else form ...).
@@ -4087,30 +4214,37 @@
 ;; An if of a test that is made already, and of its branches, one or
 ;; two. `yes` is what the first branch has in scope: more than the
 ;; second by a name, where the test gave one (if-some).
-(define (if-of test rest yes vars hint)
-  (if (null? (cdr rest))
-      (let ([forms (stmt-forms (if-branch (car rest) #f yes hint) "if")])
-        ;; an if that does nothing but jump is a jump that asks
-        (make-node (if (and (= (length forms) 1) (pair? (car forms))
-                            (eq? (caar forms) 'br) (= (length (car forms)) 2))
-                       `(br_if ,(cadar forms) ,test)
-                       `(if ,test (then ,@forms)))
-                   'void))
-      (let* ([a (if-branch (car rest) #f yes hint)]
-             [b (if-branch (cadr rest) #t vars (branch-hint a hint))]
-             [t (begin
-                  (or-of-places (car rest) a b)
-                  (or-of-places (cadr rest) b a)
-                  (branch-type a b hint))])
-        (if (valued? t)
-            (make-node `(if (result ,@(result-types t)) ,test
-                            (then ,@(tail-forms a t "if"))
-                            (else ,@(tail-forms b t "if")))
-                       t)
-            (make-node `(if ,test
-                            (then ,@(stmt-forms a "if"))
-                            (else ,@(stmt-forms b "if")))
-                       t)))))
+(define (if-of test rest yes vars hint source)
+  (let* ([paths (test-paths source)]
+         [a (begin (set! *facts* (car paths))
+                   (if-branch (car rest) #f yes hint))]
+         [left (normal-facts a)]
+         [b (begin (set! *facts* (cdr paths))
+                   (and (pair? (cdr rest))
+                        (if-branch (cadr rest) #t vars (branch-hint a hint))))])
+    (set! *facts* (or (join-facts left (if b (normal-facts b) *facts*)) '()))
+    (if (not b)
+        (let ([forms (stmt-forms a "if")])
+          ;; an if that does nothing but jump is a jump that asks
+          (make-node (if (and (= (length forms) 1) (pair? (car forms))
+                              (eq? (caar forms) 'br)
+                              (= (length (car forms)) 2))
+                         `(br_if ,(cadar forms) ,test)
+                         `(if ,test (then ,@forms)))
+                     'void))
+        (let ([t (begin
+                   (or-of-places (car rest) a b)
+                   (or-of-places (cadr rest) b a)
+                   (branch-type a b hint))])
+          (if (valued? t)
+              (make-node `(if (result ,@(result-types t)) ,test
+                              (then ,@(tail-forms a t "if"))
+                              (else ,@(tail-forms b t "if")))
+                         t)
+              (make-node `(if ,test
+                              (then ,@(stmt-forms a "if"))
+                              (else ,@(stmt-forms b "if")))
+                         t))))))
 
 ;; Keys are the resolved bindings, compared by identity. A counter has
 ;; no snapshot. A match has the binding whose value it tests, if it
@@ -4195,7 +4329,7 @@
         (lambda (b wat bind)
           (if-of (if b (node-wat (read-local wat t))
                      `(local.tee ,(set-of! wat) ,test))
-                 (cddr form) (bind name sure) vars hint))))))
+                 (cddr form) (bind name sure) vars hint n))))))
 
 ;;; -- blocks, and the jumps that leave them
 
@@ -4354,10 +4488,15 @@
                              (and loop? 'void) vars #f))]
          [head (if l (list kind (label-wat l)) (list kind))]
          [picks *picked*]
-         [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)])
+         [out (and l (not loop?) (cons l #f))]
+         [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)]
+                           [*exits* (if out (cons out *exits*) *exits*)])
+                 (when loop? (set! *facts* '()))
                  (materialize (ex-body forms vars hint) hint))]
          [t (node-type body)]
          [carried (and l (not loop?) (label-type l))])
+    (when out
+      (set! *facts* (or (join-facts (cdr out) (normal-facts body)) '())))
     ;; a loop that nothing goes back to is a block, and is written as
     ;; one where it is meant: else it is a loop that was to go on. But
     ;; in a function that is written out, the jump can be in a branch
@@ -4426,9 +4565,9 @@
              `(%seq (local.set ,(set-of! (cadr b)) ,value)
                     (br ,(label-wat l)))
              'never)))
-        (make-node `(br ,(label-wat l)
-                        ,@(jump-values (list l) rest vars 'br))
-                   'never))))
+        (let ([carry (jump-values (list l) rest vars 'br)])
+          (jump-facts! l *facts*)
+          (make-node `(br ,(label-wat l) ,@carry) 'never)))))
 
 ;; (break) leaves the loop that it is in, a while, a for, a forever or
 ;; another of the prelude's; and (continue) leaves the turn, and the
@@ -4441,6 +4580,7 @@
                  (schwa-error "~a: there is no loop around this" word))])
       (label-jumped-set! l #t)
       (label-carry! l 'void word)
+      (jump-facts! l *facts*)
       (make-node `(br ,(label-wat l)) 'never))))
 
 (define-special (break form vars hint) (ex-turn form))
@@ -4455,22 +4595,30 @@
     (schwa-error "br_if: it is (br_if label value ... test)"))
   (let* ([l (find-label (cadr form) 'br_if)]
          [rest (cddr form)]
-         [carried (list-head rest (- (length rest) 1))]
+         ;; A carried value runs before the test, even on fallthrough.
+         [forms (list-head rest (- (length rest) 1))]
+         [hint (if (valued? (label-type l)) (label-type l) (label-hint l))]
+         [n (and (pair? forms) (ex-several forms vars hint))]
          [test (ex (car (last-pair rest)) vars 'i32)])
     (cond
-      [(not (lit? test))
-       (let ([carry (jump-values (list l) carried vars 'br_if)])
-         (make-node `(br_if ,(label-wat l) ,@carry
-                            ,(co (as-truth test 'br_if) 'i32 'br_if))
-                    (if (null? carried) 'void (label-type l))))]
-      [(not (and (exact? (lit-value test)) (integer? (lit-value test))))
+      [(and (lit? test)
+            (not (and (exact? (lit-value test)) (integer? (lit-value test)))))
        (schwa-error "br_if: ~s is not a truth" (lit-value test))]
-      [(not (zero? (lit-value test)))
-       (make-node `(br ,(label-wat l)
-                       ,@(jump-values (list l) carried vars 'br_if))
-                  'never)]
-      [(null? carried) (make-node '(%seq) 'void)]
-      [else (ex-several carried vars (label-hint l))])))
+      [(and (lit? test) (zero? (lit-value test)))
+       (or n (make-node '(%seq) 'void))]
+      [else
+       (when (and n (not (valued? (node-type n))))
+         (schwa-error "br_if: what it carries has no value"))
+       (label-carry! l (if n (node-type n) 'void) 'br_if)
+       (let* ([paths (test-paths test)]
+              [carry (if n (seq-forms n) '())])
+         (jump-facts! l (car paths))
+         (set! *facts* (cdr paths))
+         (if (lit? test)
+             (make-node `(br ,(label-wat l) ,@carry) 'never)
+             (make-node `(br_if ,(label-wat l) ,@carry
+                                ,(co (as-truth test 'br_if) 'i32 'br_if))
+                        (label-type l))))])))
 
 ;; (br_table label ... value ... index) leaves the block that the index
 ;; picks, counting the labels from 0; the last label is for every other
@@ -4501,6 +4649,7 @@
                 [carry (jump-values labels before vars 'br_table)]
                 [index (co (ex (car (last-pair rest)) vars 'i32) 'i32
                            'br_table)])
+           (for-each (lambda (l) (jump-facts! l *facts*)) labels)
            (make-node `(br_table ,@(map label-wat labels) ,@carry ,index)
                       'never))]))))
 
@@ -4580,10 +4729,15 @@
               [other (ex-body (cdr other) (car other) hint)]
               [else (make-node '(%seq) 'void)])))
         (let* ([index (co index 'i32 "a case's index")]
-               [bodies (map-in-order
-                        (lambda (c) (ex-body (cdr c) (car c) hint))
-                        clauses)]
-               [other (and other (ex-body (cdr other) (car other) hint))]
+               [entry *facts*]
+               [out (and (not other) entry)]
+               [arm (lambda (c)
+                      (set! *facts* entry)
+                      (let ([n (ex-body (cdr c) (car c) hint)])
+                        (set! out (join-facts out (normal-facts n)))
+                        n))]
+               [bodies (map-in-order arm clauses)]
+               [other (and other (arm other))]
                [t (if other
                       (nodes-type (append bodies (list other)) hint 'case
                                   "clauses")
@@ -4591,6 +4745,7 @@
                [count (length (apply append keys))]
                [low (if (zero? count) 0 (apply min (apply append keys)))]
                [high (if (zero? count) 0 (apply max (apply append keys)))])
+          (set! *facts* (or out '()))
           (make-node
            (if (and (>= count 4) (<= (- high low -1) (* 4 count)))
                (case-table index keys bodies other t low high)
@@ -4804,6 +4959,7 @@
   (let ([l (find-label (cadr form) 'br_on_null)]
         [n (ref-operand (caddr form) vars 'br_on_null)])
     (label-carry! l 'void 'br_on_null)
+    (jump-facts! l *facts*)
     (make-node `(br_on_null ,(label-wat l) ,@(seq-forms n))
                (nonnull-of (node-type n)))))
 
@@ -4816,6 +4972,7 @@
   (let ([l (find-label (cadr form) 'br_on_non_null)]
         [n (ref-operand (caddr form) vars 'br_on_non_null)])
     (label-carry! l (nonnull-of (node-type n)) 'br_on_non_null)
+    (jump-facts! l *facts*)
     (make-node `(br_on_non_null ,(label-wat l) ,@(seq-forms n)) 'void)))
 
 (define (table-named id who)
@@ -5177,10 +5334,10 @@
                       (aside-named (cadddr form) who))])
         (array-set! d who)
         (array-holds! d elems? who)
-        (make-node `(,who ,d ,from ,(co a d who)
-                          ,(co (ex (caddr form) vars 'i32) 'i32 who)
-                          ,@(ex-args who (cddddr form) '(i32 i32) vars))
-                   'void)))))
+        (let ([i (co (ex (caddr form) vars 'i32) 'i32 who)])
+          (make-node `(,who ,d ,from ,(co a d who) ,i
+                            ,@(ex-args who (cddddr form) '(i32 i32) vars))
+                     'void))))))
 
 ;; Checks that an array's elements can be made of data, which is bytes,
 ;; or of elements, which are functions.
@@ -5242,16 +5399,16 @@
 (define-special (array.copy form vars hint)
   (unless (= (length form) 6)
     (schwa-error "array.copy: it is (array.copy to i from j n)"))
-  (let-values ([(to to-d) (array-operand (cadr form) vars 'array.copy)]
-               [(from from-d) (array-operand (cadddr form) vars
-                                             'array.copy)])
+  (let*-values ([(to to-d) (array-operand (cadr form) vars 'array.copy)]
+                [(i) (co (ex (caddr form) vars 'i32) 'i32 'array.copy)]
+                [(from from-d) (array-operand (cadddr form) vars
+                                              'array.copy)])
     (array-set! to-d 'array.copy)
     (unless (type-fits? (cadr (array-elem from-d)) (cadr (array-elem to-d)))
       (schwa-error "array.copy: ~a's elements don't fit ~a's"
                    (type-label from-d) (type-label to-d)))
     (make-node `(array.copy ,to-d ,from-d ,(co to to-d 'array.copy)
-                            ,(co (ex (caddr form) vars 'i32) 'i32
-                                 'array.copy)
+                            ,i
                             ,(co from from-d 'array.copy)
                             ,@(ex-args 'array.copy (cddddr form) '(i32 i32)
                                        vars))
@@ -5310,6 +5467,7 @@
           (schwa-error "~a: ~a is no kind of ~a" who (type-label t)
                        (type-label from)))
         (label-carry! l (if fail? rest t) who)
+        (jump-facts! l *facts*)
         (make-node `(,who ,(label-wat l) ,(wat-ref from) ,(wat-ref t)
                           ,@(seq-forms n))
                    (if fail? t rest))))))
@@ -5388,7 +5546,7 @@
 ;; #f of the module's own. A number is no place here, nor is a place
 ;; that may be none.
 (define (run-at form vars who)
-  (let* ([n (ex form vars 'i32)]
+  (let* ([n (proved (ex form vars 'i32))]
          [t (node-type n)])
     (cond
       [(and (place? t) (not (place-maybe? t)))
@@ -5527,6 +5685,7 @@
       [(memq kind '(catch_all catch_all_ref))
        (unless (= (length clause) 2) (bad))
        (let ([l (find-label (cadr clause) kind)])
+         (jump-facts! l '())
          (label-carry! l (if ref? 'exnref 'void) kind)
          `(,kind ,(label-wat l)))]
       [else
@@ -5535,6 +5694,7 @@
               [l (find-label (caddr clause) kind)]
               [types (map cdr (tagdef-params t))])
          (ref! t)
+         (jump-facts! l '())
          (label-carry! l
                        (cond
                          [(not ref?) (tag-carries t)]
@@ -5651,11 +5811,20 @@
              (loop (cdr cs) (cons t tags)))]
           [else (loop (cdr cs) tags)]))))
   (let* ([body (ex-body body vars hint)]
-         [handlers (map-in-order (lambda (c) (ex-handler c vars hint))
-                                 clauses)]
+         [out (normal-facts body)]
+         [handlers
+          (map-in-order
+           (lambda (c)
+             ;; An exception may have been raised after any write.
+             (set! *facts* '())
+             (let ([h (ex-handler c vars hint)])
+               (set! out (join-facts out (normal-facts (vector-ref h 2))))
+               h))
+           clauses)]
          [t (nodes-type (cons body
                               (map (lambda (h) (vector-ref h 2)) handlers))
                         hint 'try "forms and clauses")])
+    (set! *facts* (or out '()))
     (set! *serial* (+ *serial* 1))
     (let* ([done (sym "$try~" *serial*)]
            [names (map (lambda (i) (sym done "." i))
@@ -5928,6 +6097,7 @@
             (for-each
              (lambda (l t p)
                (check-write! l vars)
+               (wrote! l)
                (unless (type-fits? t (cddr l))
                  (schwa-error "~s is ~a, and is given ~a" (id-name p)
                               (type-label (cddr l)) (type-label t))))
@@ -5978,7 +6148,9 @@
     (when (and (narrower? (cddr b) (node-type n)) (unsaid? b))
       (schwa-error "~a wants ~a, has ~a~a" who (cddr b) (node-type n)
                    (unsaid-text b (cddr b) (node-type n))))
-    (co n (cddr b) who)))
+    (let ([v (co n (cddr b) who)])
+      (wrote! b)
+      v)))
 
 ;; Sets a variable or a global by its name.
 (define (ex-set-name place value vars)
@@ -6181,7 +6353,8 @@
   (case-lambda
     [(form who) (const-value form who '())]
     [(form who vars)
-     (let ([n (ex form vars #f)])
+     (let ([n (fluid-let ([*facts* *facts*] [*exits* '()])
+                (ex form vars #f))])
        ;; what is made of a place is a place, to whoever keeps it,
        ;; and none is none
        (set! *const-type* (cond
@@ -6256,6 +6429,7 @@
 ;; is not worked out.
 (define (ask-form x vars hint)
   (fluid-let ([*locals* *locals*]
+              [*facts* *facts*] [*exits* '()]
               [*refs* *refs*]
               [*local-names* (and *local-names*
                                   (hashtable-copy *local-names* #t))])
@@ -6621,7 +6795,7 @@
                           read clock)
                          (kind-test "if-is" kind
                                     (kind-number family read clock)))]
-               [body (if-of test rest (bind name narrow) vars hint)])
+               [body (if-of test rest (bind name narrow) vars hint arg)])
           (if (and kept (not maybe?))
               (make-seq `((local.set ,kept ,(node-wat n))) body hint)
               body))))))
@@ -6769,7 +6943,7 @@
 (define (ex-held args value vars)
   (unless (= (length args) 1)
     (schwa-error "^ takes one: the place whose thing it is"))
-  (let* ([at (ex (car args) vars #f)]
+  (let* ([at (proved (ex (car args) vars #f))]
          [t (node-type at)])
     (unless (place? t)
       (schwa-error "^ takes a place, and is given ~a" (type-label t)))
@@ -6982,7 +7156,7 @@
             (make-node '(%seq) 'void)
             (if-branch (car rest) #f vars hint))
         (if-of (co (as-truth test "if") 'i32 "if's test") rest yes vars
-               hint))))
+               hint test))))
 
 ;;; ---------------------------------------------------------------- defining
 ;;; The forms a library is made of. Each defines a name in the library
@@ -8347,7 +8521,7 @@
 ;; Returns the address that a field's word is given, as WAT: a place
 ;; that it is given is of the layout's record.
 (define (record-at p self who)
-  (let* ([p (placed p)]
+  (let* ([p (proved (placed p))]
          [t (node-type p)])
     (cond
       [(or (and (place? t)
@@ -8907,6 +9081,7 @@
 
 (define (expand-fn-of! f)
   (fluid-let ([*cur-fn* f]
+              [*facts* '()] [*exits* '()]
               [*code-lib* #f]
               [*inlining* '()]
               [*inline-again* #f]

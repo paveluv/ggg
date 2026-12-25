@@ -79,6 +79,7 @@
   [held (@? held-range)]                ; of a place known as the module
                                         ; is built, the buffer or data
                                         ; that it was made of
+  [proof (@? fact)] [paths (@? edges)]
   [source (@? binding)]                 ; a direct read of this binding
   [part-base (@? instr)]                ; of a record in a record, what
   [part-offset i64])                    ; leaves the outermost one's
@@ -100,6 +101,8 @@
     (set! (node.value n) 0)
     (set! (node.held n) none)
     (set! (node.source n) none)
+    (set! (node.proof n) none)
+    (set! (node.paths n) none)
     (set! (node.part-base n) none)
     (set! (node.part-offset n) 0)
     ;; a vector's lanes are kept with the instruction that leaves it:
@@ -421,7 +424,9 @@
        (if (and (node.last n) (jump? (sure (node.last n))))
            (values (node.first n) (node.last n))
            (row-add! (node.first n) (node.last n) (op-on op-unreachable)))]
-      [(type-fits? nt t) (values (node.first n) (node.last n))]
+      [(or (type-fits? nt t) (and (node.proof n)
+                                  (type-fits? (usable-type n) t)))
+       (values (node.first n) (node.last n))]
       [(= nt t-void)
        (oops (string-of (str who) " wants " (str (type-name t))
                         ", and has no value"))]
@@ -493,7 +498,9 @@
       tail
       (let ([tail (materialize tail hint)]
             [(a b) (row-join first last (node.first tail) (node.last tail))])
-        (node-new (node.type tail) a b))))
+        (let ([n (node-new (node.type tail) a b)])
+          (set! (node.proof n) (node.proof tail))
+          n))))
 
 ;;; ---------------------------------------------------------------- variables
 
@@ -505,7 +512,7 @@
   [next (@? binding)] [name (@? form)] [local i32] [type i32]
   ;; of a let's that says no type, its [name value]; or none
   [said (@? form)]
-  [access i32] [matches (@? snapshot)])
+  [access i32] [matches (@? snapshot)] [depth i32])
 
 (func (bind [vars (@? binding)] [name (@? form)] [local i32] [type i32])
   -> (@ binding)
@@ -515,6 +522,9 @@
     (set! (binding.local b) local)
     (set! (binding.type b) type)
     (set! (binding.access b) mutable-name)
+    (set! (binding.depth b) (if-some (v vars)
+                             (then (+ (binding.depth v) 1))
+                             (else 1)))
     (set! (binding.matches b) (if-some (v vars)
                                (then (binding.matches v))
                                (else none)))
@@ -529,6 +539,149 @@
   (let ([b (bind vars name local type)])
     (set! (binding.said b) said)
     b))
+
+;;; Presence belongs to a version of a logical binding. Never key it by
+;;; a local number (which may be borrowed), spelling or memory address.
+;;; A branch saves a head pointer. Restoring it restores all versions
+;;; and their tests together. The lists share unchanged suffixes.
+(layout fact
+  [next (@? fact)] [id (@ binding)] [version i32] [test (@? form)]
+  [left (@? fact)] [right (@? fact)])    ; both origins of a join
+(var facts (@? fact) none)
+(var kept-facts (@? fact) none)
+(var probing i32 0)
+(var kept-probing i32 0)
+
+;; A type or constant query expands code without running it. Its own
+;; blocks can join paths, but it cannot jump to a surrounding block.
+(func (ex-probe [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
+  (inc! probing)
+  (let ([before facts] [n (ex form vars hint)])
+    (set! facts before)
+    (dec! probing)
+    n))
+
+(func (fact-of [b (@ binding)]) -> (@? fact)
+  (let ([fs facts])
+    (while-some (f fs (fact.next f))
+      (when (= (fact.id f) b) (return f))))
+  none)
+
+(func (fact-new [b (@ binding)] [test (@? form)]) -> (@ fact)
+  (let ([f (mem-new c-who fact)])
+    (set! (fact.id f) b)
+    (set! (fact.version f) (if test (i32 b) (i32 f)))
+    (set! (fact.test f) test)
+    (set! (fact.left f) none)
+    (set! (fact.right f) none)
+    (set! (fact.next f) none)
+    f))
+
+;; New bindings are deeper. Drop their entries on leaving the scope
+;; so a let in an unroll cannot accumulate thousands of dead proofs.
+(func (leave-scope! [vars (@? binding)])
+  (while facts
+    (let ([f (sure facts)])
+      (when (and vars (<= (binding.depth (fact.id f))
+                          (binding.depth vars))) (break))
+      (set! facts (fact.next f)))))
+
+;; Keep one entry per changed binding in descending scope depth.
+;; A write starts a fresh version. Testing an existing one keeps it.
+(func (binding-facts [b (@ binding)] [test (@? form)]) -> (@ fact)
+  (let ([f (fact-new b test)]
+        [head f]
+        [last (@? fact) none]
+        [rest facts])
+    (while rest
+      (let ([p (@ fact) rest])
+        (when (<= (binding.depth (fact.id p)) (binding.depth b))
+          (when (= (fact.id p) b)
+            (when test (set! (fact.version f) (fact.version p)))
+            (set! rest (fact.next p)))
+          (break))
+        (let ([copy (mem-new c-who fact)])
+          (memory.copy copy p (size-of fact))
+          (if-some (last last)
+            (then (set! (fact.next last) copy))
+            (else (set! head copy)))
+          (set! last copy))
+        (set! rest (fact.next p))))
+    (when-some (last last) (set! (fact.next last) f))
+    (set! (fact.next f) rest)
+    head))
+
+(func (assigned! [b (@ binding)])
+  (when (at-maybe? (binding.type b))
+    (set! facts (binding-facts b none))))
+
+;; Both reaching paths must prove presence. Two different versions
+;; create a new version at the join. A common suffix is already valid.
+(func (common-facts [a (@? fact)] [b (@? fact)]) -> (@? fact)
+  (let ([first (@? fact) none] [last (@? fact) none])
+    (while (and a b (!= a b))
+      (let ([x (@ fact) a] [y (@ fact) b]
+            [i (binding.depth (fact.id x))] [j (binding.depth (fact.id y))])
+        (when (>=u i j) (set! a (fact.next x)))
+        (when (>=u j i) (set! b (fact.next y)))
+        (when (and (= (fact.id x) (fact.id y)) (fact.test x) (fact.test y))
+          (let ([f (fact-new (fact.id x) (fact.test x))])
+            (set! (fact.left f) x)
+            (set! (fact.right f) y)
+            (set! (fact.version f)
+                  (if (= (fact.version x) (fact.version y))
+                      (fact.version x) (i32 f)))
+            (if-some (last last)
+              (then (set! (fact.next last) f))
+              (else (set! first f)))
+            (set! last f)))))
+    (let ([tail (if (= a b) a none)])
+      (unless last (return tail))
+      (set! (fact.next last) tail)
+      first)))
+
+;; An edge without a successor contributes nothing, unlike a reachable
+;; edge with no facts.
+(layout join [seen i32] [kept (@? fact)])
+(func (join-new) -> (@ join)
+  (let ([j (mem-new c-who join)])
+    (set! (join.seen j) 0)
+    (set! (join.kept j) none)
+    j))
+
+(func (arrive! [j (@ join)] [path (@? fact)])
+  (set! (join.kept j) (if (join.seen j) (common-facts (join.kept j) path) path))
+  (set! (join.seen j) 1))
+
+(layout edges [yes (@? fact)] [no (@? fact)])
+(func (split [yes (@? fact)] [no (@? fact)]) -> (@? edges)
+  (when (= yes no) (return none))
+  (let ([e (mem-new c-who edges)])
+    (set! (edges.yes e) yes)
+    (set! (edges.no e) no)
+    e))
+
+(func (test-paths [n (@ node)] [test (@? form)]) -> (@? edges)
+  (when (and (node.source n) (at-maybe? (node.type n)))
+    (return (split (binding-facts (sure (node.source n)) test) facts)))
+  (node.paths n))
+
+(func (on-edge [e (@? edges)] [yes i32]) -> (@? fact)
+  (if-some (e e)
+    (then (if yes (edges.yes e) (edges.no e)))
+    (else facts)))
+
+(func (with-paths [n (@ node)] [e (@? edges)]) -> (@ node)
+  (set! (node.paths n) e)
+  n)
+
+(func (opposite [e (@? edges)]) -> (@? edges)
+  (if-some (e e) (then (split (edges.no e) (edges.yes e))) (else none)))
+
+;; Consult the proof captured at the read, never the state after a
+;; later operand. Inference, tests and type-is? see the declared type.
+(func (usable-type [n (@ node)]) -> i32
+  (if (node.proof n) (at-sure (node.type n)) (node.type n)))
 
 ;; Returns the variable that a form names, or none.
 (func (find-var [vars (@? binding)] [name (@? form)]) -> (@? binding)
@@ -1485,6 +1638,7 @@
 
 (func (stays! [n (@ node)]) -> (@ node)
   (set! (node.source n) none)
+  (set! (node.paths n) none)
   (let ([i (node.first n)])
     (when-some (i i)
       (when (and (= i (node.last n))
@@ -2070,7 +2224,7 @@
 ;; given, of a node: a place that it is given is of what it reads, and
 ;; in the module's own memory; and nothing else is given there.
 (func (memory-at [at (@ node)] [op i32] [m (@? memdef)]) -> (@ node)
-  (let ([t (node.type at)]
+  (let ([t (usable-type at)]
         [who (instr-name op)])
     (cond
       [(at-type? t)
@@ -2151,7 +2305,7 @@
 (func (record-at [at (@ node)] [f (@ field)] [m (@? memdef)] [who (@ str)])
   -> (@ instr)
   (let ([at (in-place at)]
-        [t (node.type at)])
+        [t (usable-type at)])
     (cond
       [(or (and (at-type? t)
                 (not (layout-begins? (layout-of t)
@@ -2197,7 +2351,7 @@
   (unless (= (form-length args) 1)
     (oops "^ takes one: the place whose thing it is"))
   (let ([at (ex (form-car args) vars 0)]
-        [t (node.type at)])
+        [t (usable-type at)])
     (unless (at-type? t)
       (oops (string-of "^ takes a place, and is given "
                        (str (type-name t)))))
@@ -2212,7 +2366,7 @@
                            (word-read (nth-word t)))]
           [m (memory-of at "^" 1)]
           [p (cond
-               [(and m (memdef.gpu (sure m))) (at-address at none "^")]
+               [(and m (memdef.gpu m)) (at-address at none "^")]
                [else
                 (holds-there! "held" at)
                 (co (retyped at (at-word t)) (at-word t) "^")])]
@@ -2457,8 +2611,8 @@
        (when (and (= op-word w--) (= count 1)) (not-for-at who t))
        (for (i 1 count)
          (let ([b (word nodes i)]
-               [at (node.type a)]
-               [bt (node.type b)])
+               [at (usable-type a)]
+               [bt (usable-type b)])
            (when (and (at-type? at) (at-maybe? at))
              (not-for-at who at))
            (when (and (at-type? bt) (at-maybe? bt))
@@ -2510,8 +2664,8 @@
        (unless (= count 2)
          (oops (string-of (str who) " takes two")))
        (let ([b (word nodes 1)]
-             [at (node.type a)]
-             [bt (node.type b)]
+             [at (usable-type a)]
+             [bt (usable-type b)]
              [equal (one-of op-word w-= w-!=)])
          ;; two places of one thing; and, by = and !=, a place and none
          (unless (or (and (at-type? at) (at-type? bt)
@@ -2555,7 +2709,7 @@
       ;; a place in a shader's memory is come by from the memory's
       ;; name, and is made the place of another thing there: one that
       ;; is kept as the same number
-      [(and m (memdef.gpu (sure m)))
+      [(and m (memdef.gpu m))
        (unless (and (at-type? nt) (= (at-memdef nt) m)
                     (= (at-words? nt) (at-words? t)))
          (oops (string-of
@@ -2600,12 +2754,35 @@
 ;; written out, (if far 1 2), is an i64 beside an i64. What comes after
 ;; a number that settles an and or an or is not expanded, as an if's
 ;; branch that is never taken isn't: what it names would be in the
-;; module, though nothing there does it. `want` is the type that the
-;; operator is wanted as, or 0.
-(func (ex-op [op-word i32] [operands (@? form)] [vars (@? binding)]
+;; module, though nothing there does it.
+;; The next operand of and sees the preceding true edge, or the false
+;; edge for or. Join the paths that finish early separately. A later
+;; write on the long path must not be undone by the first operand.
+(func (ex-logic [word i32] [operands (@? form)] [vars (@? binding)]
+                [nodes (@ (@ node))] [count i32] [who (@ str)]) -> (@ node)
+  (let ([all (= word w-and)] [short (join-new)])
+    (for (i 0 count)
+      (let ([form (form-car operands)]
+            [n (ex form vars 0)]
+            [e (test-paths n form)])
+        (set! (word nodes i) (as-truth n who))
+        (unless (and (lit? n) (!= (lit-is? n 0) all))
+          (arrive! short (on-edge e (not all))))
+        (when (and (lit? n) (= (lit-is? n 0) all)) (break))
+        (set! facts (on-edge e all))
+        (set! operands (form-cdr operands))))
+    (let ([n (and-or word nodes 0 count)]
+          [early (if (join.seen short) (join.kept short) facts)]
+          [e (if all (split facts early) (split early facts))])
+      (set! facts (common-facts facts early))
+      (with-paths n e))))
+
+
+(func (ex-op [op-word i32] [source (@? form)] [vars (@? binding)]
              [want i32])
   -> (@ node)
-  (let ([count (form-length operands)]
+  (let ([operands (form-cdr source)]
+        [count (form-length operands)]
         [nodes ((@ (@ node)) (mem-alloc c-who (max 4 (shl count 2))))]
         [who (atom-str (sure c-atoms) op-word)]
         [since set-clock]
@@ -2617,14 +2794,12 @@
         [forms operands]
         [strings 0]                     ; operands that are strings
                                         ; written out
-        [settled (@? node) none]
         [checked (and tee-operands (= operands tee-operands))]) ; ex-check
+    (when (and count (one-of op-word w-and w-or))
+      (return (ex-logic op-word operands vars nodes count who)))
     (for (i 0 count)
-      (let ([n (some-or settled (ex (form-car operands) vars hint))])
+      (let ([n (ex (form-car operands) vars hint)])
         (set! (word nodes i) n)
-        (when (and (one-of op-word w-and w-or) (lit? n)
-                   (= (lit-is? n 0) (= op-word w-and)))
-          (set! settled n))
         (when (str? n) (set! strings (+ strings 1)))
         (when (and alike (= hint 0) (not (lit? n)) (not (str? n))
                    (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
@@ -2645,16 +2820,23 @@
       (unless (= op-word w-str+)
         (for (i 0 count)
           (set! (word nodes i) (in-place (word nodes i))))))
+    (when (and (= op-word w-not) (= count 1))
+      (let ([a (word nodes 0)])
+        (return (with-paths (not1 (as-truth a who))
+                            (opposite (test-paths a source))))))
     ;; a place has few operators, and they are its own
     (for (i 0 count)
       (when (counts? (node.type (word nodes i)))
-        (cond
-          ;; a place is a truth: whether it is one
-          [(and (one-of op-word w-not w-and w-or)
-                (at-type? (node.type (word nodes i))))
-           (set! (word nodes i) (as-truth (word nodes i) who))]
-          [else
-           (return (at-op op-word nodes count))])))
+        (let ([n (at-op op-word nodes count)])
+          (when (and (= count 2) (one-of op-word w-= w-!=))
+            (let ([a (word nodes 0)] [b (word nodes 1)]
+                  [e (cond
+                       [(none? b) (test-paths a source)]
+                       [(none? a) (test-paths b source)]
+                       [else none])])
+              (when e
+                (set! (node.paths n) (if (= op-word w-=) (opposite e) e)))))
+          (return n))))
     (when (= op-word w-str+) (return (str-join nodes count)))
     (when (= count 0)
       (oops (string-of (str who) " has no operands")))
@@ -2678,13 +2860,11 @@
                        [(w-min w-max w-min-u w-max-u) (pick op-word a b)]
                        [else (binary op-word a b)]))))
          a]
-        [(w-and w-or) (and-or op-word nodes 0 count)]
         [(w-not w-abs w-sqrt w-floor w-ceil w-trunc w-nearest
           w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u w-v128)
          (unless (= count 1)
            (oops (string-of (str who) " takes one")))
          (case op-word
-           [(w-not) (not1 a)]
            [(w-abs) (abs1 a)]
            [(w-sqrt w-floor w-ceil w-trunc w-nearest) (unary op-word a)]
            ;; a vector with its lanes forgotten
@@ -2859,7 +3039,7 @@
 ;; is the variables in scope where the form is, none of which it can be
 ;; made of.
 (func (const-node-in [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (let ([n (untyped (ex form vars 0) 0)])
+  (let ([n (untyped (ex-probe form vars 0) 0)])
     (unless (or (lit? n) (str? n))
       (oops (string-of (str (short-form form))
                        " must be known as the module is built")))
@@ -2870,7 +3050,7 @@
 
 ;; Returns the whole number that a form is as the module is built.
 (func (const-whole-in [form (@? form)] [vars (@? binding)] [who (@ str)]) -> i64
-  (let ([n (untyped (ex form vars 0) 0)])
+  (let ([n (untyped (ex-probe form vars 0) 0)])
     (unless (and (lit? n) (node.whole n))
       (oops (string-of (str who)
                        (str (if (or (lit? n) (str? n))
@@ -3100,7 +3280,7 @@
 (func (run-at [form (@? form)] [vars (@? binding)] [who (@ str)])
   -> (@ instr)
   (let ([n (ex form vars t-i32)]
-        [t (node.type n)])
+        [t (usable-type n)])
     (unless (and (at-type? t) (not (at-maybe? t)))
       (oops (string-of (str who) " takes a place, and is given "
                        (str (if (several? t)
@@ -3357,11 +3537,11 @@
     ;; where those are said: (v128.bitselect a b mask) is as a is
     (let ([t (instr-lanes op (sig-type (instr-leaves op)))]
           [a (instr.args i)])
-      (when (and (= t t-v128) a (> (instr.type (sure a)) 0)
-                 (lanes-type? (instr.type (sure a)))
+      (when (and (= t t-v128) a (> (instr.type a) 0)
+                 (lanes-type? (instr.type a))
                  (one-of op op-v128.bitselect op-v128.and op-v128.or
                          op-v128.xor op-v128.andnot op-v128.not))
-        (set! t (instr.type (sure a))))
+        (set! t (instr.type a)))
       (node-of t i))))
 
 ;; Returns the number that follows `prefix` in a word, as offset= is
@@ -3418,7 +3598,7 @@
 (func (memory-named [x (@? form)] [vars (@? binding)]) -> (@? memdef)
   (unless (form-id? x) (return none))
   (let ([(b d whose) (resolve x vars)])
-    (when (or b (= d none) (!= (def.kind (sure d)) def-memory))
+    (when (or b (= d none) (!= (def.kind d) def-memory))
       (return none))
     (gone-to! (sure-is memdef d))
     (sure-is memdef d)))
@@ -3510,7 +3690,7 @@
 ;; The type of an address of a memory, the module's own if m is 0: an
 ;; i32, or an i64 in a memory that says so.
 (func inline (address-type [m (@? memdef)]) -> i32
-  (if (and m (memdef.wide (sure m))) t-i64 t-i32))
+  (if (and m (memdef.wide m)) t-i64 t-i32))
 
 ;; Says in an instruction that goes to memory which memory it is of:
 ;; beside its alignment, a word of its own, where the module's own is not
@@ -3553,7 +3733,7 @@
         (let ([base (offset-base (sure at) m (instr.a i))]
               [far (node.part-offset (sure at))])
           (set! at
-                (if (and m (memdef.gpu (sure m))
+                (if (and m (memdef.gpu m)
                          (at-type? (node.type (sure at))))
                     ;; a place in a shader's memory, of what is read
                     (let ([t (node.type (sure at))])
@@ -3947,7 +4127,7 @@
     (let ([at (in-place (ex (form-car args) vars t-i32))]
           [m (memory-of at who (!= (field.load f) -1))]
           [p (cond
-               [(and m (memdef.gpu (sure m)) (at-type? (node.type at)))
+               [(and m (memdef.gpu m) (at-type? (node.type at)))
                 (at-address at (field-layout f) who)]
                [else
                 (when (and reported (= m none) (not (at-type? (node.type at))))
@@ -4517,6 +4697,7 @@
   (unless (and (form-cdr form) (form-list? (form-car (form-cdr form))))
     (oops "it is (let ([name value] ...) form ...)"))
   (let ([bindings (form-car (form-cdr form))]
+        [outer vars]
         [around borrowings]
         [borrowed 0]
         [first (@? instr) none]
@@ -4531,6 +4712,7 @@
                   (let-one b vars first last))))
       (set! bindings (form-cdr bindings)))
     (let ([body (ex-body (form-cdr (form-cdr form)) vars hint)])
+      (when facts (leave-scope! outer))
       (set! borrowed (!= borrowings around))
       ;; a variable that borrowed, and that was set after all, or the
       ;; one it borrowed: it has its own, set where it was bound, in all
@@ -4656,7 +4838,9 @@
 (func (ex-if [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (unless (one-of (form-length form) 3 4)
     (oops "it is (if test branch), or (if test branch branch)"))
-  (let ([test (ex (form-car (form-cdr form)) vars t-i32)]
+  (let ([source (form-car (form-cdr form))]
+        [test (ex source vars t-i32)]
+        [e (test-paths test source)]
         [rest (form-cdr (form-cdr form))]
         [other (form-cdr rest)])
     ;; a constant of a type is known too, but in a shader's code
@@ -4665,13 +4849,13 @@
     (when (lit? test)
       (unless (node.whole test) (oops "if: a float is not a truth"))
       (inc! picked)
+      (set! facts (on-edge e (!= (node.value test) 0)))
       (return
        (cond
          [(!= (node.value test) 0) (ex-branch (form-car rest) 0 vars hint)]
          [other (ex-branch (form-car other) 1 vars hint)]
          [else (node-new t-void none none)])))
-    (if-of (co (as-truth test "if") t-i32 "if's test") rest vars vars
-           hint)))
+    (if-of (co (as-truth test "if") t-i32 "if's test") rest vars vars hint e)))
 
 ;; Refuses an or that is one branch, where the other is a place.
 (func (or-of-places [form (@? form)] [n (@ node)] [other (@ node)])
@@ -4686,15 +4870,18 @@
 ;; one or two. `yes` is what the first branch has in scope: more than
 ;; the second by a name, where the test gave one (if-some).
 (func (if-of [test (@ instr)] [rest (@? form)] [yes (@? binding)]
-              [vars (@? binding)] [hint i32])
+              [vars (@? binding)] [hint i32] [e (@? edges)])
   -> (@ node)
   (let ([other (form-cdr rest)]
-        [if (op-on op-if test)])
+        [if (op-on op-if test)]
+        [no (on-edge e 0)])
+    (set! facts (on-edge e 1))
     (set! (instr.a if) type-none)
     (cond
       [(= other none)
-       (let ([(a b) (stmt-row (ex-branch (form-car rest) 0 yes hint)
-                              "if")])
+       (let ([n (ex-branch (form-car rest) 0 yes hint)]
+             [(a b) (stmt-row n "if")])
+         (set! facts (if (= (node.type n) t-never) no (common-facts facts no)))
          ;; an if that does nothing but jump is a jump that asks
          (when-some (jump a)
            (when (and (= jump b) (= (instr.op jump) op-br)
@@ -4706,11 +4893,17 @@
        (node-of t-void if)]
       [else
        (let ([a (ex-branch (form-car rest) 0 yes hint)]
-             [b (ex-branch (form-car other) 1 vars (branch-hint a hint))]
+             [left facts]
+             [b (begin
+                  (set! facts no)
+                  (ex-branch (form-car other) 1 vars (branch-hint a hint)))]
              [t (begin
                   (or-of-places (form-car rest) a b)
                   (or-of-places (form-car other) b a)
                   (branch-type a b hint))])
+         (unless (= (node.type a) t-never)
+           (set! facts (if (= (node.type b) t-never)
+                           left (common-facts left facts))))
          (set! (instr.count if) 1)
          (cond
            [(valued? t)
@@ -4734,7 +4927,11 @@
         [n (if (< local 0)
                (borrowed-node local t)
                (node-of t (instr-with op-local.get (i64 local))))])
-    (when (at-type? t) (set! (node.source n) b))
+    (when (at-type? t)
+      (set! (node.source n) b)
+      (when facts
+        (when-some (f (fact-of b))
+          (when (fact.test f) (set! (node.proof n) f)))))
     n))
 
 ;; A match holds the value it tested. Only a direct read can share the
@@ -4835,11 +5032,12 @@
             [b (match-source n test)]
             [s (capture b test)]
             [narrow (at-sure t)]
-            [local (if b (binding.local (sure b)) (new-local! name narrow))]
+            [local (if b (binding.local b) (new-local! name narrow))]
             [yes (bind-match vars name local narrow s)])
         (finish-match s
           (if-of (if b test (tee-of local test))
-                 (form-cdr (form-cdr form)) yes vars hint))))))
+                 (form-cdr (form-cdr form)) yes vars hint
+                 (test-paths n from)))))))
 
 ;;; What a place of a family is, one of its kinds, is asked by the
 ;;; number that the family's sum-layout says tells them: (is? fn d) is
@@ -4998,7 +5196,7 @@
           [b (match-source n place)]
           [s (capture b place)]
           [narrow (at-of (i32 kind) 0 0 0 0)]
-          [local (if b (binding.local (sure b)) (new-local! name narrow))]
+          [local (if b (binding.local b) (new-local! name narrow))]
           [yes (bind-match vars name local narrow s)]
           [rest (form-cdr (form-cdr form))]
           [before (if (or b maybe) none (set-of local place))]
@@ -5009,7 +5207,7 @@
           [test (if maybe
                     (none-or-kind "if-is" family kind first at clock)
                     (kind-test "if-is" kind (kind-number family at clock)))]
-          [body (if-of test rest yes vars hint)])
+          [body (if-of test rest yes vars hint (test-paths n from))])
       (finish-match s (make-seq before before body hint)))))
 
 ;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
@@ -5268,7 +5466,9 @@
                        ", has " (str (type-name (node.type n)))
                        (str (unsaid-text b (binding.type b)
                                          (node.type n))))))
-    (co n (binding.type b) who)))
+    (let ([v (co n (binding.type b) who)])
+      (assigned! b)
+      v)))
 
 ;; (set! name value) sets a variable, or a global. A global is set only
 ;; by its own library's code: to the libraries that import it, it is
@@ -5280,12 +5480,12 @@
     (cond
       [b
        (node-of t-void
-                (set-of (binding.local (sure b))
-                        (ex-given (sure b) value vars vars
+                (set-of (binding.local b)
+                        (ex-given b value vars vars
                                   (name-of name))))]
       [(= d none)
        (not-a "" name " is not defined" wants-variable vars)]
-      [(not (and (= (def.kind (sure d)) def-global)
+      [(not (and (= (def.kind d) def-global)
                  (gvar.mutable (sure-is gvar d))))
        (oops (string-of (str (name-of name)) " can't be set"))]
       [(not (may-set? (sure-is gvar d) whose))
@@ -5331,6 +5531,7 @@
          (for (i 0 count)
            (let ([b ((@ binding) (word locals i))])
              (check-write! b vars)
+             (assigned! b)
              (unless (type-fits? (word types i) (binding.type b))
                (oops (string-of (str (name-of (form-car p))) " is "
                                 (str (type-name (binding.type b)))
@@ -5464,6 +5665,7 @@
                                         ; t-void, or a type; 0 while
                                         ; nothing jumps to it
   [vars (@? binding)]                   ; the variables where it begins
+  [incoming (@? join)] [probe i32]
   [jumped i32])                         ; whether a jump names it
 
 (var labels (@? label) none)            ; the innermost first
@@ -5478,7 +5680,16 @@
     (set! (label.type l) (if loop t-void 0))
     (set! (label.vars l) none)
     (set! (label.jumped l) 0)
+    (set! (label.incoming l) none)
+    (set! (label.probe l) probing)
     l))
+
+;; A block can be left from anywhere inside it, including from a
+;; try_table. A loop is checked from unknown on every entry.
+(func (toward! [l (@ label)] [path (@? fact)])
+  (when (and (not (label.loop l)) (= probing (label.probe l)))
+    (unless (label.incoming l) (set! (label.incoming l) (join-new)))
+    (arrive! (sure (label.incoming l)) path)))
 
 (func (prelude-id? [id (@? form)]) -> i32
   (and (= (form-kind id) kind-ident) (form-expn id)
@@ -5592,7 +5803,9 @@
         [count 0]
         [l (@? label) none]
         [picks picked])
-    (when loop (loops-here!))
+    (when loop
+      (loops-here!)
+      (set! facts none))
     (when (and rest (form-id? (form-car rest)))
       (set! key (form-car rest))
       (set! rest (form-cdr rest)))
@@ -5613,13 +5826,18 @@
         (set! labels new)))
     (let ([body (materialize (ex-body rest vars hint) hint)]
           [t (node.type body)]
-          [carried (if (and l (not loop)) (label.type (sure l)) 0)]
+          [carried (if (and l (not loop)) (label.type l) 0)]
           [block (instr-with (case kind
                                [(w-loop) op-loop]
                                [(w-try_table) op-try_table]
                                [else op-block])
                              type-none)])
       (set! labels was)
+      (when-some (l l)
+        (when-some (j (label.incoming l))
+          (unless (= t t-never) (arrive! j facts))
+          (set! facts (join.kept j))
+          (when facts (leave-scope! vars))))
       ;; what a loop has around it to be left by, and its turn, is there
       ;; where something leaves by it
       (when (and (= kind w-block) (turn-word? key)
@@ -5629,7 +5847,7 @@
       ;; one where it is meant: else it is a loop that was to go on. But
       ;; in a function that is written out, the jump can be in a branch
       ;; that what the call gives leaves out
-      (when (and loop (not (and l (label.jumped (sure l))))
+      (when (and loop (not (and l (label.jumped l)))
                  (or (= inlining none) (= picks picked)))
         (oops (string-of "a loop that nothing jumps back to runs once, as a"
                          " block does: (while test ...) and (forever ...)"
@@ -5682,6 +5900,7 @@
                        "label)")))
     (let ([t (if all none (tag-named (form-car (form-cdr clause)) who))]
           [l (find-label (list-last clause) who)])
+      (toward! l none)
       (cond
         [all (label-carry! l (if ref t-exnref t-void) who)]
         [else
@@ -5808,6 +6027,7 @@
            (node-new t-never set i)))]
       [else
        (let ([(first last) (jump-one l rest vars "br")])
+         (toward! l facts)
          (set! (instr.args i) first)
          (node-of t-never i))])))
 
@@ -5824,6 +6044,7 @@
         (oops (string-of (str (name-of word)) ": there is no loop around "
                          "this")))
       (set! (label.jumped (sure l)) 1)
+      (toward! (sure l) facts)
       (label-carry! (sure l) t-void (name-of word))
       (let ([i (instr-with op-br (i64-u (i32 l)))])
         (node-of t-never i)))))
@@ -5838,23 +6059,30 @@
   (let ([l (find-label (form-car (form-cdr form)) "br_if")]
         [rest (form-cdr (form-cdr form))]
         [carried (list-head rest (- (form-length rest) 1))]
-        [test (ex (list-last rest) vars t-i32)])
-    (cond
-      [(not (lit? test))
-       (let ([(first last) (jump-one l carried vars "br_if")]
-             [truth (co (as-truth test "br_if") t-i32 "br_if")]
-             [i (instr-with op-br_if (i64-u (i32 l)))])
-         (set! (values first last) (row-join first last truth truth))
-         (set! (instr.args i) first)
-         (node-of (if carried (label.type l) t-void) i))]
-      [(not (node.whole test)) (oops "br_if: a float is not a truth")]
-      [(!= (node.value test) 0)
-       (let ([(first last) (jump-one l carried vars "br_if")]
-             [i (instr-with op-br (i64-u (i32 l)))])
-         (set! (instr.args i) first)
-         (node-of t-never i))]
-      [(= carried none) (node-new t-void none none)]
-      [else (ex-several carried vars (label.hint l))])))
+        ;; Values run before the test, even if it folds to false.
+        [had (label.type l)]
+        [n (if carried
+               (ex-several carried vars (if (valued? had) had (label.hint l)))
+               (node-new t-void none none))]
+        [form (list-last rest)]
+        [test (ex form vars t-i32)]
+        [e (test-paths test form)])
+    (when (lit? test)
+      (unless (node.whole test) (oops "br_if: a float is not a truth"))
+      (when (= (node.value test) 0) (return n)))
+    (when (and carried (not (valued? (node.type n))))
+      (oops "br_if: what it carries has no value"))
+    (label-carry! l (node.type n) "br_if")
+    (toward! l (on-edge e 1))
+    (set! facts (on-edge e 0))
+    (let ([i (instr-with (if (lit? test) op-br op-br_if) (i64-u (i32 l)))]
+          [first (node.first n)] [last (node.last n)])
+      (unless (lit? test)
+        (set! (values first last)
+              (row-add! first last
+                        (co (as-truth test "br_if") t-i32 "br_if"))))
+      (set! (instr.args i) first)
+      (node-of (if (lit? test) t-never (label.type l)) i))))
 
 ;; (br_table label ... value ... index) leaves the block that the index
 ;; picks, counting the labels from 0; the last label is for every other
@@ -5889,6 +6117,7 @@
                                      "br_table")]
           [index (co (ex (list-last rest) vars t-i32) t-i32 "br_table")]
           [i (instr-new c-who op-br_table)])
+      (for (i 0 count) (toward! (word ls i) facts))
       (set! (values first last) (row-join first last index index))
       (set! (instr.count i) count)
       (set! (instr.other i) (i32 ls))
@@ -6084,16 +6313,25 @@
                     (node-new t-void none none)))))
     (let ([at (co index t-i32 "a case's index")]
           [bodies ((@ (@? node)) (mem-alloc c-who (shl (+ n 1) 2)))]
-          [c clauses])
+          [c clauses]
+          [start facts]
+          [exit (join-new)])
       (for (i 0 n)
+        (set! facts start)
         (set! (word bodies i)
               (ex-body (form-cdr (form-car c))
                        (if-some (seen seen)
                          (then (word seen i))
                          (else vars)) hint))
+        (unless (= (node.type (sure (word bodies i))) t-never)
+          (arrive! exit facts))
         (set! c (form-cdr c)))
+      (set! facts start)
       (set! (word bodies n)
             (if other (ex-body (form-cdr other) vars hint) none))
+      (unless (and other (= (node.type (sure (word bodies n))) t-never))
+        (arrive! exit facts))
+      (set! facts (join.kept exit))
       (let ([t (if other
                    (nodes-type ((@ (@ node)) bodies) (+ n 1) hint "case"
                                "clauses")
@@ -6398,13 +6636,20 @@
       (let ([body (ex-body tried vars hint)]
             [nodes ((@ (@ node)) (mem-alloc c-who (shl (+ n 1) 2)))]
             [handlers ((@ (@ handler)) (mem-alloc c-who (shl n 2)))]
-            [c clauses])
+            [c clauses]
+            [exit (join-new)])
         (set! (^ nodes) body)
+        (unless (= (node.type body) t-never) (arrive! exit facts))
         (for (i 0 n)
+          (set! facts none)
           (let ([h (ex-handler (form-car c) vars hint)])
             (set! (word handlers i) h)
-            (set! (word nodes (+ i 1)) (handler.node h)))
+            (set! (word nodes (+ i 1)) (handler.node h))
+            (unless (= (node.type (handler.node h)) t-never)
+              (arrive! exit facts)))
           (set! c (form-cdr c)))
+        (set! facts (join.kept exit))
+        (when facts (leave-scope! vars))
         (let ([t (nodes-type nodes (+ n 1) hint "try" "forms and clauses")]
               [done (label-new none 0 0)]
               [names ((@ (@ label)) (mem-alloc c-who (shl n 2)))]
@@ -6904,6 +7149,8 @@
   (let ([rest (form-cdr form)]
         [(to to-d) (array-operand (form-car (form-cdr form)) vars
                                   "array.copy")]
+        [at (co (ex (form-car (form-cdr rest)) vars t-i32) t-i32
+                "array.copy")]
         [(from from-d) (array-operand
                         (form-car (form-cdr (form-cdr (form-cdr form))))
                         vars "array.copy")]
@@ -6917,8 +7164,6 @@
     (i32.store offset=4 types t-i32)
     (set! (instr.b i) (i64-u (i32 from-d)))
     (let ([x (co to (ref-to (i32 to-d)) "array.copy")]
-          [at (co (ex (form-car (form-cdr rest)) vars t-i32) t-i32
-                  "array.copy")]
           [y (co from (ref-to (i32 from-d)) "array.copy")])
       (set! (instr.args i) x)
       (set! (instr.next x) at)
@@ -7003,6 +7248,7 @@
           [n (ref-operand (list-last form) vars who)]
           [solid (nonnull-of (node.type n))]
           [i (instr-with (word-instr op-word) (i64-u (i32 l)))])
+      (when-some (l l) (toward! l facts))
       (case op-word
         [(w-br_on_null) (label-carry! (sure l) t-void who)]
         [(w-br_on_non_null) (label-carry! (sure l) solid who)]
@@ -7068,6 +7314,7 @@
       (unless (type-fits? t from)
         (oops (string-of (str who) ": " (str (type-name t))
                          " is no kind of " (str (type-name from)))))
+      (toward! l facts)
       (label-carry! l (if fail rest t) who)
       ;; whether each may be none, and the label; the two types are
       ;; written when the module is linked
@@ -7353,7 +7600,7 @@
                 (ex-branch (form-car rest) 0 vars hint)
                 (node-new t-void none none))
             (if-of (co (as-truth test "if") t-i32 "if's test") rest yes vars
-                   hint))))))
+                   hint (test-paths test test-form)))))))
 
 ;;; ---------------------------------------------------------------- choosing
 
@@ -7543,7 +7790,7 @@
                 (else 0))])
     (when (and step (not (int-type? t))) (oops "for-step wants i32 or i64"))
     (unless t (oops "type-is?: a type is wanted"))
-    (let ([n (ex (form-car (form-cdr form)) vars (if step t 0))])
+    (let ([n (ex-probe (form-car (form-cdr form)) vars (if step t 0))])
       (when-some (f f)
         (vec-shorten! (fn.locals f) locals)
         (vec-shorten! (fn.refs f) refs))
@@ -7904,6 +8151,8 @@
     [else 0]))
 
 (func (ex-keep!)
+  (set! kept-facts facts)
+  (set! kept-probing probing)
   (set! kept-uses (uses-into! none))
   (drop (uses-into! kept-uses))
   (set! kept-lazy lazy-ok)
@@ -7917,6 +8166,8 @@
   (set! kept-line cur-line))
 
 (func (ex-back!)
+  (set! facts kept-facts)
+  (set! probing kept-probing)
   (set! inline-writes none)
   (set! choices none)
   (drop (uses-into! kept-uses))
@@ -7934,6 +8185,8 @@
 ;; definitions of a file. A session says so before each statement,
 ;; whatever a mistake in the last one left.
 (func (ex-rest!)
+  (set! facts none)
+  (set! probing 0)
   (set! inline-writes none)
   (set! choices none)
   (forms-none!)
@@ -8570,15 +8823,18 @@
       ;; a jump in the body sees no block of the caller's
       (set! (label.next l) none)
       (let ([lent (forms-lent!)]
+            [caller facts]
             [in (sure cur-fn)]
             [locals-were (vec-count (fn.locals in))]
             [refs-were (vec-count (fn.refs in))]
             [forms-were (vec-count (sure cur-forms))]
             [deep macro-deep]
+            [probe probing]
             [picks picked]
             [body
              (loop again
                (inline-work!)
+               (set! facts none)
                ;; A failed attempt may have made a loop or a return.
                (set! (written.again mark) none)
                (set! (label.type l) 0)
@@ -8605,6 +8861,7 @@
                    (vec-shorten! (fn.refs in) refs-were)
                    (forms-out! forms-were)
                    (macro-deep! deep)
+                   (set! probing probe)
                    (unless prior (set! prior (remember-writes! mark)))
                    (note-write! (sure prior) mark k)
                    (set! (values first last)
@@ -8612,6 +8869,7 @@
                    (set! locals-were (vec-count (fn.locals in)))
                    (set! refs-were (vec-count (fn.refs in)))
                    (br again))))])
+        (set! facts caller)
         (forms-own! lent)
         (any-env! was-env)
         (any-names! was-names)
@@ -8960,7 +9218,7 @@
           w-shr-u w-str+ w-i32 w-i64 w-f32 w-f64 w-f32-u w-i64-u
           w-v128 w-i8x16 w-i16x8 w-i32x4 w-i64x2 w-f32x4 w-f64x2
           w-f32x4-u w-i32x4-u w-f32x2 w-f32x3 w-i32x2 w-i32x3)
-         (ex-op word (form-cdr form) vars hint)]
+         (ex-op word form vars hint)]
         [(w-lane) (ex-lane-of form vars)]
         [(w-lanes) (ex-lanes-of form vars)]
         [(w-size-of)
@@ -9336,6 +9594,7 @@
     (let ([was cur-fn]
           [lazy lazy-ok]
           [around labels]
+          [caller facts]
           [was-inlining inlining]
           [was-borrowings borrowings]
           [was-label exit-label]
@@ -9346,6 +9605,7 @@
           [was-env any-env]
           [was-binding any-binding]
           [vars (@? binding) none])
+      (set! facts none)
       (in-fn! f)
       (any-names! ((@? any-row) (fn.anys f)))
       (any-env! none)
@@ -9397,6 +9657,7 @@
       (any-env! was-env)
       (set! any-binding was-binding)
       (drop (uses-into! was-uses))
+      (set! facts caller)
       (in-fn! was))))
 
 ;; Lets go of what is in hand as a function is expanded, between two
@@ -9408,6 +9669,7 @@
 
 ;; What of all this holds places, for a sweep (sweep.schwa).
 (roots (expand-roots!)
+  facts kept-facts
   reported report-line run-in any-binding labels rethrow-keep ref-fns
   inline-writes choices tee-operands borrowings inlining exit-label exit-fn
   kept-labels kept-inlining kept-borrowings kept-exit-label kept-exit-fn

@@ -62,6 +62,7 @@ node tests/borrowing.mjs
 # and programs written at random of a family's places: each is of the
 # kind that its type says, or the program is refused
 node tests/narrowing.mjs
+node tests/presence.mjs
 
 # and of two more, their data: what is placed side by side is one piece
 node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm
