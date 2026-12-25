@@ -53,7 +53,7 @@
    checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label lib-own-label
-   c-lib c-libs c-prelude in-lib! code-lib in-code!
+   c-lib c-libs c-prelude prelude! in-lib! code-lib in-code!
    schwas? lib-below? below-has below-said lib-live? lib-session open-now
    lent? unlend! unlent unlent! unlent-def
    open-of loads-kept loads-keep loads-back!
@@ -1021,6 +1021,9 @@
 (var c-libs (@? (vec i32)) none)        ; all of them, a vector
 (var c-prelude (@? (map i32)) none)     ; what every library can name
                                         ; unasked: atom -> definition
+
+(func (prelude! [l (@ lib)])
+  (set! c-prelude (lib.exports l)))
 
 (func (lib-new [name i32] [path (@ str)] [module i32]) -> (@ lib)
   (let ([l (mem-new c-who lib)])

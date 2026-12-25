@@ -84,7 +84,7 @@
   (let ([sum 0])
     (for (i 0 n)
       (inc! sum i)
-      (br_table continue break (= i 4)))
+      (br_table (continue) (break) (= i 4)))
     sum))
 
 ;; return: with a value, and from a function that has none

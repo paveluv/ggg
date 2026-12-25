@@ -31,8 +31,8 @@
 ;;; A loop is left by (break), and a turn of one by (continue), which
 ;;; goes on to what the loop does as a turn ends: the innermost loop
 ;;; around them, of those here. They are jumps to blocks that are named
-;;; break and continue, the two names that a macro writes and does not
-;;; keep to itself. Such a block is there only where something leaves by
+;;; break and continue in this prelude. Other macros and user code
+;;; keep their own labels. A block is there only where something leaves by
 ;;; it, so a loop that nothing leaves costs nothing for it. What a loop
 ;;; does as a turn ends is outside its continue; one that does nothing
 ;;; more is named continue itself, and goes round again.

@@ -5473,10 +5473,18 @@
     (set! (label.jumped l) 0)
     l))
 
-;; Whether a name is break or continue, whoever wrote it: the two names
-;; of blocks that are nobody's own.
+(func (prelude-id? [id (@? form)]) -> i32
+  (and (= (form-kind id) kind-ident)
+       (if-some (l (ident-lib id))
+         (then (= (lib.exports l) c-prelude))
+         (else 0))))
+
+;; Only the prelude can introduce a loop's exit and step. A block
+;; named break by the user or another macro is an ordinary label.
 (func (turn-word? [id (@? form)]) -> i32
-  (and (form-id? id) (one-of (form-atom id) w-break w-continue)))
+  (and (= (form-kind id) kind-ident)
+       (one-of (form-atom id) w-break w-continue)
+       (prelude-id? id)))
 
 ;; Returns the block that is named break or continue, the innermost, or
 ;; none. A loop leaves its turn by a jump to continue, which is inside
@@ -5506,7 +5514,6 @@
 ;; 0. A name that a template wrote is a block of the same use's, or
 ;; failing that, what the name is where the macro was used.
 (func (label-named [id (@? form)]) -> (@? label)
-  (when (turn-word? id) (return (turn-label (sure id))))
   (let ([l labels])
     (while-some (at l (label.next at))
       (when (= (label.key at) id) (return l)))
@@ -5863,9 +5870,14 @@
     (when (< left 1)
       (oops "br_table: it is (br_table label ... value ... index)"))
     (forever
-      (let ([l (if (and left (form-id? (form-car before)))
-                   (label-named (form-car before))
-                   none)])
+      (let ([key (form-car before)]
+            [l (cond
+                 [(not left) none]
+                 [(form-id? key) (label-named key)]
+                 [(and (or (headed? key w-break) (headed? key w-continue))
+                       (= (form-cdr key) none))
+                  (turn-label (sure (form-car key)))]
+                 [else none])])
         (when (= l none) (break))
         (set! (label.jumped (sure l)) 1)
         (set! (word ls count) (sure l))
@@ -8946,11 +8958,7 @@
              (node-whole (if yes 1 0))))]
         [(w-type-is?) (ex-type-is form vars)]
         [(w-for-step w-for-turn)
-         (unless (and (= (form-kind head) kind-ident)
-                      (= (ident-lib head)
-                         (def.lib
-                          ((@ def) (map-get (sure c-prelude)
-                                            (name-atom "for") 0)))))
+         (unless (prelude-id? head)
            (oops "for-step and for-turn are the prelude's own: use for"))
          (if (= word w-for-step)
              (ex-type-is form vars)

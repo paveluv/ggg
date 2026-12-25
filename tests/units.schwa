@@ -892,19 +892,19 @@
     (when (< x 0.0) (br out 0))
     (* x 0.5)))
 
-;; br_table may leave a loop, or its turn, by the names that break and
-;; continue go by: sums what is below n, less the threes, up to 7.
+;; br_table may leave a loop or its turn by a structured target.
+;; Sum what is below n, less the threes, up to 7.
 (func (sum-by-turns [n i32]) -> i32
   (let ([sum 0] [other 0])
     (for (i 0 n)
       (block add
-        (br_table continue add add add add add add break
+        (br_table (continue) add add add add add add (break)
                   (if (i32.rem_u i 3) i 0)))
       (inc! sum i))
     ;; and no jump but the table's
     (for (i 0 n)
       (inc! other i)
-      (br_table continue break (= i 4)))
+      (br_table (continue) (break) (= i 4)))
     (+ (* sum 100) other)))
 
 ;; A loop that only a return leaves needs no value after it.
@@ -4272,3 +4272,24 @@
 ;; each test: nothing may have written past one, nor in one after it was
 ;; freed.
 (expose "heap-check" heap-check!)
+
+;; A label's spelling cannot turn a block into a loop. A jump by
+;; name and a structured exit have separate targets.
+(macro (inside-break body ...)
+  (block break body ...))
+
+(func (turns-by-name) -> i32
+  (let ([n 0])
+    (for (i 0 4)
+      (inside-break (when (= i 2) (break)))
+      (block continue (when (= i 1) (continue)))
+      (inc! n))
+    (block break
+      (for (i 0 3)
+        (when (= i 1) (br break))
+        (inc! n))
+      (inc! n 20))
+    n))
+
+(test labels-of-a-loop
+  (check (= (turns-by-name) 2)))

@@ -263,6 +263,13 @@ is left by its name. A jump out of a form that puts something back after
 its body (`with-clip`, `with-translation`, `with-transform`) skips that,
 as a `br` or a `return` does: leave the loop after it.
 
+A block named `break` or `continue` is an ordinary block, even in a
+macro. `(br break)` goes to the label in scope. `(break)` exits the
+innermost structured loop. The same distinction applies to a table
+of jumps. `(br_table (continue) (break) done)` goes to the step on
+zero and leaves the loop otherwise. Use the parentheses for those
+two targets when migrating an old table.
+
 Operators, by the operands' type: `+ - * / rem min max abs` (and
 `/u rem-u min-u max-u` without a sign), `= != < <= > >=` (`<u <=u >u
 >=u`), `not and or`, `bit-and bit-or bit-xor shl shr shr-u`, `sqrt

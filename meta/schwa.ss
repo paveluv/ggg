@@ -4169,10 +4169,13 @@
 
 (define *labels* '())                   ; innermost first
 
-;; Whether a name is break or continue, whoever wrote it: the two names
-;; of blocks that are nobody's own.
+(define (prelude-id? id)
+  (and (ident? id) (eq? (expn-lib (ident-expn id))
+                        (def-lib (hashtable-ref *prelude* 'for #f)))))
+
+;; A user label of the same spelling remains an ordinary label.
 (define (turn-word? id)
-  (and (id? id) (memq (id-name id) '(break continue)) #t))
+  (and (ident? id) (memq (id-name id) '(break continue)) (prelude-id? id)))
 
 ;; Returns the block that is named break or continue, the innermost, or
 ;; #f. A loop leaves its turn by a jump to continue, which is inside it
@@ -4201,7 +4204,6 @@
 ;; used.
 (define (label-named id)
   (cond
-    [(turn-word? id) (turn-label id)]
     [(find (lambda (l) (eq? (label-key l) id)) *labels*)]
     [(ident? id)
      (let ([l (label-named (use-site-id id))])
@@ -4441,7 +4443,15 @@
       (schwa-error "br_table: it is (br_table label ... value ... index)"))
     (let loop ([before (list-head rest (- (length rest) 1))] [labels '()])
       (cond
-        [(and (pair? before) (id? (car before)) (label-named (car before)))
+        [(and (pair? before)
+              (let ([key (car before)])
+                (cond
+                  [(id? key) (label-named key)]
+                  [(and (pair? key) (null? (cdr key))
+                        (or (named? (car key) 'break)
+                            (named? (car key) 'continue)))
+                   (turn-label (car key))]
+                  [else #f])))
          => (lambda (l)
               (label-jumped-set! l #t)
               (loop (cdr before) (cons l labels)))]
@@ -6274,9 +6284,7 @@
      'lit)))
 
 (define (for-word! id)
-  (unless (and (ident? id)
-               (eq? (expn-lib (ident-expn id))
-                    (def-lib (hashtable-ref *prelude* 'for #f))))
+  (unless (prelude-id? id)
     (schwa-error "for-step and for-turn are the prelude's own: use for")))
 
 ;; The prelude's for-step asks about a step in the same way: 1 or

@@ -2965,12 +2965,8 @@
                                  (form-symbol-named (sure c-forms) "prelude")
                                  none 0)
                       0)]
-     [exports (lib.exports (load-library! name 0))]
-     [i (map-next exports 0)])
-    (while (>= i 0)
-      (map-put! (sure c-prelude) (map-key-at exports i)
-                (map-value-at exports i))
-      (set! i (map-next exports (+ i 1))))
+     [l (load-library! name 0)])
+    (prelude! l)
     ;; they are no library of a program's, and none of a session's
     (vec-shorten! (sure c-loaded) 0)))
 
