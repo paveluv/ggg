@@ -241,6 +241,18 @@ a loop, or in an inline function that is called in one, it costs what
 `[t 0]` does. A variable that is always a place, `(@ T)`, has nothing to
 begin as: give it a value, or say `(@? T)`.
 
+`(for (i start end step) ...)` works out its three operands in
+order, once each, before binding `i`. They can name an outer `i`.
+The step defaults to 1. Count up for a positive step, down for a
+negative one, stopping before reaching or crossing the exclusive
+end. The counter cannot wrap. A constant zero step is an error.
+A dynamic zero traps on the CPU even for an empty range. The
+shader's unreachable path exits the function.
+
+The body can read `i` and cannot set it. Use `break` for an early
+exit. For an irregular walk, use a `while` or a named `loop` and
+advance your own cursor.
+
 `(break)` leaves the innermost loop of the prelude's (`while`, `for`,
 `forever`, `each`, `while-some`, `while-is`), and `(continue)` goes on
 to its next turn: a `for` counts first, and a walk takes its step. They

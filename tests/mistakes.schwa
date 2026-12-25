@@ -2910,6 +2910,33 @@
     (while-some (p (start) (start))
       (inc! n))
     n))
+;;; a for that would stand still
+(func (f) (for (i 0 3 0) (nop)))
+;;; a for whose constant step is zero
+(const by (i64 (- 3 3)))
+(func (f) (for (i (i64 0) 3 by) (nop)))
+;;; a for that sets its counter
+(func (f) (for (i 0 3) (set! i 2)))
+;;; a for that sets its counter among several
+(func (f)
+  (let ([j 0])
+    (for (i 0 3) (set! (values i j) (values 1 2)))))
+;;; a for that sets its counter with a tee
+(func (f [by i32])
+  (for (i 0 3 by) (drop (local.tee i 0))))
+;;; a for that sets its counter on a jump
+(func (f)
+  (for (i 0 3) (loop again (br again i 0))))
+;;; only the prelude names a for's counter
+(func (f [i i32]) (for-turn j i (nop)))
+;;; a for with an inline function's own names in its header
+(var end i32 8)
+(var here i32 1)
+(var by i32 0)
+(func inline (f [n i32]) -> i32
+  (let ([s 0]) (for (i here end n) (inc! s i)) s))
+(func (g) -> i32 (f 2))
+(expose "g" g)
 ;;; an import with a prefix, and none said
 (import (prefix (ggg base)))
 ;;; a name that an import with a prefix brings, defined again

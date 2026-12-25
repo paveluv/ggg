@@ -48,11 +48,10 @@
           (then body ...
                 (br continue))))))
 
-;; (for (i from to) form ...) runs the forms with i from `from` up to
-;; but not including `to`, which is worked out once. (for (i from to
-;; step) form ...) goes by step, and down if the step is less than 0,
-;; which is asked once, before the first turn. i is an i32, or an i64
-;; if either end is one.
+;; (for (i from to step) form ...) works out the three numbers once,
+;; before i is in scope. The step defaults to 1. A turn sees i, but
+;; only the loop sets it. The exclusive end can never be stepped over
+;; by 1 or -1, so those loops need only test at their head.
 (macro for
   [(for (i from to) body ...)
    (for (i from to 1) body ...)]
@@ -61,29 +60,55 @@
        (then (for-as i64 (i from to step) body ...))
        (else (for-as i32 (i from to step) body ...)))])
 
-;; It is a loop that goes round from inside an if, as a while is: two
-;; bytes less than a block that the loop leaves by. Where the step is a
-;; number written out, which way it goes is known as the module is
-;; built, and there is the one loop. Where the step is worked out as the
-;; code runs, there are two, one each way, the body written in both: a
-;; loop that asked the step's sign at every turn was 9% slower in V8
-;; (bench/why/sieve-while.schwa against the sieve as it was).
-(macro (for-as type (i from to step) body ...)
-  (let ([i type from]
-        [end type to])
-    (if (< step 0)
-        (then (block break
-                (loop top
-                  (if (> i end)
-                      (then (block continue body ... (begin))
-                            (set! i (+ i step))
-                            (br top))))))
-        (else (block break
-                (loop top
-                  (if (< i end)
-                      (then (block continue body ... (begin))
-                            (set! i (+ i step))
-                            (br top)))))))))
+(macro for-as
+  [(for-as type (i from to 1) body ...)
+   (for-unit type i from to < 1 body ...)]
+  [(for-as type (i from to -1) body ...)
+   (for-unit type i from to > -1 body ...)]
+  [(for-as type (i from to step) body ...)
+   (case (for-step step type)
+     [(1) (for-unit type i from to < 1 body ...)]
+     [(-1) (for-unit type i from to > -1 body ...)]
+     [(2) (for-fixed type i from to step 1 body ...)]
+     [(-2) (for-fixed type i from to step 0 body ...)]
+     [else (for-long type i from to step body ...)])])
+
+(macro (for-unit type i from to compare step body ...)
+  (let ([here type from] [end type to])
+    (block break
+      (loop top
+        (if (compare here end)
+            (then (block continue (for-turn i here body ... (begin)))
+                  (set! here (+ here step))
+                  (br top)))))))
+
+;; A known larger step lets the build choose the comparison and
+;; the subtraction, and work out the step's magnitude.
+(macro (for-fixed type i from to step up body ...)
+  (let ([here type from] [end type to])
+    (when (if up (< here end) (> here end))
+      (block break
+        (loop top
+          (block continue (for-turn i here body ... (begin)))
+          (when (<u (if up (type step) (- (type 0) step))
+                    (if up (- end here) (- here end)))
+            (set! here (+ here step))
+            (br top)))))))
+
+;; One body even if the step's sign isn't known. Both differences
+;; are unsigned magnitudes: even the distance between the two ends
+;; of the number line fits. Advance only if the result is in range.
+(macro (for-long type i from to step body ...)
+  (let ([here type from] [end type to] [by type step]
+        [up (> by 0)] [distance (select by (- 0 by) up)])
+    (when (= by 0) (unreachable))
+    (when (select (< here end) (> here end) up)
+      (block break
+        (loop top
+          (block continue (for-turn i here body ... (begin)))
+          (when (<u distance (select (- end here) (- here end) up))
+            (set! here (+ here by))
+            (br top)))))))
 
 ;; (forever form ...) runs the forms again and again: a break, or a
 ;; return, is the way out.

@@ -1838,6 +1838,39 @@ test ...) and (forever ...) repeat
   in (loop (set! n (+ n 1)))
 > a walk of a list from a call is taken
 taken
+> a for that would stand still
+line 3: f: for: a step of 0 never comes to the end
+  in (for-step 0 i32)
+  in (case (for-step 0 i32) ((1) (for-unit i32 i 0 3 < 1 (nop))) ((-1)
+(for-unit i32 i 0 3 > -1 (nop))) ((2) (for-fixed i32 i 0 3 0 1 (nop))) ((-2)
+(for-fixed i32...
+> a for whose constant step is zero
+line 4: f: for: a step of 0 never comes to the end
+  in (for-step by i64)
+  in (case (for-step by i64) ((1) (for-unit i64 i (i64 0) 3 < 1 (nop))) ((-1)
+(for-unit i64 i (i64 0) 3 > -1 (nop))) ((2) (for-fixed i64 i (i64 0) 3 by 1
+(nop))) ...
+> a for that sets its counter
+line 3: f: i is a for counter: (break) ends the loop, and a while sets its own
+  in (set! i 2)
+  in (for-turn i here (set! i 2) (begin))
+> a for that sets its counter among several
+line 5: f: i is a for counter: (break) ends the loop, and a while sets its own
+  in (set! (values i j) (values 1 2))
+  in (for-turn i here (set! (values i j) (values 1 2)) (begin))
+> a for that sets its counter with a tee
+line 4: f: i is a for counter: (break) ends the loop, and a while sets its own
+  in (local.tee i 0)
+  in (drop (local.tee i 0))
+> a for that sets its counter on a jump
+line 4: f: i is a for counter: (break) ends the loop, and a while sets its own
+  in (br again i 0)
+  in (loop again (br again i 0))
+> only the prelude names a for's counter
+line 3: f: for-step and for-turn are the prelude's own: use for
+  in (for-turn j i (nop))
+> a for with an inline function's own names in its header
+taken
 > an import with a prefix, and none said
 line 1: an import with a prefix is (prefix import p:)
 > a name that an import with a prefix brings, defined again

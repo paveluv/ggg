@@ -2223,9 +2223,9 @@
     (check (= (str-len (^ (+ three-names 1))) 5))
     (check (= (str-byte (^ (+ three-names 2)) 0) #\e))))
 
-;; A for whose step is worked out as the code runs is a loop each way,
-;; the step's sign asked once, before the first turn: up, down, and
-;; none where the end is the other way.
+;; A for whose step is worked out as the code runs takes one loop
+;; for both directions: up, down, and none where the end is the
+;; other way.
 (test for-by-a-variable
   (let ([up 3] [down -3] [sum 0] [far (i64 0)] [wide (i64 -8)])
     (for (i 0 10 up) (inc! sum i))
@@ -2239,6 +2239,52 @@
     (check (= sum 0))
     (for (i (i64 #x100000010) (i64 #xfffffff0) wide) (inc! far i))
     (check (= far (+ (* 4 (i64 #x100000000)) 16)))))
+
+;; The three numbers are worked out once and in order, in the outer
+;; scope, even for an empty range. Changes in the body don't reach
+;; the numbers the loop captured. A new binding can shadow its counter.
+(var for-order i32 0)
+
+(func (for-part [index i32] [value i32]) -> i32
+  (set! for-order (+ (* for-order 10) index))
+  value)
+
+(test a-fors-header
+  (let ([i 8] [step 2] [sum 0])
+    (set! for-order 0)
+    (for (i (for-part 1 1) (for-part 2 i) (for-part 3 step))
+      (set! step 5)
+      (let ([i i]) (inc! i) (inc! sum i)))
+    (check (= for-order 123))
+    (check (= sum 20))
+    (check (= i 8))
+    (set! for-order 0)
+    (for (i (for-part 1 0) (for-part 2 -1) (for-part 3 i)) (inc! sum))
+    (check (= for-order 123))
+    (check (= sum 20))
+    (set! step 2)
+    (for (k 0 i step) (set! step 10) (set! i 0) (inc! sum k))
+    (check (= sum 32))))
+
+(test-trap a-fors-zero-step
+  (let ([step 0])
+    (for (i 3 3 step) (nop))))
+
+;; Counting never wraps at the ends. Keep a bound on the test even
+;; if the loop were to continue after it should have stopped.
+(test a-fors-last-step
+  (let ([count 0])
+    (for (i 2147483645 2147483647 3)
+      (inc! count)
+      (when (> count 2) (break)))
+    (check (= count 1))
+    (set! count 0)
+    (for (i (i64 9223372036854775807) (i64 -9223372036854775808)
+            (i64 -9223372036854775808))
+      (inc! count)
+      (when (> count 2) (break))
+      (continue))
+    (check (= count 2))))
 
 ;; A break leaves the loop that it is in, and no other; a continue
 ;; leaves the turn, and the loop goes on as it does when a turn ends: a

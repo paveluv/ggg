@@ -3243,17 +3243,29 @@
 ;; gave it, or by a macro that stands for it. The set itself tells of
 ;; those, once the body is expanded (set-of!, vary!).
 ;;
-;; A macro may write out what it is given more than once: a `for` has
-;; its body in four places, of which one is taken. So a macro's use is
-;; gone into once, and not again where another writes it out again:
-;; there would be 4^n uses of the innermost of n loops.
+;; A macro may write out what it is given more than once: a `for`
+;; picks a single loop according to its width and step. Go into the
+;; use of a macro once, even where another has written it out again,
+;; so that a nest of loops doesn't take exponential time.
 (define *uses-seen* #f)
 
 (define (params-set f)
   (fluid-let ([*code-lib* (fn-body-lib f)]
               [*own-forms* (or *own-forms* *cur-forms*)]
               [*uses-seen* (make-eq-hashtable)])
-    (sets-in (fn-body f) f)))
+    (sets-row (fn-body f) f #f)))
+
+;; A row of forms, or a row of bindings or clauses whose first part
+;; names something. Such a name begins no call, even to a macro.
+(define (sets-row row f bindings?)
+  (let loop ([p row] [set 0])
+    (if (pair? p)
+        (loop (cdr p)
+              (bitwise-ior set
+                           (if (and bindings? (pair? (car p)))
+                               (sets-row (cdar p) f #f)
+                               (sets-in (car p) f))))
+        set)))
 
 (define (sets-in form f)
   (cond
@@ -3269,18 +3281,27 @@
           (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
             (sets-in (macro-expand m form) f)))]
     [else
-     (let loop ([p form]
-                [set (if (and (id? (car form)) (pair? (cdr form)))
-                         (case (id-name (car form))
-                           [(set! inc! dec! local.tee) (named-in (cadr form) f)]
-                           [(br) (if (pair? (cddr form))
-                                     (named-in (caddr form) f)
-                                     0)]
-                           [else 0])
-                         0)])
-       (if (pair? p)
-           (loop (cdr p) (bitwise-ior set (sets-in (car p) f)))
-           set))]))
+     (let ([word (and (id? (car form)) (pair? (cdr form))
+                      (id-name (car form)))])
+       (case word
+         [(let)
+          (bitwise-ior (sets-row (cadr form) f #t)
+                       (sets-row (cddr form) f #f))]
+         [(if-some if-is unroll)
+          (bitwise-ior (if (pair? (cadr form))
+                           (sets-row (cdadr form) f #f) 0)
+                       (sets-row (cddr form) f #f))]
+         [(case-is case)
+          (bitwise-ior (sets-in (cadr form) f)
+                       (sets-row (cddr form) f #t))]
+         [else
+          (bitwise-ior (case word
+                         [(set! inc! dec! local.tee) (named-in (cadr form) f)]
+                         [(br) (if (pair? (cddr form))
+                                   (named-in (caddr form) f)
+                                   0)]
+                         [else 0])
+                       (sets-row form f #f))]))]))
 
 ;; Which of f's parameters a form names, a bit each, where it is a name
 ;; or (values name ...).
@@ -5898,6 +5919,9 @@
 ;; place's type can be narrowed. `vars` is what there is in scope where
 ;; the set is written.
 (define (fits-names! b scope t vars)
+  (when (memq b *counters*)
+    (schwa-error "~a is a for counter: (break) ends the loop, and a \
+                  while sets its own" (id-name (car b))))
   (when (place? t)
     (let each ([scope scope])
       (unless (null? scope)
@@ -6228,16 +6252,18 @@
 ;; a macro can do one thing for an i32 and another for an i64. A number
 ;; that is written out is of the type it would take by itself. The form
 ;; is not worked out.
+(define (ask-form x vars hint)
+  (fluid-let ([*locals* *locals*]
+              [*refs* *refs*]
+              [*local-names* (and *local-names*
+                                  (hashtable-copy *local-names* #t))])
+    (ex x vars hint)))
+
 (define-special (type-is? form vars hint)
   (unless (= (length form) 3)
     (schwa-error "it is (type-is? form type)"))
   (let* ([t (resolve-type (caddr form))]
-         [n (fluid-let ([*locals* *locals*]
-                        [*refs* *refs*]
-                        [*local-names* (and *local-names*
-                                            (hashtable-copy *local-names*
-                                                            #t))])
-              (ex (cadr form) vars #f))]
+         [n (ask-form (cadr form) vars #f)]
          [nt (node-type n)])
     (make-node
      (if (cond [(eq? nt 'lit) (eq? t (default-type (lit-value n)))]
@@ -6246,6 +6272,42 @@
          1
          0)
      'lit)))
+
+(define (for-word! id)
+  (unless (and (ident? id)
+               (eq? (expn-lib (ident-expn id))
+                    (def-lib (hashtable-ref *prelude* 'for #f))))
+    (schwa-error "for-step and for-turn are the prelude's own: use for")))
+
+;; The prelude's for-step asks about a step in the same way: 1 or
+;; -1 for a unit step, 2 or -2 for a larger one, 0 for a step whose
+;; value isn't known until the program runs.
+(define-special (for-step form vars hint)
+  (for-word! (car form))
+  (unless (= (length form) 3)
+    (schwa-error "it is (for-step step type)"))
+  (let ([t (resolve-type (caddr form))])
+    (unless (int-type? t) (schwa-error "for-step wants i32 or i64"))
+    (let* ([w (co (ask-form (cadr form) vars t) t "for's step")]
+           [by (and (known? w) (signed (cadr w) (if (eq? t 'i32) 32 64)))])
+      (when (eqv? by 0)
+        (schwa-error "for: a step of 0 never comes to the end"))
+      (make-node (cond [(not by) 0]
+                       [(memv by '(1 -1)) by]
+                       [(negative? by) -2]
+                       [else 2]) 'lit))))
+
+;; Give the for body's name to the loop's variable, read-only. Its
+;; step is outside the body and sets the variable by its other name.
+(define *counters* '())
+(define-special (for-turn form vars hint)
+  (for-word! (car form))
+  (let ([b (and (>= (length form) 3) (assq (caddr form) vars))])
+    (unless (and b (id? (cadr form)) (int-type? (cddr b)))
+      (schwa-error "for: a counter needs a name and an integer variable"))
+    (let ([c (cons (cadr form) (cdr b))])
+      (fluid-let ([*counters* (cons c *counters*)])
+        (ex-body (cdddr form) (cons c vars) hint)))))
 
 ;; (unroll (i from to) form ...) writes the forms out once for each i
 ;; from `from` up to but not including `to`, both known as the module is

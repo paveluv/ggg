@@ -78,6 +78,7 @@ node tests/known.mjs out/compile-known.wasm
 
 # Updates keep the place through the load and the change.
 node tests/updates.mjs out/compile-updates.wasm
+node tests/ranges.mjs out/compile-ranges.wasm
 
 # and of one more, code in fewer instructions than its forms: and and or
 # with no jump, compares with 0, variables that are not needed

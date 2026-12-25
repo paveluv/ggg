@@ -501,7 +501,8 @@
 (layout binding
   [next (@? binding)] [name (@? form)] [local i32] [type i32]
   ;; of a let's that says no type, its [name value]; or none
-  [said (@? form)])
+  [said (@? form)]
+  [counter i32])                       ; the name given by for-turn
 
 (func (bind [vars (@? binding)] [name (@? form)] [local i32] [type i32])
   -> (@ binding)
@@ -510,6 +511,7 @@
     (set! (binding.name b) name)
     (set! (binding.local b) local)
     (set! (binding.type b) type)
+    (set! (binding.counter b) 0)
     (set! (binding.said b) none)
     b))
 
@@ -5209,6 +5211,10 @@
 ;; the set is written.
 (func (fits-names! [b (@ binding)] [scope (@? binding)] [t i32]
                    [vars (@? binding)])
+  (when (binding.counter b)
+    (oops (string-of (str (name-of (binding.name b)))
+                     " is a for counter: (break) ends the loop, "
+                     "and a while sets its own")))
   (when (at-type? t)
     (while-some (at scope (binding.next at))
       (unless (or (!= (binding.local at) (binding.local b))
@@ -7501,9 +7507,16 @@
 ;; that is written out is of the type it would take by itself. The form
 ;; is not worked out: what expanding it added to the function is taken
 ;; back.
+;; The prelude's for-step asks about a step in the same way: 1 or
+;; -1 for a unit step, 2 or -2 for a larger one, 0 for a step whose
+;; value isn't known until the program runs.
 (func (ex-type-is [form (@? form)] [vars (@? binding)]) -> (@ node)
-  (unless (= (form-length form) 3) (oops "it is (type-is? form type)"))
-  (let ([t (type-of-name (form-car (form-cdr (form-cdr form))))]
+  (unless (= (form-length form) 3)
+    (oops (if (headed? form w-for-step)
+              "it is (for-step step type)"
+              "it is (type-is? form type)")))
+  (let ([step (headed? form w-for-step)]
+        [t (type-of-name (form-car (form-cdr (form-cdr form))))]
         [f cur-fn]
         [locals (if-some (f f)
                   (then (vec-count (fn.locals f)))
@@ -7511,14 +7524,40 @@
         [refs (if-some (f f)
                 (then (vec-count (fn.refs f)))
                 (else 0))])
+    (when (and step (not (int-type? t))) (oops "for-step wants i32 or i64"))
     (unless t (oops "type-is?: a type is wanted"))
-    (let ([n (ex (form-car (form-cdr form)) vars 0)])
+    (let ([n (ex (form-car (form-cdr form)) vars (if step t 0))])
       (when-some (f f)
         (vec-shorten! (fn.locals f) locals)
         (vec-shorten! (fn.refs f) refs))
+      (when step
+        (let ([by (co n t "for's step")])
+          (when (known? by)
+            (when (= (instr.a by) 0)
+              (oops "for: a step of 0 never comes to the end"))
+            (return (node-whole (cond [(one-of (instr.a by) 1 -1) (instr.a by)]
+                                      [(< (instr.a by) 0) -2]
+                                      [else 2]))))
+          (return (node-whole 0))))
       (node-whole (i64 (cond [(lit? n) (= t (default-type n))]
                              [(str? n) (type-fits? (str-type) t)]
                              [else (type-fits? (node.type n) t)]))))))
+
+;; Give the for body's name to the loop's variable, read-only. Its
+;; step is outside the body and sets the variable by its other name.
+(func (ex-for-turn [form (@? form)] [vars (@? binding)] [hint i32])
+  -> (@ node)
+  (unless (>= (form-length form) 3)
+    (oops "for: a counter needs a name and an integer variable"))
+  (let ([args (form-cdr form)]
+        [name (form-car args)]
+        [b (find-var vars (form-car (form-cdr args)))])
+    (unless (and (form-id? name) b (int-type? (binding.type (sure b))))
+      (oops "for: a counter needs a name and an integer variable"))
+    (let ([b (sure b)]
+          [c (bind vars name (binding.local b) (binding.type b))])
+      (set! (binding.counter c) 1)
+      (ex-body (form-cdr (form-cdr args)) c hint))))
 
 ;; Returns a form with every `from` in it written as `to`.
 (func (form-subst [x (@? form)] [from (@? form)] [to (@? form)])
@@ -8300,10 +8339,10 @@
 ;; gave it, or by a macro that stands for it. The set itself tells of
 ;; those, once the body is expanded (known-set).
 ;;
-;; A macro may write out what it is given more than once: a `for` has
-;; its body in four places, of which one is taken. So a macro's use is
-;; gone into once, and not again where another writes it out again:
-;; there would be 4^n uses of the innermost of n loops.
+;; A macro may write out what it is given more than once: a `for`
+;; picks a single loop according to its width and step. Go into the
+;; use of a macro once, even where another has written it out again,
+;; so that a nest of loops doesn't take exponential time.
 ;;
 ;; The answer is kept until something else is defined, which in a
 ;; session may be a macro of the body's: a build asks thousands of times
@@ -8316,12 +8355,25 @@
         [lent (forms-lent!)])
     (set! uses-seen (map-of c-who i32))
     (in-code! (fn.body-lib f))
-    (let ([set (sets-in ((@? form) (fn.body f)) f)])
+    (let ([set (sets-row ((@? form) (fn.body f)) f 0)])
       (in-code! was)
       (forms-own! lent)
       (set! (fn.may-set f) set)
       (set! (fn.asked f) c-seq)
       set)))
+
+;; A row of forms, or a row of bindings or clauses whose first part
+;; names something. Such a name begins no call, even to a macro.
+(func (sets-row [row (@? form)] [f (@ fn)] [bindings i32]) -> i32
+  (let ([set 0])
+    (while (= (form-kind row) kind-pair)
+      (let ([part (form-car row)])
+        (set! set (bit-or set
+                          (if (and bindings (= (form-kind part) kind-pair))
+                              (sets-row (form-cdr part) f 0)
+                              (sets-in part f)))))
+      (set! row (form-cdr row)))
+    set))
 
 (func (sets-in [form (@? form)] [f (@ fn)]) -> i32
   (unless (= (form-kind form) kind-pair)
@@ -8350,12 +8402,18 @@
             [(w-br)
              (when-some (more (form-cdr rest))
                (set! set (named-in (form-car more) f)))]
+            [(w-let)
+             (set! set (sets-row (form-car rest) f 1))
+             (set! form (form-cdr rest))]
+            [(w-if-some w-if-is w-unroll)
+             (when (= (form-kind (form-car rest)) kind-pair)
+               (set! set (sets-row (form-cdr (form-car rest)) f 0)))
+             (set! form (form-cdr rest))]
+            [(w-case-is w-case)
+             (return (bit-or (sets-in (form-car rest) f)
+                             (sets-row (form-cdr rest) f 1)))]
             [else (nop)]))))
-    (let ([p form])
-      (while p
-        (set! set (bit-or set (sets-in (form-car p) f)))
-        (set! p (form-cdr p))))
-    set))
+    (bit-or set (sets-row form f 0))))
 
 ;; Which of f's parameters a form names, a bit each, where it is a name
 ;; or (values name ...).
@@ -8887,6 +8945,16 @@
                                 " is no target that schwa knows"))])])
              (node-whole (if yes 1 0))))]
         [(w-type-is?) (ex-type-is form vars)]
+        [(w-for-step w-for-turn)
+         (unless (and (= (form-kind head) kind-ident)
+                      (= (ident-lib head)
+                         (def.lib
+                          ((@ def) (map-get (sure c-prelude)
+                                            (name-atom "for") 0)))))
+           (oops "for-step and for-turn are the prelude's own: use for"))
+         (if (= word w-for-step)
+             (ex-type-is form vars)
+             (ex-for-turn form vars hint))]
         [(w-unroll) (ex-unroll form vars)]
         [(w-function) (ex-function form vars)]
         [(w-select) (ex-select form vars hint)]

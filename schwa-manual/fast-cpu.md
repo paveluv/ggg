@@ -98,9 +98,10 @@ found, each time in V8, the least of 15 or 21 runs:
   builds again at every use: 1024 products of 4x4 matrices, 15.9 ms
   then and 9.23 now (gcc's is 9.86 to 10.6). Fewer lanes are still a
   swizzle, the lanes past them 0: four instructions in a loop.
-- **A `for` whose step is a variable asks the step's sign once**, and
-  is a loop each way (since 2026-12-11; it asked at every turn, which
-  was 9% slower). A sieve's marking: 85.8 ms, and 88.2 by a `while`.
+- **A `for` has one body**, even if the direction is unknown until
+  the loop starts. A unit step needs only the ordinary comparison.
+  Other steps compare the unsigned distance left with the magnitude
+  of the step before advancing, so the counter cannot wrap.
 - **Bytes sixteen at a time.** A sieve's count of the bytes that are
   0, by `(i32.popcnt (i8x16.bitmask (= (i8x16.load v) zero)))` for
   sixteen: 85.8 ms against 44.4, which is gcc's, whose vectorizer does

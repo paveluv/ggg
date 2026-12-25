@@ -646,10 +646,9 @@
             (when piece-defs
               (for (i 0 (vec-count (sure piece-defs)))
                 (let ([d ((@ def) (vec-i32 (sure piece-defs) i))])
-                  (when (= d f) (set! i (vec-count (sure piece-defs))))
-                  (when (and (!= d f) (= (def.atom d) (def.atom f))
-                             (= (def.lib d) (def.lib f))
-                             (< i (vec-count (sure piece-defs))))
+                  (when (= d f) (break))
+                  (when (and (= (def.atom d) (def.atom f))
+                             (= (def.lib d) (def.lib f)))
                     (inc! before)))))
             (when before
               (text-byte! out #\.)
