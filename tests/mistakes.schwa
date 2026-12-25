@@ -3022,3 +3022,21 @@
 ;;; what is no number has no name
 (data gaps f64 1.0 nan)
 (func (f) -> f64 (^ gaps))
+;;; a user label is no loop exit
+(func (f) (block break (break)))
+;;; a macro's own label is no loop step
+(macro (around x) (block continue x))
+(func (f) (around (continue)))
+;;; a named branch cannot capture the prelude's exit
+(func (f) (for (i 0 4) (br break)))
+;;; an update cannot change a counter
+(func (f) (for (i 0 4) (inc! i)))
+;;; an update still checks a computed constant address
+(buffer a i32 8)
+(func (f) (dec! (^ (+ a 8))))
+;;; an update cannot change a constant field
+(struct cup [n (const i32)])
+(func (f [c cup]) (inc! (cup.n (begin c))))
+;;; an update does not turn a slot holding a place into a number
+(buffer a (@? i32) 2)
+(func (f [i i32]) (inc! (i32.load (+ a i))))

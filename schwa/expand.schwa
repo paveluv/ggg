@@ -5487,7 +5487,7 @@
     l))
 
 (func (prelude-id? [id (@? form)]) -> i32
-  (and (= (form-kind id) kind-ident)
+  (and (= (form-kind id) kind-ident) (form-expn id)
        (if-some (l (ident-lib id))
          (then (= (lib.exports l) c-prelude))
          (else 0))))
@@ -9123,8 +9123,11 @@
                                   " is not a value"
                                   " is not defined")
                       wants-value vars)]))]
-    ;; a mistake in it says the form
+    ;; A mistake names the source call. A prelude template's internal
+    ;; steps would push it out of the two forms shown in a diagnostic.
     [(kind-pair)
+     (when (prelude-id? (form-car form))
+       (return (ex-pair form vars hint)))
      (let ([depth (form-in! (i32 form))]
            [n (ex-pair form vars hint)])
        (forms-out! depth)

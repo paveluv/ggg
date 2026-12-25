@@ -2338,7 +2338,10 @@
     [(string? form) (make-node form 'str)]
     [(id? form) (ex-id form vars)]
     [(and (pair? form) (list? form))
-     (fluid-let ([*cur-forms* (cons form *cur-forms*)])
+     ;; Keep the user's call in view through the prelude's templates.
+     (fluid-let ([*cur-forms* (if (prelude-id? (car form))
+                                 *cur-forms*
+                                 (cons form *cur-forms*))])
        (ex-pair form vars hint))]
     [else (schwa-error "~s is not a form" form)]))
 
@@ -4170,8 +4173,9 @@
 (define *labels* '())                   ; innermost first
 
 (define (prelude-id? id)
-  (and (ident? id) (eq? (expn-lib (ident-expn id))
-                        (def-lib (hashtable-ref *prelude* 'for #f)))))
+  (and (ident? id) (ident-expn id)
+       (eq? (expn-lib (ident-expn id))
+            (def-lib (hashtable-ref *prelude* 'for #f)))))
 
 ;; A user label of the same spelling remains an ordinary label.
 (define (turn-word? id)
@@ -5775,7 +5779,7 @@
                                (values #f #f))])
     (cond
       [(and what (macro? what))
-       (ex `(set! ,(macro-expand what place) ,value) vars hint)]
+       (ex-pair `(set! ,(macro-expand what place) ,value) vars hint)]
       [(and what (op? what) (op-setter what))
        (field-of-one what (cdr place))
        (let* ([operands (map (lambda (f) (ex f vars #f)) (cdr place))]
@@ -5785,16 +5789,16 @@
        (ex-held (cdr place) value vars)]
       ;; so does an array's element
       [(and (not what) (named? (car place) 'array.get))
-       (ex `(array.set ,@(cdr place) ,value) vars hint)]
+       (ex-pair `(array.set ,@(cdr place) ,value) vars hint)]
       ;; a load names the place it reads, which its store writes
       [(and (not what) (id? (car place))
             (assq (id-name (car place)) load-stores))
        => (lambda (pair)
-            (ex `(,(cdr pair) ,@(cdr place) ,value) vars hint))]
+            (ex-pair `(,(cdr pair) ,@(cdr place) ,value) vars hint))]
       [(and (not what) (id? (car place))
             (memq (id-name (car place))
                   (map (lambda (t) (sym t ".load")) lanes-types)))
-       (ex `(v128.store ,@(cdr place) ,value) vars hint)]
+       (ex-pair `(v128.store ,@(cdr place) ,value) vars hint)]
       [else (not-a "" (car place) " is not a place" wants-place '())])))
 
 ;; Save only the dynamic base when the memory instruction has the
@@ -5841,7 +5845,7 @@
                       (schwa-error "a place takes a value"))
                     (unless (and (not array?) (simple? (node-wat v)))
                       (let-values ([(name save) (keep-operand v t)])
-                        (let ([key (gensym "at")])
+                        (let ([key (make-ident 'at #f)])
                           (set! before (cons save before))
                           (set! vars (cons (cons* key name t) vars))
                           (set! arg key))))

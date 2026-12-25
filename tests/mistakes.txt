@@ -10,7 +10,7 @@ line 8: f: 1.5 is not a whole number, for an i32
 > in a macro's use, the use's
 line 7: f: 2.5 is not a whole number, for an i32
   in (+ x 2.5)
-  in (if (= x 2) (then (+ x 2.5)) (else (cond (else 30))))
+  in (cond ((= x 1) 10) ((= x 2) (+ x 2.5)) (else 30))
 > a shift without a sign of a negative number
 line 3: shr-u: a negative number has no value without a sign
   in (shr-u -1 28)
@@ -418,12 +418,12 @@ line 3: f: none is no place, and no number: i32 is wanted
   in (i32 none)
 > a place that can't be none tested for one
 line 6: f: if-some: (@ shot) is always a place, and is no test
-  in (if-some (t s) (then (set! n (shot.on t))))
   in (when-some (t s) (set! n (shot.on t)))
+  in (let ((n 0)) (when-some (t s) (set! n (shot.on t))) n)
 > a place or a place of another thing
 line 6: f: if: its branches are (@ shot) and (@ foe)
-  in (if-some (it s) (then it) (else e))
   in (some-or s e)
+  in (shot.on (some-or s e))
 > bytes copied to a place and filled there
 taken
 > bytes copied to a number
@@ -471,7 +471,7 @@ line 6: f: none is no place, and (@ shot) is always one
 line 8: f: s wants (@ shot), has (@? shot): a test found s to be a place here,
 and (while-some (x s step) ...) goes on until there is none
   in (set! s (find 1))
-  in (if-some (t s) (then (set! s (find 1)) (set! n (shot.on t))))
+  in (when-some (t s) (set! s (find 1)) (set! n (shot.on t)))
 > the name of a place in the branch where it is none
 line 5: f: t is not defined
   in (shot.on t)
@@ -499,32 +499,32 @@ taken
 line 8: f: n wants (@ node), has (@? node): a test found n to be a place here,
 and (while-some (x n step) ...) goes on until there is none
   in (set! n (node.next at))
-  in (block continue (set! sum (+ sum (node.value at))) (set! n (node.next at))
-(begin))
+  in (while-some (at n (node.next at)) (set! sum (+ sum (node.value at))) (set!
+n (node.next at)))
 > a walk's step that is no place of the walk's
 line 7: f: n wants (@? node), has (@ shot)
-  in (br top n s)
-  in (if-some (at n) (then (block continue (set! sum (+ sum (node.value at)))
-(begin)) (br top n s)))
+  in (while-some (at n s) (set! sum (+ sum (node.value at))))
+  in (let ((sum 0)) (while-some (at n s) (set! sum (+ sum (node.value at))))
+sum)
 > a walk with a step, from a field, is taken
 taken
 > a walk with a step, of a variable of the module's
 line 7: f: while-some: first is no variable from before the loop: a jump back
 to a loop sets one, (br loop v value)
-  in (br top first (node.next at))
-  in (if-some (at first) (then (block continue (set! sum (+ sum (node.value
-at))) (begin)) (br top first (node.next at))))
+  in (while-some (at first (node.next at)) (set! sum (+ sum (node.value at))))
+  in (let ((sum 0)) (while-some (at first (node.next at)) (set! sum (+ sum
+(node.value at)))) sum)
 > a walk of a kind with its step in its head is taken
 taken
 > the variable of a walk of a kind set to another in its body
 line 11: f: l wants (@ pair), has (@? form)
   in (set! l (pair.cdr p))
-  in (block continue (set! l (pair.cdr p)) (set! n (+ n 1)) (begin))
+  in (while-is (p pair l (pair.cdr p)) (set! l (pair.cdr p)) (set! n (+ n 1)))
 > a jump back to a loop inside the form that found the place
 line 9: f: n wants (@ node), has (@? node): a test found n to be a place here,
 and (while-some (x n step) ...) goes on until there is none
   in (br top n (node.next at))
-  in (if (< sum 9) (then (br top n (node.next at))))
+  in (when (< sum 9) (br top n (node.next at)))
 > a jump back to a loop that carries a value
 line 4: f: br: to a loop it is (br loop v value), v from before it
   in (br top 1)
@@ -924,7 +924,7 @@ gvar). To set it, test a copy, (let ([copy y]) ...)
 line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 def). To set it, test a copy, (let ([copy y]) ...)
   in (set! (values x n) (two y))
-  in (if-is (z fn y) (then (set! (values x n) (two y)) (set! n (fn.params z))))
+  in (when-is (z fn y) (set! (values x n) (two y)) (set! n (fn.params z)))
 > and in a case-is, further down a loop than the name is read
 line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
@@ -935,12 +935,12 @@ again)))
 line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
   in (br again x b)
-  in (if n (then (br again x b)))
+  in (when n (br again x b))
 > and by a walk inside, whose own name for it is of another kind
 line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
   in (br top x b)
-  in (if-is (v gvar x) (then (inc! n) (br top x b)))
+  in (when-is (v gvar x) (inc! n) (br top x b))
 > and in what a try tries
 line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
@@ -955,7 +955,7 @@ gvar). To set it, test a copy, (let ([copy y]) ...)
 line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
   in (set! x b)
-  in (if-is (z fn y) (then (set! x b) (set! n (fn.params z))))
+  in (when-is (z fn y) (set! x b) (set! n (fn.params z)))
 > and where the new name is _, and the one before it is narrower too
 line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
@@ -980,7 +980,7 @@ gvar). To set it, test a copy, (let ([copy x]) ...)
 line 9: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy x]) ...)
   in (set! x b)
-  in (if-is (z gvar x) (then (set! x b)))
+  in (when-is (z gvar x) (set! x b))
 > several set at once, one of them to another kind
 line 10: f: x is (@ fn), and is given (@ def)
   in (set! (values x n) (two x))
@@ -995,7 +995,7 @@ taken
 line 10: stripped: f is q here, an (@ quote): what sets it must be one, and
 this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
   in (set! f (quote.of q))
-  in (if-is (q quote at) (then (set! f (quote.of q))))
+  in (when-is (q quote at) (set! f (quote.of q)))
 > and one that a jump back to a loop follows
 line 11: value-of: f is q here, an (@ quote): what sets it must be one, and
 this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
@@ -1008,24 +1008,24 @@ taken
 line 10: bare: f is q here, an (@ quote): what sets it must be one, and this is
 an (@ form). To set it, test a copy, (let ([copy at]) ...)
   in (set! f other)
-  in (if (= (quote.of q) odd) (then (set! f other)))
+  in (when (= (quote.of q) odd) (set! f other))
 > which a copy that walks is free of, as the message says
 taken
 > where a macro wrote the new name, the message has the tested one
 line 11: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy y]) ...)
   in (set! x b)
-  in (if-is (it fn y) (then (set! x b)))
+  in (when-is (it fn y) (set! x b))
 > and neither where a macro wrote both
 line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
 gvar). To set it, test a copy, (let ([copy x]) ...)
   in (set! x b)
-  in (if-is (it fn some) (then (set! x b)))
+  in (when-is (it fn some) (set! x b))
 > but all of them where the variable is the macro's own
 line 12: f: from is it here, an (@ fn): what sets it must be one, and this is
 an (@ gvar). To set it, test a copy, (let ([copy some]) ...)
   in (set! from b)
-  in (if-is (it fn some) (then (set! from b)))
+  in (when-is (it fn some) (set! from b))
 > a parameter set by the name that a form gave it, and given no variable
 taken
 > and one set by a macro that stands for it
@@ -1149,7 +1149,7 @@ taken
 > and not a thing of another type
 line 11: f: return wants (@ fn), has (@ gvar)
   in (return q)
-  in (if n (then (return q)))
+  in (when n (return q))
 > nor goes round with one
 line 10: f: turned wants (@ fn), has (@ gvar)
   in (return_call turned q q (- n 1))
@@ -1161,11 +1161,11 @@ line 9: g: return wants (@ T), has (@ gvar)
 > nor from what a function that is written out is given
 line 12: h: return wants (@ T), has (@ U)
   in (return q)
-  in (if n (then (return q)))
+  in (when n (return q))
 > nor goes round from there
 line 13: h: g wants (@ T), has (@ U)
   in (return_call g q q 0)
-  in (if n (then (return_call g q q 0)))
+  in (when n (return_call g q q 0))
 > nor ends there by another's call
 line 10: g: return_call: second returns (@ T), and this function returns (@ U)
   in (return_call second q p)
@@ -1349,20 +1349,20 @@ taken
 > a break with no loop around it
 line 4: f: break: there is no loop around this
   in (break)
-  in (if n (then (break)))
+  in (when n (break))
 > a continue with none
 line 4: f: continue: there is no loop around this
   in (continue)
-  in (if n (then (continue)))
+  in (when n (continue))
 > a break that carries a value
 line 4: f: break takes nothing
   in (break n)
-  in (loop continue (break n) (br continue))
+  in (forever (break n))
 > a break in a loop that has a name, which is in one that has none
 line 7: f: break: the loop top around this is no while, for or forever: it is
 gone round, and left, by a br to a name
   in (break)
-  in (if (= n 7) (then (break)))
+  in (when (= n 7) (break))
 > a loop that a break leaves, where a value is wanted
 line 3: f: the function wants i32, and has no value
 > a function that is named break
@@ -1840,24 +1840,18 @@ test ...) and (forever ...) repeat
 taken
 > a for that would stand still
 line 3: f: for: a step of 0 never comes to the end
-  in (for-step 0 i32)
-  in (case (for-step 0 i32) ((1) (for-unit i32 i 0 3 < 1 (nop))) ((-1)
-(for-unit i32 i 0 3 > -1 (nop))) ((2) (for-fixed i32 i 0 3 0 1 (nop))) ((-2)
-(for-fixed i32...
+  in (for (i 0 3 0) (nop))
 > a for whose constant step is zero
 line 4: f: for: a step of 0 never comes to the end
-  in (for-step by i64)
-  in (case (for-step by i64) ((1) (for-unit i64 i (i64 0) 3 < 1 (nop))) ((-1)
-(for-unit i64 i (i64 0) 3 > -1 (nop))) ((2) (for-fixed i64 i (i64 0) 3 by 1
-(nop))) ...
+  in (for (i (i64 0) 3 by) (nop))
 > a for that sets its counter
 line 3: f: i is a for counter: (break) ends the loop, and a while sets its own
   in (set! i 2)
-  in (for-turn i here (set! i 2) (begin))
+  in (for (i 0 3) (set! i 2))
 > a for that sets its counter among several
 line 5: f: i is a for counter: (break) ends the loop, and a while sets its own
   in (set! (values i j) (values 1 2))
-  in (for-turn i here (set! (values i j) (values 1 2)) (begin))
+  in (for (i 0 3) (set! (values i j) (values 1 2)))
 > a for that sets its counter with a tee
 line 4: f: i is a for counter: (break) ends the loop, and a while sets its own
   in (local.tee i 0)
@@ -1917,11 +1911,9 @@ takes any
 > a library that is uninterruptible: its loop isn't written out elsewhere
 line 5: f: map-next is written out and has a loop, which can be stopped: (ggg
 map) is uninterruptible
-  in (loop continue (if (<u i (map.room m)) (then (when (!= (map-slot.key
-(map-slot-at m i)) map-none) (return i)) (inc! i) (br continue))))
-  in (block break (loop continue (if (<u i (map.room m)) (then (when (!=
-(map-slot.key (map-slot-at m i)) map-none) (return i)) (inc! i) (br
-continue)))))
+  in (while (<u i (map.room m)) (when (!= (map-slot.key (map-slot-at m i))
+map-none) (return i)) (inc! i))
+  in (inline map-next m 0)
 > a check in a function that a test calls, whose result it would be
 line 5: count-of: check stands in a (test name form ...), and ends it: a
 function that a test calls returns a truth, and the test checks that
@@ -1953,3 +1945,30 @@ number times that
 taken
 > what is no number has no name
 line 3: nan is not defined: schwa has (/ 0.0 0.0)
+> a user label is no loop exit
+line 3: f: break: there is no loop around this
+  in (break)
+  in (block break (break))
+> a macro's own label is no loop step
+line 4: f: continue: there is no loop around this
+  in (continue)
+  in (block continue (continue))
+> a named branch cannot capture the prelude's exit
+line 3: f: br: there is no block break around this
+  in (br break)
+  in (for (i 0 4) (br break))
+> an update cannot change a counter
+line 3: f: i is a for counter: (break) ends the loop, and a while sets its own
+  in (inc! i)
+  in (for (i 0 4) (inc! i))
+> an update still checks a computed constant address
+line 4: f: held: this is the place after the last of a, which holds 8, and
+nothing is there
+  in (dec! (^ (+ a 8)))
+> an update cannot change a constant field
+line 4: f: cup.n is given as its struct is made, and not set
+  in (inc! (cup.n (begin c)))
+> an update does not turn a slot holding a place into a number
+line 4: f: i32.store takes (@ i32), and is given (@ (@? i32)): ^ sets it, and
+((@ i32) p) says that it holds a number
+  in (inc! (i32.load (+ a i)))
