@@ -6,6 +6,94 @@ evaluation and bounded expansion (M2), and local presence proofs
 (M3A). See the [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## M3A. Presence across loop turns
+
+Commit `e0f7df7` completes local presence tracking in both compilers.
+[Testing before a loop](schwa-manual/places.md#testing-before-a-loop)
+shows how a single guard covers every turn and the final load.
+
+- Keep the entry proof for a local unless the expanded loop assigns
+  that binding anywhere. This includes writes in nested loops, macros
+  and jumps. An assignment through the address leaves the proof intact.
+- Expand the loop once. Each incoming proof depends on the original
+  test and on the absence of a write. All copies, even those saved on
+  early exits, share that dependency. Only an operation that requires
+  a non-null value marks it used. A write checks for a prior use and
+  a use checks for a prior write, in either order of discovery.
+- A join depends on both paths. Each shared proof is marked at most
+  once. Schwa walks the graph with an explicit work list. A fresh test
+  inside the loop starts a separate proof. Equality, truth tests and
+  nullable arguments do not consume an incoming proof.
+
+This is conservative even for a write followed by an immediate exit.
+Catch entries still drop all proofs. This change covers local presence.
+Bounds and variant facts depend on M4 and M5 respectively.
+
+### Verification
+
+- The [presence suite](tests/presence.mjs) covers 33 guarded functions
+  and 35 rejected reads, also with the memory-checked compiler. It
+  executes the guarded code and compares whole modules with explicit
+  `sure` controls. One test shares proofs across 32 successive joins.
+- Removed seven `sure` assertions in `let-borrows?` and `borrowed-set!`.
+  Restoring them and building with `0e7cf86` produced the same compiler.
+  The new [unit case](tests/units.schwa) also matched its explicit
+  control. [Diagnostics](tests/mistakes.txt) cover a later write and a
+  saved exit invalidated by a write on a previous turn.
+- Both bootstrap generations match Chez byte for byte. The compiler
+  suite passed 37 fixtures and 50 common programs, with 13 programs
+  specific to the self-hosted compiler. The high-memory build, 398
+  meta checks, 141 unit tests in each mode, 22 expansion cases,
+  cancellation, session redefinitions and forced sweeps passed.
+- The memory-checked compiler matched 98 modules and 667 diagnostic
+  cases and handled 240 malformed inputs without a crash.
+- Against `0e7cf86` all 13 benchmarks, all 37 fixtures and 60 of 63
+  programs kept their bytes. The console (+715 bytes) and desktop core
+  (+600) include compiler code. The unit suite (+381) has a new test.
+
+### Compiler growth
+
+Against `0e7cf86` the compiler grew from **351,159 to 351,793 bytes**
+(+634 bytes, +0.18%). The REPL grew from 301,037 to 301,628 bytes.
+The changes to `meta/` and `schwa/` added 155 lines and removed 54,
+a net **+101 lines**.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 162.05 → 163.01 | +0.60% | +0.57% | 217.19 → 216.46 |
+| Tailwind | 58.37 → 58.10 | −0.46% | +0.24% | 62.77 → 61.64 |
+| Tiny module | 20.27 → 20.31 | +0.22% | −0.15% | 21.57 → 22.08 |
+
+[Compiler-growth](tools/compiler-growth.mjs) ran twice with 61
+alternating pairs after three warmups on CPU 3 of the Threadripper
+PRO 9965WX with Node 26.14.0. The repeat measured 148.44 → 149.29 ms
+for the compiler. Both runs show a sub-millisecond median increase.
+Other tests ran on separate cores. Measurements include startup.
+Phase timings, peak arena use and hot edits were not measured.
+
+The 31-pair `--inline` run kept both outputs identical in size.
+The nested case took 58.65 → 58.69 ms and the wide case 26.29 →
+26.07 ms. Building the compiler with Chez took 655.91 → 663.75 ms
+(+1.20%) over 15 alternating pairs after two warmups.
+
+A separate stress test repeated the following loop 2,000 times after
+one guard, with `sum` initially zero, `p` a nullable place of an i32
+and `k` an i32 parameter.
+
+```scheme
+(loop top (inc! sum (^ p)) (when k (br top k 0)))
+```
+
+All three builds emitted the same 48,078 bytes. With `(^ (sure p))`
+the old and new compilers took 39.81 and 39.06 ms. With the inferred
+proof the new compiler took 38.80 ms. Those are medians of 31 runs
+on CPU 4, reversing order each time after three warmups.
+
+Since `acb3890` the compiler has grown by **6,613 bytes (+1.92%)**
+and **923 lines**. A separate 61-pair run measured +5.44% for the
+self-build, +2.40% for Tailwind and +0.04% for the tiny module.
+These remain below the 5% size and repeated 10% time review thresholds.
+
 ## M3A. Presence after a local guard
 
 Commit `b1b1d97` starts M3 in both compilers. In this function the
@@ -45,10 +133,9 @@ or the answer to `type-is?`. See
   index before the source array. Both changes put assignments in
   execution order. Discarded type queries cannot supply facts or
   jump edges to the surrounding code. An inline retry starts fresh.
-- The first implementation clears **all** incoming proofs at loop
-  heads and catch entries. Retest inside, or keep a non-null snapshot
-  from `if-some`. Preserving proofs for loop-invariant locals needs
-  better write information. Calls preserve the caller's local facts.
+- The first implementation cleared all incoming proofs at loop heads
+  and catch entries. Commit `e0f7df7` subsequently preserved proofs
+  for loop-invariant locals. Calls preserve the caller's local facts.
   Globals and field reads never acquire reusable facts.
 
 The expander itself dropped 21 `sure` assertions. Compiling a control

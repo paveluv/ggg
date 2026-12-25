@@ -207,14 +207,45 @@ that path. The following functions both return zero for a missing place.
   contributes a path at the end of that block. In `br_if` the carried
   operands run before the test even when the jump falls through.
 - `(select (^ p) 0 p)` is rejected. Both operands run before the test.
-  Use `(if p (^ p) 0)`. Test a nullable local again inside a loop or a
-  catch. Those entries currently start with no presence facts.
+  Use `(if p (^ p) 0)`. Test a nullable local again inside a catch.
+  A handler starts with no presence facts.
 - A call cannot reassign the caller's local. It can change a global or
   a field, so testing one read of either proves nothing about a later
   read. Use `when-some` to keep the address from the first read.
 - Presence tells you the address is nonzero. Allocation lifetime,
   bounds and a mutable record's current kind require separate evidence.
   `sure` remains an unchecked assertion. Avoid it where a guard suffices.
+
+### Testing before a loop
+
+A guard before a loop holds on every turn if the loop never assigns
+that local. Changing the contents of a place leaves the address alone.
+Here one test covers the loop and the final load, even for zero turns.
+
+```scheme
+(func (add-turns [p (@? i32)] [n i32]) -> i32
+  (unless p (return -1))
+  (for (i 0 n) (inc! (^ p)))
+  (^ p))
+```
+
+Any assignment to `p` in the loop invalidates the incoming proof,
+even one after the read or inside a nested loop. A later turn could
+reach the read with a different value. This also applies to a jump
+such as `(br top p next)`. A write to a different local named `p`
+leaves the proof alone.
+
+For a cursor that changes, test the current value on each turn. The
+`while` condition does that here, using the `node` layout above.
+
+```scheme
+(func (total [p (@? node)]) -> i32
+  (let ([sum 0])
+    (while p
+      (inc! sum (node.value p))
+      (set! p (node.next p)))
+    sum))
+```
 
 ## Records of several kinds
 
