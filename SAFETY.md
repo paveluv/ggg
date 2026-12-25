@@ -1,5 +1,8 @@
 # Safe by construction: what schwa does next
 
+For the changes since this proposal on the schwa/checked branch, see
+[Schwa implementation and measurements](SCHWA-CHANGES.md).
+
 A design to decide on, of 2026-12-24. Two parts of it are built, by your
 word: `(uninterruptible)`, part 8.2, and the mends of step 1, part 12. The
 rest is not in the tree.

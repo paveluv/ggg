@@ -127,9 +127,9 @@ out. What it took, and what that says to whoever writes a shader:
 - **Several forms where one value is wanted cost nothing**: a
   `begin`, a `let`, a function written out with no `return` in it are
   their code alone, in both languages (756 of the tree's 806 blocks).
-  A `for` or a `while` is one loop; a `for` whose step is a variable
-  is two, one each way, its body written in each: give a long body
-  a step that is written out, or call a function from it.
+  A `for` or a `while` has one body. A variable step adds a test
+  before entry and a count of the distance left. A zero step takes
+  the shader's unreachable path, which exits the function.
 
 ## Not measured
 

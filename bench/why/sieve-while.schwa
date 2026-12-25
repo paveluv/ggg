@@ -1,8 +1,8 @@
 ;;; bench/why/sieve-while.schwa - bench/sieve.schwa with the multiples
 ;;; marked by a while, where it has a for whose step is a variable: such
 ;;; a for asked at every turn whether the step is below 0, to know which
-;;; way it goes (meta/prelude.schwa, for-as). Since 2026-12-11 it asks
-;;; once, and is a loop each way.
+;;; way it goes. An earlier optimization wrote one loop each way.
+;;; Now for-long in meta/prelude.schwa keeps the distance left.
 
 (module (bench why sieve-while))
 

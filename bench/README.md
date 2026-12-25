@@ -153,9 +153,11 @@ as Chez builds it, and the same again (`tests/compile.sh`).
    lanes of one vector. `lanes` is the compiler in schwa's alone, so
    nothing in `meta/`. Tested by `tests/lanes.schwa`, of the new
    compiler and of the old.
-2. **A `for` whose step is a variable asks its sign once**, before the
-   first turn, and is a loop each way, the body written in both
-   (`for-as` in `meta/prelude.schwa`). Where the step is written out,
+2. **A `for` whose step is a variable asks its sign once** and tracks
+   the distance left. See the [current sieve comparison](../SCHWA-CHANGES.md).
+   The earlier experiment below used two copies of the loop body.
+
+   In that experiment, where the step is written out,
    which way is known as the module is built, and there is the one
    loop, as before: the compiler and every module of the tree are the
    same bytes, but the sieve, the one `for` of the tree whose step is

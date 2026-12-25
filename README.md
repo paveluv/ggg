@@ -1342,14 +1342,16 @@ call small.
 ### Macros
 
 A macro is patterns and the templates they stand for, written in
-schwa. These two are the prelude's own:
+schwa. These two belong to the prelude. Only its macros can introduce
+the labels that `(break)` and `(continue)` target.
 
 ```scheme
 (macro (while test body ...)
-  (loop top
-    (if test
-        (then body ...
-              (br top)))))
+  (block break
+    (loop continue
+      (if test
+          (then body ...
+                (br continue))))))
 
 (macro cond
   [(cond) (begin)]
@@ -1407,15 +1409,20 @@ schwa. These two are the prelude's own:
   a word that defines, such as `table` or `data`: among the
   definitions, a use of it would be the word, never the macro.
 
-The prelude's own macros (`meta/prelude.schwa`) are `when`, `unless`,
-`cond` and `while`; `(for (i from to) ...)` and `(for (i from to step)
-...)`, which counts down if the step is below 0; `(forever ...)`,
-which a `(break)` or a `return` leaves; `inc!` and `dec!`; `(one-of x
-a b ...)`, which evaluates `x` once; `when-some`, `while-some` and
-`some-or`, for places that may be none, and `when-is` and `while-is`,
-for sum layouts; `(each (s shots 128) ...)`; and `check-near`, for
-tests. No other definition may take one of their
-names.
+The prelude's macros live in `meta/prelude.schwa`. They include `when`,
+`unless`, `cond`, `while`, `for` and `forever`. A `for` works out its
+start, end and step once in order, counting down for a negative step.
+Its counter is read-only. Use `(break)` to leave early.
+
+The others are `one-of`, which evaluates its subject once, `when-some`,
+`while-some` and `some-or` for places that may be none, `when-is` and
+`while-is` for sum layouts, `each` for walks and `check-near` for tests.
+No other definition may take one of their names.
+
+The compiler handles `inc!` and `dec!` directly. Each evaluates its
+destination once, reads it, evaluates the change and writes the result.
+See [updates and loops](schwa-manual/language.md) and the
+[migration notes](SCHWA-CHANGES.md).
 
 A macro can't yet run code of its own at build time. That waits until
 schwac and a module's code are in one place, as they are in an app
