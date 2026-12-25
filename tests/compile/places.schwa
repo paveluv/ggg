@@ -188,8 +188,8 @@
        (- (stepped ((@ node) (i32 room))) (walked ((@ node) (i32 room)))))))
 
 ;; where the place that is tested is a variable, the name is that
-;; variable and nothing is copied: the variable is a place by its own
-;; name too in the first branch, and what sets one sets the other
+;; variable and nothing is copied, unless the variable is set while the
+;; name is still to be read: s is what m was
 (func (named [m (@? shot)] [other (@ shot)]) -> i32
   (let ([n 0])
     (when-some (m m)

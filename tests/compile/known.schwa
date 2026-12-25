@@ -38,11 +38,11 @@
 
 ;; where the instruction would trap, it is left to: the module traps
 ;; where it would
-(func (by-nothing) -> i32
-  (/ (i32 1) (i32 0)))
+(func (too-far) -> i32
+  (/ (i32 #x80000000) (i32 -1)))
 
-(func (by-nothing-by-hand) -> i32
-  (i32.div_s (i32 1) (i32 0)))
+(func (too-far-by-hand) -> i32
+  (i32.div_s (i32 #x80000000) (i32 -1)))
 
 ;; and where it leaves a NaN, whose bits WebAssembly doesn't say
 (func (nothing-by-nothing) -> f32
@@ -162,7 +162,8 @@
     (inc! n)
     (* n n)))
 
-;; or by the name that a form gave it
+;; A name that a test gives is a variable of its own: a set of it is
+;; none of the parameter's, which is as known as before.
 (layout link [next (@? link)] [weight i32])
 (buffer links link 3)
 
@@ -173,11 +174,9 @@
   (heavier none))
 
 (func (heavier-than-none-by-hand) -> i32
-  (let ([l (@? link)])
-    (set! l none)
-    (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 0))))
+  0)
 
-;; but not where a test that is known leaves the set out
+;; and so where a test that is known leaves the set out
 (func inline (heavier-if-one [l (@? link)]) -> i32
   (if (= l none)
       0
@@ -272,8 +271,8 @@
 (expose "least-by-hand" least-by-hand)
 (expose "least-u" least-u)
 (expose "least-u-by-hand" least-u-by-hand)
-(expose "by-nothing" by-nothing)
-(expose "by-nothing-by-hand" by-nothing-by-hand)
+(expose "too-far" too-far)
+(expose "too-far-by-hand" too-far-by-hand)
 (expose "nothing-by-nothing" nothing-by-nothing)
 (expose "nothing-by-nothing-by-hand" nothing-by-nothing-by-hand)
 (expose "chosen" chosen)

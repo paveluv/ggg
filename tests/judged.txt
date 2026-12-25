@@ -1,0 +1,42 @@
+; tests/judged.txt - the programs of tests/mistakes.schwa whose mistake
+; the compiler in schwa finds and the one that Chez runs doesn't
+; (tests/judged.mjs): what is wrong in them hangs on what is known
+; where a value is used, which only the first follows.
+
+a place that may be none moved
+places that may be none compared for which is first
+a place that may be none given where one that can't be is
+a field of a place that may be none
+a store to a place that may be none
+a field that may be none given where a place is wanted
+what a place that may be none holds
+one of a place and none may be none
+nor what a let leaves, whose variable is another's name
+a kind's field read of the family's place
+a kind's field of what if-is found, where it was not found
+a string that may be none where one is wanted
+a place in the branch where it is none
+a place after a test that both ways go on from
+a place by a test that is true without it
+a place that was tested, and set since
+a place that is left for only by two tests
+a place that a loop sets after it is read
+a place that a loop may have set to none
+a place that is one by one way of two
+a kind in the branch where it isn't
+a kind that nothing tested
+a kind where another was found
+a variable of the module's that a call may have set
+a field that was tested is read anew
+a shift by a number that a variable holds
+and a division by one
+a place moved out of its buffer by a number that a variable holds
+and to its end, where nothing is
+a claim of what is known to be none
+and that one is of a kind, where it is known to be of another
+more bytes filled than the buffer has
+and more things copied than there are from there
+a place in a catch, which what was tried may have set
+a place that may be none, returned as one that can't be
+a place after a block that a jump left before the test
+a list gone along by a name that a test gave

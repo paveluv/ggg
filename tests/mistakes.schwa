@@ -1095,6 +1095,42 @@
 (func inline (kind-at [a i32]) -> i32
   (bird.kind ((@ bird) a)))
 (func (f) -> i32 (kind-at (+ (i32 birds) 32)))
+;;; a mistake in an inline function is its own, wherever it is called
+(func (f [n i32]) -> i32
+  (+ n (wrong n)))
+(func inline (wrong [n i32]) -> i32
+  (let ([y (* n 2)])
+    (+ y (nowhere n))))
+;;; also in a branch that the call would leave out
+(func (f) -> i32 (sided 1))
+(func inline (sided [n i32]) -> i32
+  (if (= n 1)
+      5
+      (nowhere n)))
+;;; and what is wrong with a call alone is the caller's
+(func (f) -> i32 (doubled 1.5))
+(func inline (doubled [n i32]) -> i32 (* n 2))
+;;; the branches of an if have one type, whichever a call picks
+(func inline (either [n i32]) -> i32
+  (let ([y (if n 1.5 (i64 2))]) (i32 y)))
+(func (f) -> i32 (either 1))
+;;; no address picks what is built
+(buffer room u8 64)
+(func (f) -> i32 (if (= (i32 room) 16) 5 (nowhere 1)))
+;;; nor is one a case's key
+(buffer room u8 64)
+(func (f [n i32]) -> i32 (case n [((i32 room)) 1] [else 2]))
+;;; nor how often a form is written out
+(buffer room u8 64)
+(const from (i32 room))
+(func (f) -> i32
+  (let ([n 0]) (unroll (i from (+ from 3)) (inc! n i)) n))
+;;; but whether a place is none is known, and which of a buffer's is first
+(buffer room u8 64)
+(func (f) -> i32
+  (+ (if (= room none) (nowhere 1) 1)
+     (if (< room (+ room 1)) 2 (nowhere 2))
+     (if (= (- (+ room 5) room) 5) 3 (nowhere 3))))
 ;;; and what a call leaves is no place that is known then
 (layout bird [at f32] [kind i32])
 (buffer birds bird 4)
@@ -1350,6 +1386,8 @@
   (case-is x
     [(g fn) (gvar.type g)]
     [(v gvar) 0]))
+;; a name that a test gives is a variable of its own: what sets the
+;; variable that was tested changes nothing of it
 ;;; a variable set by an older name to what its new name can't be
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
@@ -1583,7 +1621,7 @@
     (when-some (y (def.next x))
       (when-is (z fn y) (set! (def.next x) b) (inc! n (fn.params z))))
     n))
-;;; a set that is the last thing done is refused as any other is
+;;; and by a set that is the last thing done
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1605,7 +1643,7 @@
         [(q quote) (set! f (quote.of q)) (br again)]
         [(n num) (return (num.value n))])))
   -1)
-;;; a copy that is tested is taken, and a jump that sets the variable
+;;; and of a copy that is tested, and by a jump
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1632,7 +1670,7 @@
     (while-is (q quote at (quote.of q))
       (when (= (quote.of q) odd) (set! f other))))
   f)
-;;; which a copy that walks is free of, as the message says
+;;; and of a copy that walks
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1643,7 +1681,7 @@
       (while-is (q quote copy (quote.of q))
         (when (= (quote.of q) odd) (set! f other)))))
   f)
-;;; where a macro wrote the new name, the message has the tested one
+;;; and where a macro wrote the new name
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1653,7 +1691,7 @@
 (func (f [x (@? def)] [b (@ gvar)])
   (when-some (y x)
     (as-fn y (set! x b))))
-;;; and neither where a macro wrote both
+;;; and where a macro wrote both
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1662,7 +1700,7 @@
   (when-some (some place) (when-is (it fn some) body ...)))
 (func (f [x (@? def)] [b (@ gvar)])
   (as-fn x (set! x b)))
-;;; but all of them where the variable is the macro's own
+;;; and where the variable is the macro's own
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1736,7 +1774,7 @@
   (let ([r (if-some (q p) q (return 0))]) (def.kind r)))
 (func (f) -> i32
   (+ (kind-at -1) (i32 (root 0 9.0)) (first-of none fns)))
-;;; but before it the number is known, and is no place there
+;;; nor before it: a function is held to what it says by itself
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1770,7 +1808,7 @@
     n))
 (func (f) -> i32
   (+ (turns none) (by-case 0) (by-case 1)))
-;;; but a loop with no jump back is one, in a function written out too
+;;; nor is a loop with no jump back, in a function written out too
 (func inline (turns [n i32]) -> i32
   (loop again
     (inc! n))
@@ -2296,8 +2334,8 @@
 ;;; data and a constant that are made of each other
 (buffer room u8 16)
 (data spots i32 room second)
-(const second (+ spots 4))
-(func (f [k i32]) -> i32
+(const second (+ spots 1))
+(func (f [k i32]) -> (@ i32)
   (+ k second))
 ;;; a place made of one buffer, read where the next one begins
 (layout tree [header i32] [value i32])
@@ -2995,3 +3033,228 @@
 ;;; what is no number has no name
 (data gaps f64 1.0 nan)
 (func (f) -> f64 (^ gaps))
+;; what is known where a value is wanted: what the ways that lead there
+;; have in common, by the tests on them (the judge, schwa/judge.schwa)
+;;; a place that a test shows is one is taken
+(layout pt [x i32] [next (@? pt)])
+(func (both [p (@? pt)]) -> i32 (if p (pt.x p) 0))
+(func (other [p (@? pt)]) -> i32 (if (not p) 0 (pt.x p)))
+(func (none-first [p (@? pt)]) -> i32 (if (= p none) 0 (pt.x p)))
+(func (with [p (@? pt)] [k i32]) -> i32 (if (and k p) (pt.x p) 0))
+(func (without [p (@? pt)] [k i32]) -> i32
+  (if (or k (not p)) 0 (pt.x p)))
+(func (kept [p (@? pt)]) -> i32
+  (let ([found (!= p none)]) (if found (pt.x p) 0)))
+(func (left [p (@? pt)]) -> i32
+  (when (not p) (return 0))
+  (pt.x p))
+(func (two [p (@? pt)] [q (@? pt)]) -> i32
+  (unless (and p q) (return 0))
+  (+ (pt.x p) (pt.x q)))
+(func (copied [p (@? pt)]) -> i32
+  (let ([c p])
+    (when (not c) (return 0))
+    (pt.x p)))
+;;; and is moved, compared, and counted from, as any other
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (moved [p (@? pt)]) -> (@ pt)
+  (if p (let ([next (+ p 1)]) next) spots))
+(func (apart [p (@? pt)] [q (@? pt)]) -> i32
+  (if (and p q) (+ (- p spots) (- p q)) 0))
+(func (first [p (@? pt)] [q (@? pt)]) -> i32
+  (if (and p q) (< p q) 0))
+;;; and in a loop, where nothing in it sets the variable, or a test does
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (walked [p (@? pt)]) -> i32
+  (let ([n 0])
+    (while p
+      (set! n (+ n (pt.x p)))
+      (set! p (pt.next p)))
+    n))
+(func (again [p (@? pt)]) -> i32
+  (when (not p) (return 0))
+  (let ([n 0])
+    (for (i 0 9) (set! n (+ n (pt.x p))))
+    n))
+(func (last [n i32]) -> i32
+  (let ([last (@? pt) spots])
+    (for (i 0 n) (set! last (+ spots 1)))
+    (pt.x last)))
+;;; and where two ways meet, if it is one by both
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (find [n i32]) -> (@? pt) (if (= n 0) none (+ spots n)))
+(func (use) (nop))
+(func (either [k i32]) -> i32
+  (let ([p (@? pt) none])
+    (if k (set! p spots) (set! p (+ spots 1)))
+    (pt.x p)))
+(func (tested [k i32]) -> i32
+  (let ([p (if k (find 1) none)])
+    (if p (pt.x p) 0)))
+(func (tried [p (@? pt)]) -> i32
+  (try (use) (catch_all (return 0)))
+  (if p (pt.x p) 0))
+;;; and a kind that a test shows
+(layout thing [tag i32])
+(layout cat [thing thing] [lives i32])
+(layout dog [thing thing] [bones i32])
+(sum-layout (thing t) (thing.tag t) [1 cat] [2 dog])
+(func (one [t (@ thing)]) -> i32 (if (is? cat t) (cat.lives t) 0))
+(func (some [t (@? thing)]) -> i32 (if (is? cat t) (cat.lives t) 0))
+(func (left [t (@? thing)]) -> i32
+  (when (not (is? dog t)) (return 0))
+  (dog.bones t))
+;;; and a variable of the module's, until anything may set it
+(layout pt [x i32] [next (@? pt)])
+(var top (@? pt) none)
+(func (f) -> i32 (if top (pt.x top) 0))
+;;; a mistake on a way that is never taken is none
+
+(func (f) -> i32
+  (let ([k 40]) (if (< k 32) (shl 1 k) 0)))
+;;; a place in the branch where it is none
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)]) -> i32 (if p 0 (pt.x p)))
+;;; a place after a test that both ways go on from
+(layout pt [x i32] [next (@? pt)])
+(func (use) (nop))
+(func (f [p (@? pt)]) -> i32
+  (when p (use))
+  (pt.x p))
+;;; a place by a test that is true without it
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)] [k i32]) -> i32
+  (if (or k p) (pt.x p) 0))
+;;; a place that was tested, and set since
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (find [n i32]) -> (@? pt) (if (= n 0) none (+ spots n)))
+(func (f [p (@? pt)]) -> i32
+  (when p
+    (set! p (find 1))
+    (return (pt.x p)))
+  0)
+;;; a place that is left for only by two tests
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)] [k i32]) -> i32
+  (when (and k (not p)) (return 0))
+  (pt.x p))
+;;; a place that a loop sets after it is read
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)]) -> i32
+  (when (not p) (return 0))
+  (let ([n 0])
+    (for (i 0 9)
+      (set! n (+ n (pt.x p)))
+      (set! p (pt.next p)))
+    n))
+;;; a place that a loop may have set to none
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (find [n i32]) -> (@? pt) (if (= n 0) none (+ spots n)))
+(func (f [n i32]) -> i32
+  (let ([last (@? pt) spots])
+    (for (i 0 n) (set! last (find i)))
+    (pt.x last)))
+;;; a place that is one by one way of two
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (use) (nop))
+(func (f [k i32]) -> i32
+  (let ([p (@? pt) none])
+    (if k (set! p spots) (use))
+    (pt.x p)))
+;;; a kind in the branch where it isn't
+(layout thing [tag i32])
+(layout cat [thing thing] [lives i32])
+(layout dog [thing thing] [bones i32])
+(sum-layout (thing t) (thing.tag t) [1 cat] [2 dog])
+(func (f [t (@ thing)]) -> i32
+  (if (is? cat t) 0 (cat.lives t)))
+;;; a kind that nothing tested
+(layout thing [tag i32])
+(layout cat [thing thing] [lives i32])
+(layout dog [thing thing] [bones i32])
+(sum-layout (thing t) (thing.tag t) [1 cat] [2 dog])
+(func (f [t (@ thing)]) -> i32 (cat.lives t))
+;;; a kind where another was found
+(layout thing [tag i32])
+(layout cat [thing thing] [lives i32])
+(layout dog [thing thing] [bones i32])
+(sum-layout (thing t) (thing.tag t) [1 cat] [2 dog])
+(func (f [t (@? thing)]) -> i32
+  (if (is? dog t) (cat.lives t) 0))
+;;; a variable of the module's that a call may have set
+(layout pt [x i32] [next (@? pt)])
+(var top (@? pt) none)
+(func (use) (nop))
+(func (f) -> i32
+  (when top
+    (use)
+    (return (pt.x top)))
+  0)
+;;; a field that was tested is read anew
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@ pt)]) -> i32
+  (when (pt.next p) (return (pt.x (pt.next p))))
+  0)
+;;; a shift by a number that a variable holds
+
+(func (f) -> i32 (let ([k 40]) (shl 1 k)))
+;;; and a division by one
+
+(func (f) -> i32 (let ([k 0]) (/ 7 k)))
+;;; a place moved out of its buffer by a number that a variable holds
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (f) -> i32
+  (let ([p spots] [k 5]) (pt.x (+ p k))))
+;;; and to its end, where nothing is
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (f) -> i32
+  (let ([p spots] [k 4]) (pt.x (+ p k))))
+;;; a claim of what is known to be none
+(layout pt [x i32] [next (@? pt)])
+(func (f) -> i32
+  (let ([p (@? pt) none]) (pt.x (sure p))))
+;;; and that one is of a kind, where it is known to be of another
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)]) -> i32
+  (if (is? fn x) (gvar.type (sure-is gvar x)) 0))
+;;; more bytes filled than the buffer has
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (f) (let ([n 40]) (memory.fill spots 0 n)))
+;;; and more things copied than there are from there
+(layout pt [x i32] [next (@? pt)])
+(buffer spots pt 4)
+(func (f) (let ([n 9]) (memory.copy spots (+ spots 3) n)))
+;;; a place in a catch, which what was tried may have set
+(layout pt [x i32] [next (@? pt)])
+(func (use) (nop))
+(func (f [p (@? pt)]) -> i32
+  (let ([q (@? pt) p])
+    (try
+      (when (not q) (return 0))
+      (use)
+      (set! q none)
+      (use)
+      (catch_all (return (pt.x q))))
+    0))
+;;; a place that may be none, returned as one that can't be
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)]) -> (@ pt) p)
+;;; a place after a block that a jump left before the test
+(layout pt [x i32] [next (@? pt)])
+(func (f [p (@? pt)] [k i32]) -> i32
+  (block out
+    (when k (br out))
+    (when (not p) (return 0)))
+  (pt.x p))

@@ -2437,7 +2437,7 @@
   (stage-begin!)
   (let ([f in-first]
         [n (fn.params (sure in-first))]
-        [args (mem-alloc c-who (max 8 (shl (fn.params (sure in-first)) 2)))]
+        [args (mem-alloc c-who (max 8 (shl (fn.params in-first) 2)))]
         [left 0]
         [to 0])
     (i32.store ((@ i32) args)
@@ -2446,9 +2446,9 @@
                (load (int-type) (input "instance_index" (int-type))))
     (for (k 2 n)
       (let ([type
-             (ty (i32.load ((@ i32) (+ (fn.param-types (sure f)) (shl k 2)))))]
+             (ty (i32.load ((@ i32) (+ (fn.param-types f) (shl k 2)))))]
             [id (stage-var (sure face-first) in-input
-                           (ty (i32.load ((@ i32) (+ (fn.param-types (sure f))
+                           (ty (i32.load ((@ i32) (+ (fn.param-types f)
                                                      (shl k 2))))))])
         (put-3 (sure decos) sp-decorate id says-location (- k 2))
         (i32.store ((@ i32) (+ args (shl k 2))) (load type id))))

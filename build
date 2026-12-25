@@ -118,12 +118,22 @@ if ! command -v chromium > /dev/null; then
 fi
 
 # Sees that the compiler is built, and of the sources as they are: its
-# own, the libraries', and those of the compiler that builds it.
+# own, the libraries', and those of the compiler that builds it. That one
+# doesn't look for the mistakes that hang on what is known of a value
+# (schwa/judge.schwa), so the new compiler builds its own source at once,
+# which finds them. With one there is no compiler, and the next build
+# begins again.
 compiler() {
   if [ ! -e out/schwac.wasm ] || [ -n "$(find schwa ggg meta \
       \( -name '*.schwa' -o -name '*.ss' \) -newer out/schwac.wasm \
       | head -1)" ]; then
     scheme --script meta/build.ss schwa/schwac.schwa > /dev/null
+    if ! said="$(node tools/run.mjs out/schwac.wasm schwa/schwac.schwa \
+        out/schwac-self.wasm)"; then
+      rm -f out/schwac.wasm
+      printf '%s\n' "$said" >&2
+      exit 1
+    fi
   fi
 }
 

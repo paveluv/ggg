@@ -88,7 +88,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa sweep)
           (schwa float)
-          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
+          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand)
+          (schwa write))
   (export shade-roots! shades-begin! shades-done! shades-had shades-had!
           shade-into!
           shader-has? shader-fn-in? shader-calls?
@@ -417,15 +418,15 @@
 (func (local-type [k i32]) -> i32
   (plain-type
     (if (< k (fn.params (sure cur)))
-        (i32.load ((@ i32) (+ (fn.param-types (sure cur)) (shl k 2))))
+        (i32.load ((@ i32) (+ (fn.param-types cur) (shl k 2))))
         (fn-local.type
-         (vec-at (fn.locals (sure cur)) (- k (fn.params (sure cur))))))))
+         (vec-at (fn.locals cur) (- k (fn.params cur)))))))
 
 ;;; ---------------------------------------------------------------- names
 ;;; A variable that one instruction sets, and a parameter that none
 ;;; does, is no variable here: it is a name for one value. The compiler
 ;;; says which they are, having counted the instructions where it made
-;;; them (expand.schwa, set-of). A target gives such a name no place.
+;;; them (write.schwa, set-of). A target gives such a name no place.
 ;;; Where it is set, what the value is known by is kept here; where it
 ;;; is read, that is what is left. A parameter's is the target's to
 ;;; say.
@@ -450,12 +451,12 @@
 
 (func (local-named? [k i32]) -> i32
   (if (< k (fn.params (sure cur)))
-      (and (!= (fn.param-sets (sure cur)) 0)
-           (= (i32.load ((@ i32) (+ (fn.param-sets (sure cur)) (shl k 2)))) 0))
-      ;; the count, without when it was last set (expand.schwa)
+      (and (!= (fn.param-sets cur) 0)
+           (= (i32.load ((@ i32) (+ (fn.param-sets cur) (shl k 2)))) 0))
+      ;; the count, without when it was last set (write.schwa)
       (= (bit-and (fn-local.sets
-                   (vec-at (fn.locals (sure cur))
-                           (- k (fn.params (sure cur)))))
+                   (vec-at (fn.locals cur)
+                           (- k (fn.params cur))))
                   3)
          1)))
 
@@ -493,11 +494,11 @@
                              (sure c-forms)
                              ((@? form)
                               (i32.load
-                               ((@ i32) (+ (fn.param-names (sure cur))
+                               ((@ i32) (+ (fn.param-names cur)
                                            (shl k 2))))))
                             (fn-local.name
-                             (vec-at (fn.locals (sure cur))
-                                     (- k (fn.params (sure cur)))))))
+                             (vec-at (fn.locals cur)
+                                     (- k (fn.params cur))))))
                    ", which the compiler took for a name of one value: "
                    "the compiler's own mistake")))
 
@@ -693,10 +694,10 @@
 (func (row-leaves? [i (@? instr)]) -> i32
   (when (= i none) (return 0))
   (while (instr.next (sure i))
-    (set! i (instr.next (sure i))))
-  (one-of (instr.op (sure i)) op-br op-br_table op-return op-unreachable))
+    (set! i (instr.next i)))
+  (one-of (instr.op i) op-br op-br_table op-return op-unreachable))
 
-;; A case by table (expand.schwa, case-table) is blocks one inside the
+;; A case by table (write.schwa, case-table) is blocks one inside the
 ;; other, each the first thing in the one around it, and in the
 ;; innermost nothing but a br_table that leaves one of them; what
 ;; follows a block, in the one around it, is the clause of the indexes
@@ -710,31 +711,31 @@
       (let ([first (instr.body b)])
         (cond
           [(= first none) (return none)]
-          [(and (= (instr.op (sure first)) op-block)
-                (= (instr.a (sure first)) type-none)
-                (!= (i32 (instr.b (sure first))) 0)
-                (= (instr.args (sure first)) none))
+          [(and (= (instr.op first) op-block)
+                (= (instr.a first) type-none)
+                (!= (i32 (instr.b first)) 0)
+                (= (instr.args first) none))
            ;; its clause is in a block of these, and is not to go on
            ;; into the next
-           (when (and (!= b i) (not (row-leaves? (instr.next (sure first)))))
+           (when (and (!= b i) (not (row-leaves? (instr.next first))))
              (return none))
-           (set! b (sure first))]
-          [(and (= (instr.op (sure first)) op-br_table)
-                (= (instr.next (sure first)) none)
+           (set! b first)]
+          [(and (= (instr.op first) op-br_table)
+                (= (instr.next first) none)
                 (!= b i)
-                (instr.args (sure first))
-                (= (instr.next (sure (instr.args (sure first)))) none))
+                (instr.args first)
+                (= (instr.next (sure (instr.args first))) none))
            (set! jump first)]
           [else (return none)])))
-    (for (k 0 (instr.count (sure jump)))
-      (let ([label (i32.load ((@ i32) (+ (instr.other (sure jump)) (shl k 2))))]
+    (for (k 0 (instr.count jump))
+      (let ([label (i32.load ((@ i32) (+ (instr.other jump) (shl k 2))))]
             [c (instr.body i)]
             [found
-             (= (i32.load ((@ i32) (+ (instr.other (sure jump)) (shl k 2))))
+             (= (i32.load ((@ i32) (+ (instr.other jump) (shl k 2))))
                 (i32 (instr.b i)))])
-        (while (and (not found) c (= (instr.op (sure c)) op-block))
-          (when (= (i32 (instr.b (sure c))) label) (set! found 1))
-          (set! c (instr.body (sure c))))
+        (while (and (not found) c (= (instr.op c) op-block))
+          (when (= (i32 (instr.b c)) label) (set! found 1))
+          (set! c (instr.body c)))
         (unless found (return none))))
     jump))
 
@@ -767,9 +768,9 @@
       (does-1 (writer.switch (sure w)) index))
     ;; the blocks, and then each one's clause, the innermost's first
     (let ([c (instr.body i)])
-      (while (and c (= (instr.op (sure c)) op-block))
+      (while (and c (= (instr.op c) op-block))
         (vec-push-i32! chain (i32 c))
-        (set! c (instr.body (sure c)))))
+        (set! c (instr.body c))))
     (for (j (- (vec-count chain) 1) -1 -1)
       (let ([block ((@ instr) (vec-i32 chain j))]
             [label (i32 (instr.b ((@ instr) (vec-i32 chain j))))]
@@ -874,12 +875,12 @@
     ;; a block that is all one loop is that loop, which a jump leaves
     ;; and a jump goes round: a loop by hand that asks first is so
     (when (and (= (instr.op i) op-block) (= type 0) body
-               (= (instr.op (sure body)) op-loop)
-               (= (instr.next (sure body)) none)
-               (= (instr.args (sure body)) none)
-               (= (result-type (sure body)) 0))
-      (set! again (i32 (instr.b (sure body))))
-      (set! body (instr.body (sure body))))
+               (= (instr.op body) op-loop)
+               (= (instr.next body) none)
+               (= (instr.args body) none)
+               (= (result-type body) 0))
+      (set! again (i32 (instr.b body)))
+      (set! body (instr.body body)))
     ;; a block with no label of its own is left only at its end
     (when (and (= again 0) (= leave 0)) (set! leave -1))
     (settle! -1)
@@ -1009,7 +1010,7 @@
                                (if (vec-count (sure around))
                                    (around-block.some-rest
                                     (vec-at (sure around)
-                                            (- (vec-count (sure around)) 1)))
+                                            (- (vec-count around) 1)))
                                    0))))
     (set! differs value-differs)
     (when type
@@ -1065,7 +1066,7 @@
 ;; of, which defined again makes the shader another.
 (func (shader-fn-in? [number i32] [atom i32]) -> i32
   (when had
-    (for (k 0 (shr-u (vec-count (sure had)) 1))
+    (for (k 0 (shr-u (vec-count had) 1))
       (when (and (= (vec-i32 (sure had) (shl k 1)) number)
                  (= (vec-i32 (sure had) (+ (shl k 1) 1)) atom))
         (return 1))))
@@ -1073,7 +1074,7 @@
 
 (func (shader-has? [atom i32]) -> i32
   (when had
-    (for (k 0 (shr-u (vec-count (sure had)) 1))
+    (for (k 0 (shr-u (vec-count had) 1))
       (when (= (vec-i32 (sure had) (+ (shl k 1) 1)) atom) (return 1))))
   0)
 
@@ -1081,7 +1082,7 @@
 ;; from, once something takes its value.
 (func (shader-calls? [f (@ fn)]) -> i32
   (when had-sigs
-    (for (k 0 (vec-count (sure had-sigs)))
+    (for (k 0 (vec-count had-sigs))
       (when (chosen-by? ((@ sig) (vec-i32 (sure had-sigs) k)) f)
         (return 1))))
   0)
@@ -1318,8 +1319,8 @@
         [k (memory-number! m (str=? (sure (fn.field f)) "textureStore"))]
         [e (@? gone-to) none])
     (set! e (vec-at (sure memories) k))
-    (when loads (set! (gone-to.read (sure e)) 1))
-    (when (bit-and flags own-sampled) (set! (gone-to.sampled (sure e)) 1))
+    (when loads (set! (gone-to.read e) 1))
+    (when (bit-and flags own-sampled) (set! (gone-to.sampled e) 1))
     (when (and (or (str=? field "textureSampleCompare")
                    (str=? field "textureSampleCompareLevel")
                    (str=? field "textureGatherCompare"))
@@ -1388,12 +1389,12 @@
     (vec-push-i32! (sure uses) (i32 field))
     (when-some (need (needs-of field)) (need! need))
     (when (and (!= (bit-and flags own-memory) 0)
-               (or (= m none) (= (memdef.kept (sure m)) kept-texture)))
+               (or (= m none) (= (memdef.kept m) kept-texture)))
       (oops (string-of (str who) " goes to a memory, which its first "
                        "operand says, a place there or the memory's name: "
                        (str field) " is the GPU's so")))
     (when (and (!= (bit-and flags own-texture) 0)
-               (or (= m none) (!= (memdef.kept (sure m)) kept-texture)))
+               (or (= m none) (!= (memdef.kept m) kept-texture)))
       (oops (string-of (str who) " goes to a texture, whose name is its "
                        "first operand: " (str field) " is the GPU's so")))
     (when (and (= (bit-and flags (bit-or own-memory own-texture)) 0) m)
@@ -1446,7 +1447,7 @@
         (oops (string-of (str who) ": words that a run has of its own are "
                          "no other's to go to at once"))))
     (when (str=? field "workgroupUniformLoad")
-      (unless (and m (= (memdef.kept (sure m)) kept-group))
+      (unless (and m (= (memdef.kept m) kept-group))
         (oops (string-of (str who) " reads a memory that a group shares: "
                          "(shader-memory name i32 n group)")))
       ;; and is the same for every cell of the group
@@ -1660,12 +1661,12 @@
                      "cell"))))
 
 (func (memory-number! [m (@? memdef)] [writes i32]) -> i32
-  (unless (and m (memdef.gpu (sure m)))
+  (unless (and m (memdef.gpu m))
     (oops (string-of "a shader has no memory but a shader's: "
                      "(shader-memory name type)")))
-  (when (and writes (= (memdef.kept (sure m)) kept-uniform))
+  (when (and writes (= (memdef.kept m) kept-uniform))
     (oops (string-of "a shader only reads a memory that is uniform: "
-                     (str (atom-str (sure c-atoms) (def.atom (sure m)))))))
+                     (str (atom-str (sure c-atoms) (def.atom m))))))
   (let ([at -1])
     (for (k 0 (vec-count (sure memories)))
       (when (= (gone-to.memory (vec-at (sure memories) k)) m)
@@ -1673,12 +1674,12 @@
         (set! at k)))
     (when (< at 0)
       (let ([e (vec-push! (sure memories))])
-        (set! (gone-to.memory e) (sure m))
+        (set! (gone-to.memory e) m)
         (set! (gone-to.written e) writes)
         (set! (gone-to.read e) 0)
         (set! (gone-to.sampled e) 0))
       (set! at (- (vec-count (sure memories)) 1)))
-    (when (and writes (not (written-ever? (sure m))))
+    (when (and writes (not (written-ever? m)))
       (vec-push-i32! (sure written-ever) (i32 m))
       (set! stale 1))
     (vec-push-i32! (sure touches) (fn-number! (sure cur)))
@@ -1707,8 +1708,8 @@
 ;; that a byte of a word is read by, is the address that it was made.
 (func (indexed-by [i (@ instr)]) -> (@? instr)
   (let ([a (instr.args i)])
-    (if (and a (counts? (instr.type (sure a)))
-             (one-of (instr.op (sure a)) op-i32.shl op-i32.mul)
+    (if (and a (counts? (instr.type a))
+             (one-of (instr.op a) op-i32.shl op-i32.mul)
              (= (instr-shape (instr.op i)) shape-memarg)
              (not (byte-op? (instr.op i)))
              ;; a place there is of whole words where this is so made
@@ -1773,7 +1774,7 @@
         (set! wanted v)))
     ;; a memory that is gone to atomically is written by its shader, as
     ;; a shading language has it, and is atomic to all of the shader
-    (when (and atomic m (memdef.gpu (sure m))) (atomic! (sure m)))
+    (when (and atomic m (memdef.gpu m)) (atomic! m))
     (set! k (memory-number! m (or stores atomic)))
     (within! i by m
              (case op
@@ -1791,7 +1792,7 @@
                (gives-2 (writer.address (sure w)) a (i32 (instr.a i)))]
               [else
                (gives-1 (writer.place (sure w))
-                        (gives-2 (writer.address (sure w)) a
+                        (gives-2 (writer.address w) a
                                  (i32 (instr.a i))))])))
     (when (memory-differs? (sure m)) (set! differs 1))
     (case op
@@ -1902,11 +1903,11 @@
         [which (instr.next (sure (instr.args i)))]
         [bytes (mem-alloc c-who 16)]
         [n 0])
-    (unless (and which (= (instr.op (sure which)) op-v128.const))
+    (unless (and which (= (instr.op which) op-v128.const))
       (oops "i8x16.swizzle is for a shader only as (lanes v k ...)"))
     (shade-instr! v)
-    (i64.store ((@ i64) bytes) (instr.a (sure which)))
-    (i64.store offset=8 ((@ i64) bytes) (instr.b (sure which)))
+    (i64.store ((@ i64) bytes) (instr.a which))
+    (i64.store offset=8 ((@ i64) bytes) (instr.b which))
     (let ([(value type) (pop-value!)])
       (while (and (< n 4) (!= (i32.load8_u ((@ u8) (+ bytes (shl n 2)))) 255))
         (inc! n))
@@ -2301,7 +2302,7 @@
 
 (func (shade-instr! [i (@? instr)])
   (shade-one! (sure i))
-  (re-lane! (sure i)))
+  (re-lane! i))
 
 (func (shade-one! [i (@ instr)])
   ;; what an instruction takes is taken from here on
@@ -2375,8 +2376,8 @@
        (cond
          ;; the index itself, and not the bytes that were made of it
          [by
-          (unless dead (shade-instr! (instr.args (sure by))))
-          (shade-row! (instr.next (sure by)))
+          (unless dead (shade-instr! (instr.args by)))
+          (shade-row! (instr.next by))
           (unless dead (memory-op! i by))]
          [else
           (shade-row! (instr.args i))
@@ -2768,7 +2769,7 @@
          (stage-oops first (string-of "takes a cell of two ways, and its "
                                       "group is deep")))]
       [else
-       (let ([(colors color-types) (results-of (sure second))])
+       (let ([(colors color-types) (results-of second)])
          (unless (takes-a-corner? first)
            (stage-oops first (string-of "takes the corner's number and the "
                                         "number of what is drawn, two i32, "
@@ -2776,12 +2777,12 @@
          (unless (and (> carried 0) (= (i32.load ((@ i32) types)) t-f32x4))
            (stage-oops first "returns where the corner is first, an f32x4"))
          (unless (drawn-fits? colors color-types)
-           (stage-oops (sure second) (string-of "returns the pixel's color, an "
-                                         "f32x4, or a color for each "
-                                         "thing drawn on, and after "
-                                         "those the pixel's depth, an "
-                                         "f32, and its samples, an i32, "
-                                         "if it likes")))
+           (stage-oops second (string-of "returns the pixel's color, an "
+                                  "f32x4, or a color for each "
+                                  "thing drawn on, and after "
+                                  "those the pixel's depth, an "
+                                  "f32, and its samples, an i32, "
+                                  "if it likes")))
          ;; the last of what the corners return may be how far inside
          ;; planes they are, which no pixel is given
          (when clips
@@ -2803,14 +2804,14 @@
                             (not (lanes-type? (i32.load offset=8
                                                         ((@ i32)
                                                          color-types))))))
-             (stage-oops (sure second)
+             (stage-oops second
                          (string-of "returns two colors, f32x4, for "
                              "the one thing that its shader "
                              "draws on with both"))))
-         (unless (and (= (fn.params (sure second)) handed)
-                      (same-types? ((@ i32) (fn.param-types (sure second)))
+         (unless (and (= (fn.params second) handed)
+                      (same-types? ((@ i32) (fn.param-types second))
                                    ((@ i32) types) handed))
-           (stage-oops (sure second)
+           (stage-oops second
                        (string-of "takes what the vertex function "
                            "returns, each as it is")))
          ;; and what the form says of them names them
@@ -2825,12 +2826,12 @@
                      (when (= (form-atom
                                ((@? form)
                                 (i32.load
-                                 ((@ i32) (+ (fn.param-names (sure second))
+                                 ((@ i32) (+ (fn.param-names second)
                                              (shl k 2))))))
                               (form-atom (form-car n)))
                        (set! found 1)))
                    (unless found
-                     (stage-oops (sure second)
+                     (stage-oops second
                                  (string-of "takes no "
                                             (str (form-name (sure c-forms)
                                                             (form-car n)))

@@ -1,0 +1,76 @@
+;;; tests/compile/tested.schwa — a test in a function that is written
+;;; out, where the call gives what it asks: none, or a thing whose place
+;;; is known, or a name that the caller has. The test is then none, and
+;;; what is left is the one branch.
+
+(module (tests compile tested))
+
+(consts 1 kind-pair kind-leaf)
+(layout form [kind i32] [next (@? form)])
+(layout pair (sub form) [car (@? form)] [cdr (@? form)])
+(layout leaf (sub form) [value i32])
+(sum-layout (form f) (form.kind f) [kind-pair pair] [kind-leaf leaf])
+(buffer forms leaf 3)
+(func inline (some-of [f (@? form)]) -> i32
+  (if-some (g f) (then (form.kind g)) (else 7)))
+(func inline (some-do [f (@? form)] [n i32]) -> i32
+  (when-some (g f) (set! n (form.kind g)))
+  n)
+(func inline (is-of [f (@? form)]) -> i32
+  (if-is (g leaf f) (then (leaf.value g)) (else 8)))
+(func inline (is-do [f (@? form)] [n i32]) -> i32
+  (when-is (g leaf f) (set! n (leaf.value g)))
+  n)
+(func inline (is-sure [f (@ form)]) -> i32
+  (if-is (g leaf f) (then (leaf.value g)) (else 8)))
+(func inline (case-of [f (@? form)]) -> i32
+  (case-is f
+    [(g leaf) (leaf.value g)]
+    [(g pair) (= (pair.car g) none)]
+    [else 9]))
+(func inline (case-sure [f (@ form)]) -> i32
+  (case-is f
+    [(g leaf) (leaf.value g)]
+    [(g pair) (= (pair.car g) none)]))
+(func inline (set-name [f (@? form)] [h (@ form)]) -> i32
+  (if-some (g f) (then (set! g h) (+ (form.kind g) (!= f none))) (else 7)))
+(func inline (set-root [f (@? form)] [h (@? form)]) -> i32
+  (if-some (g f) (then (set! f h) (+ (form.kind g) (!= f none))) (else 7)))
+(func (a) -> i32 (some-of none))
+(func (b) -> i32 (some-of ((@ form) forms)))
+(func (c [n i32]) -> i32 (some-do none n))
+(func (d [n i32]) -> i32 (some-do ((@ form) forms) n))
+(func (e) -> i32 (is-of none))
+(func (f) -> i32 (is-of ((@ form) forms)))
+(func (g [n i32]) -> i32 (is-do none n))
+(func (h [n i32]) -> i32 (is-do ((@ form) forms) n))
+(func (i) -> i32 (is-sure ((@ form) forms)))
+(func (j) -> i32 (case-of none))
+(func (k) -> i32 (case-of ((@ form) forms)))
+(func (l) -> i32 (case-sure ((@ form) forms)))
+(func (m [x (@ form)]) -> i32 (set-name none x))
+(func (n [x (@ form)]) -> i32 (set-name ((@ form) forms) x))
+(func (o [x (@ form)]) -> i32 (set-name x ((@ form) forms)))
+(func (p [x (@ form)]) -> i32 (set-root none x))
+(func (q [x (@ form)]) -> i32 (set-root ((@ form) forms) x))
+(func (r [x (@ form)]) -> i32 (set-root x none))
+(func (s [x (@? form)]) -> i32 (+ (some-of x) (is-of x) (case-of x)))
+(expose "a" a)
+(expose "b" b)
+(expose "c" c)
+(expose "d" d)
+(expose "e" e)
+(expose "f" f)
+(expose "g" g)
+(expose "h" h)
+(expose "i" i)
+(expose "j" j)
+(expose "k" k)
+(expose "l" l)
+(expose "m" m)
+(expose "n" n)
+(expose "o" o)
+(expose "p" p)
+(expose "q" q)
+(expose "r" r)
+(expose "s" s)

@@ -1204,7 +1204,7 @@
            (blend-of! all options
                       (form-atom
                        ((@? form)
-                        (i32.load ((@ i32) (+ (fn.param-names (sure second))
+                        (i32.load ((@ i32) (+ (fn.param-names second)
                                               (shl k 2))))))
                       (i32.load ((@ i32) (+ types (shl k 2)))))
            (write-parts all "v" (int k) ": "
@@ -1220,7 +1220,7 @@
              (blend-of! all options
                         (form-atom
                          ((@? form)
-                          (i32.load ((@ i32) (+ (fn.param-names (sure second))
+                          (i32.load ((@ i32) (+ (fn.param-names second)
                                                 (shl k 2))))))
                         (i32.load ((@ i32) (+ types (shl k 2)))))
              (write-parts all "v" (int k) ": "
@@ -1235,7 +1235,7 @@
          (for (k 2 (fn.params (sure first)))
            (write-parts all ", @location(" (int (- k 2)) ") a" (int k) ": "
                         (str (wgsl-type (i32.load ((@ i32) (+ (fn.param-types
-                                                               (sure first))
+                                                               first)
                                                               (shl k 2))))))))
          (text-str! all (if clips ") -> Placed {\n" ") -> Pixel {\n"))
          (for (k 0 (shr-u (vec-count (sure given)) 1))
@@ -1245,7 +1245,7 @@
              (when (str=? name "instance_index")
                (text-str! all "  b_instance_index = which;\n"))))
          (text-str! all "  let r = f_0(i32(corner), i32(which)")
-         (for (k 2 (fn.params (sure first)))
+         (for (k 2 (fn.params first))
            (write-parts all ", a" (int k)))
          (text-str! all ");\n")
          (cond
@@ -1265,7 +1265,7 @@
          (let ([takes (text-of c-who)]
                [keeps (text-of c-who)])
            (givens! takes keeps own-fragment "position" "px.v0")
-           (let ([(colors color-types) (results-of (sure second))])
+           (let ([(colors color-types) (results-of second)])
              ;; what is given of a pixel: a color for each thing drawn
              ;; on, and then its depth and its samples
              (when (> colors 1)

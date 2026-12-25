@@ -5,18 +5,20 @@
 # same, to the byte. The compiler in schwa is a program, which Chez's
 # builds first. One of those files is held to more: a call that is
 # written out, and a let that names a variable again, must be the bytes
-# of the same written by hand (tests/borrowed.mjs); and programs
-# written at random, of numbers and of records in records, must return
-# what they do with nothing borrowed (tests/borrowing.mjs); and in
-# others, a place must be of the kind that its type says, however its
-# variable is named and set (tests/narrowing.mjs); and data that is
-# placed side by side must be one piece of the module's
+# of the same written by hand (tests/borrowed.mjs); and programs written
+# at random, of numbers and of records in records, must return what they
+# do with nothing borrowed (tests/borrowing.mjs); and in others, a place
+# must be of the kind that its type says, however its variable is named
+# and set (tests/narrowing.mjs), and a name that a test gives must have
+# the value that was tested (tests/named.mjs); what is refused as
+# something is known there must be so (tests/knowing.mjs); and data that
+# is placed side by side must be one piece of the module's
 # (tests/joined.mjs); and a field of a record in a record must be one
 # load or store, and so where a call that is written out was given the
-# record (tests/fields.mjs); and a buffer's thing by a count must be read
-# and written by the count's bytes, with the buffer's address in the
-# offset (tests/offsets.mjs); and an operator of two constants of a type
-# must be the constant that the engine would work out, and a number
+# record (tests/fields.mjs); and a buffer's thing by a count must be
+# read and written by the count's bytes, with the buffer's address in
+# the offset (tests/offsets.mjs); and an operator of two constants of a
+# type must be the constant that the engine would work out, and a number
 # given to a function that is written out a constant there, where the
 # body never sets it (tests/known.mjs); and what a function's code can
 # do without must not be in it, and it must return what it should all
@@ -60,8 +62,17 @@ node tests/borrowed.mjs out/compile-borrowed.wasm
 node tests/borrowing.mjs
 
 # and programs written at random of a family's places: each is of the
-# kind that its type says, or the program is refused
+# kind that its type says, or that the code before it shows, or the
+# program is refused
 node tests/narrowing.mjs
+
+# and others, of numbers and of places in a buffer: what they are
+# refused for is so
+node tests/knowing.mjs
+
+# and of one more, the names that tests give: each has the value that
+# was tested, whatever sets the variable that was
+node tests/named.mjs
 
 # and of two more, their data: what is placed side by side is one piece
 node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm

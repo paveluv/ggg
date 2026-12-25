@@ -157,8 +157,8 @@ lib.schwa:6: once: LIB is uninterruptible, and calls a function that is a
 value, which may be one that can be stopped
   in (call_ref turn (ref.func turn same) n)
 > an inline function of one has no loop
-top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
-uninterruptible
+lib.schwa:4: with-it: with-it is inline and has a loop, which can be stopped:
+LIB is uninterruptible
   in (loop continue (inc! n) (when (> n 100) (return n)) (br continue))
   in (block break (loop continue (inc! n) (when (> n 100) (return n)) (br
 continue)))
@@ -168,8 +168,8 @@ uninterruptible
   in (loop continue (if (< n 100) (then (inc! n) (br continue))))
   in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
 > nor does it go round by calling itself last
-top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
-uninterruptible
+lib.schwa:4: with-it: with-it is inline and has a loop, which can be stopped:
+LIB is uninterruptible
   in (return_call with-it (+ n 1))
   in (if (< n 100) (return_call with-it (+ n 1)) n)
 > but two that call each other last have no loop
@@ -177,8 +177,8 @@ taken
 > and one with a loop is not written out where it can be stopped
 top.schwa:3: f: up is written out and has a loop, which can be stopped: LIB is
 uninterruptible
-  in (loop continue (if (< n 100) (then (inc! n) (br continue))))
-  in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
+  in (inline up n)
+  in (+ (up n) (inline up n))
 > its hook is given its body by a library that says the word too
 top.schwa:3: filled is a hook of LIB, which is uninterruptible, and NAME isn't
 > as here

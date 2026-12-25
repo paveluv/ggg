@@ -88,11 +88,10 @@
     (+ (sum-of s) n)))
 
 ;; A string that is written twice is placed once: the two are one
-;; place. Two that are written out are compared as places; and (i32 s)
-;; is a string's address.
+;; place. (i32 s) is a string's address, and two of those are compared.
 (func (once) -> i32
-  (+ (= "same" "same")
-     (* 2 (= "same" "other"))
+  (+ (= (i32 "same") (i32 "same"))
+     (* 2 (= (i32 "same") (i32 "other")))
      (* 4 (= (i32 (returned)) (i32 "returned")))))
 
 ;; A table of strings, and one of strings that may be none: data of a
@@ -116,6 +115,11 @@
 (func (tables) -> (i32 i32 i32)
   (values (i32 typed) (i32 plain) (size-of typed)))
 
+;; Strings are laid out in memory in the order that they are written.
+(func (in-order [n i32]) -> i32
+  (+ (i32 "abc") (sum-of (if n "de" "fgh")) (i32 (if n "xy" "zzz"))))
+
+(expose "in-order" in-order)
 (expose "typed-at" typed-at)
 (expose "plain-at" plain-at)
 (expose "gap" gap)

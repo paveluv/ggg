@@ -19,11 +19,13 @@
 // and some of the vectors, on numbers at the edges (0 and -0, the
 // least and the greatest, the bits' count for a shift) and on numbers
 // drawn at random, the same each time. Each is a function of two
-// constants, which the compiler works out, and a function of the same
-// two in variables, which the engine does; both are called, and must
-// return the same. The first must be one constant and no more, unless
-// its instruction would trap or a NaN is in it, which the compiler
-// leaves to the engine; and then it must not be. Both compilers build
+// constants, which the compiler works out, and a call that gives the
+// same two to a function, which the engine works out; both must return
+// the same. The first must be one constant and no more, unless its
+// instruction would trap or a NaN is in it, which the compiler leaves
+// to the engine; and then it must not be. What is refused as it is
+// written is not among them: a division by 0, and a shift by as many
+// bits as there are, or by fewer than none. Both compilers build
 // that module, to the same bytes. In it as well is every operator of a
 // whole number and a float as they are written, with no type said: the
 // whole number is the float that it is beside, so 0 is 0.0 and not -0.0.
@@ -109,8 +111,8 @@ for (const [name, wanted] of [['summed-to-four', 10],
   }
 }
 try {
-  pairsOf['by-nothing']();
-  fail('by-nothing returns, and does not trap');
+  pairsOf['too-far']();
+  fail('too-far returns, and does not trap');
 } catch (e) {
   if (!(e instanceof WebAssembly.RuntimeError)) throw e;
 }
@@ -184,15 +186,21 @@ for (const type of ['i32', 'i64', 'f32', 'f64']) {
     for (let k = 0; k < 16; k++) {
       given.push([numbers[drawn() % numbers.length], random(type)]);
     }
-    for (const [a, b] of given) {
+    for (const [a, drawnB] of given) {
       const k = cases.length;
+      const bits = type === 'i32' ? 31 : 63n;
+      const b = operator.startsWith('sh') ? drawnB & bits : drawnB;
+      if (type[0] === 'i' && /^(\/|rem)/.test(operator) && Number(b) === 0) {
+        continue;
+      }
       const result = compares.has(operator) ? 'i32' : type;
       const [x, y] = [written(type, a), written(type, b)];
       text += `(func (known${k}) -> ${result}\n` +
               `  (${operator} (${type} ${x}) (${type} ${y})))\n` +
+              `(func (given${k} [x ${type}] [y ${type}]) -> ${result}\n` +
+              `  (${operator} x y))\n` +
               `(func (engine${k}) -> ${result}\n` +
-              `  (let ([x (${type} ${x})] [y (${type} ${y})])\n` +
-              `    (${operator} x y)))\n` +
+              `  (given${k} (${type} ${x}) (${type} ${y})))\n` +
               `(expose "known${k}" known${k})\n` +
               `(expose "engine${k}" engine${k})\n`;
       cases.push({ type, operator, a, b, result, lanes: false });

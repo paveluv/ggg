@@ -1,0 +1,2230 @@
+;;; schwa/write.schwa — the second part of the compiler that a function
+;;; goes through: its core (core.schwa) written as its code, a row of
+;;; instructions (wasm.schwa).
+;;;
+;;;   (expand-fn! f)   makes function f's code, once
+;;;
+;;; The first part (expand.schwa) has said what the function means, and
+;;; every mistake in it. What is decided here changes neither: which calls
+;;; are written out, which numbers are known where the code stands, which
+;;; variables are the function's and which are another's by a second name,
+;;; and where in memory a string or a buffer is. So nothing here refuses a
+;;; program. It is all for fewer bytes and faster code.
+;;;
+;;; What is made is the function's own, and is changed as more of it is
+;;; made. Core is not: a function that is written out in many places is
+;;; written of one core.
+
+(library (schwa write)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+          (schwa fail) (schwa forms) (schwa instrs) (schwa wasm)
+          (schwa sweep) (schwa defs) (schwa macro) (schwa core)
+          (schwa expand))
+  (export expand-fn! expand-new! expand-over! ex-keep! ex-back! ex-rest!
+          write-roots! ref-fns attention-word attend-entry!
+          quiet? row-quiet? sets-at))
+
+;;; ---------------------------------------------------------------- writing
+
+;; A function whose core is being written: the one whose code is made, or
+;; one that is written out in it; they are a list, the innermost first.
+;; `places` has a word for each of its core's variables: the variable of
+;; the function's that it is, or what it is known by where it borrowed
+;; one, or `unplaced` while nothing has come to it. `borrowed` has a word
+;; for each parameter: 1 of one that is a variable of the caller's, 3 of
+;; one that is a number written out, 4 of one that is a record in a
+;; record, and 2 once the body has set any of them.
+(layout written
+  [next (@? written)] [core (@ core)]
+  [places (@ i32)] [borrowed (@ i32)]
+  [out i32]                             ; it is written out in another
+  [exit (@? label)]                     ; what a return there jumps to,
+                                        ; and a call of itself that is the
+  [again (@? label)])                   ; last thing it does: none until
+                                        ; one does
+
+(const unplaced #x7fffffff)
+
+(var writing (@? written) none)
+
+;; How many loops are around what is being written.
+(var rounds i32 0)
+
+(func (written-new [c (@ core)] [out i32]) -> (@ written)
+  (let ([f (mem-new c-who written)]
+        [count (max 1 (vec-count (core.vars c)))]
+        [params (fn.params (core.fn c))])
+    (set! (written.next f) writing)
+    (set! (written.core f) c)
+    (set! (written.places f) ((@ i32) (mem-alloc c-who (shl count 2))))
+    (set! (written.borrowed f)
+          ((@ i32) (mem-alloc c-who (max 4 (shl params 2)))))
+    (for (k 0 count) (set! (word (written.places f) k) unplaced))
+    (for (k 0 params) (set! (word (written.borrowed f) k) 0))
+    (set! (written.out f) out)
+    (set! (written.exit f) none)
+    (set! (written.again f) none)
+    f))
+
+;; Whether a function is being written out.
+(func (written-in? [f (@ fn)]) -> i32
+  (let ([around writing])
+    (while-some (w around (written.next w))
+      (when (and (written.out w) (= (core.fn (written.core w)) f))
+        (return 1))))
+  0)
+
+;; Where a variable of the core in hand is: it is made one of the
+;; function's as it is first come to.
+(func (place-of-var [v i32]) -> i32
+  (let ([f (sure writing)]
+        [at (word (written.places f) v)])
+    (when (= at unplaced)
+      (let ([var (vec-at (core.vars (written.core f)) v)])
+        (set! at (local-named! (core-var.name var) (core-var.type var)))
+        (set! (word (written.places f) v) at)))
+    at))
+
+;; An instruction that sets a variable to what an instruction leaves, or
+;; with none to what the code before it left; and one that leaves the
+;; value too.
+(func (set-of [local i32] [value (@? instr)]) -> (@ instr)
+  (let ([i (instr-with op-local.set (i64 local))])
+    (set! (instr.args i) value)
+    (sets-more! local)
+    i))
+
+(func (tee-of [local i32] [value (@ instr)]) -> (@ instr)
+  (let ([i (instr-with op-local.tee (i64 local))])
+    (set! (instr.args i) value)
+    (sets-more! local)
+    i))
+
+(func inline (get-of [local i32]) -> (@ instr)
+  (instr-with op-local.get (i64 local)))
+
+;;; ---------------------------------------------------------------- rows
+;;; What core says is written a row at a time. An instruction of core
+;;; that is WebAssembly's is written as one, with what it is made of
+;;; written first; the others are none, one or several. A core is written
+;;; as often as its function is written out, so nothing of it is changed:
+;;; what is written is new.
+
+(func (write-row [i (@? instr)]) -> ((@? instr) (@? instr))
+  (let ([first (@? instr) none]
+        [last (@? instr) none])
+    (while-some (at i (instr.next at))
+      (case (instr.op at)
+        ;; the end of what never comes to its end
+        [(core-dead)
+         (unless (and last (jump? last))
+           (set! (values first last)
+                 (row-add! first last (instr-new c-who op-unreachable))))]
+        [else
+         (let ([(a b) (if (= (instr.op at) core-bind)
+                          (write-bind at last)
+                          (write-one at))])
+           ;; a vector's lanes are kept with what leaves it
+           (when (and b (lanes-type? (instr.type at)))
+             (set! (instr.type b) (instr.type at)))
+           (set! (values first last) (row-join first last a b)))]))
+    (values first last)))
+
+(func (row-count [i (@? instr)]) -> i32
+  (let ([n 0])
+    (while-some (at i (instr.next at)) (inc! n))
+    n))
+
+;; The same of a row that nothing is added to.
+(func (write-all [i (@? instr)]) -> (@? instr)
+  (let ([(first last) (write-row i)])
+    first))
+
+;; An instruction that is written as one: an operand.
+(func (write-in [i (@ instr)]) -> (@ instr)
+  (let ([(a b) (write-one i)])
+    (when (lanes-type? (instr.type i))
+      (set! (instr.type (sure b)) (instr.type i)))
+    (sure a)))
+
+;; Whether a constant of a type is known where it is written. Not what a
+;; call left (stays!), nor a borrower's read, unless that is of a number
+;; given to a function that is written out, whose body never sets the
+;; parameter (number-read, core.sets). In a shader's code none is, whose
+;; floats are the GPU's.
+(func (known? [i (@ instr)]) -> i32
+  (and (number? i) (= (instr.count i) 0) (= shading-now 0)
+       (or (= (instr.other i) 0)
+           (and (< (instr.other i) 0)
+                (= (instr.other (borrowed-of (instr.other i))) 1)))))
+
+(func (write-one [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([op (instr.op i)]
+        [made (@ instr) i])
+    (case op
+      [(op-local.get) (set! made (write-get i))]
+      [(op-local.set op-local.tee)
+       (let ([(a b) (write-row (instr.args i))]
+             [local (place-of-var (i32 (instr.a i)))])
+         (set! made (if (= op op-local.set)
+                        (set-of local a)
+                        (tee-of local (sure a)))))]
+      [(op-return) (set! made (write-return (instr.args i)))]
+      [(op-call_ref op-call_indirect) (return (write-value-call i))]
+      [(op-block op-loop)
+       (let ([(a b) (write-block i)])
+         (return (values a b)))]
+      [(core-group) (set! made (write-group i))]
+      [(core-string)
+       (set! made (instr-with op-i32.const
+                              (i64 (intern-string!
+                                    ((@ str) (i32 (instr.a i)))))))]
+      [(core-konst) (set! made (write-konst i))]
+      [(core-function) (set! made (write-function ((@ fn) (i32 (instr.a i)))))]
+      [(core-pick) (return (write-pick i))]
+      [(core-abs) (return (write-abs i))]
+      [(core-let) (return (write-let i))]
+      [(core-take) (return (write-take i))]
+      [(core-if) (return (write-if i))]
+      [(core-case) (return (write-case i))]
+      [(core-call) (return (write-call i))]
+      [(core-tail) (return (write-tail (sure (instr.body i))))]
+      [(core-try) (set! made (write-try i))]
+      [else (set! made (write-same i))])
+    (values made made)))
+
+;; What an operand, or a value of a type, is: one instruction, or a block
+;; of what it takes several to leave.
+(func (write-group [i (@ instr)]) -> (@ instr)
+  (let ([(a b) (write-row (instr.body i))])
+    (grouped a b (i32 (instr.a i)))))
+
+(func (grouped [first (@? instr)] [last (@? instr)] [t i32]) -> (@ instr)
+  (when (and first (= first last)) (return first))
+  (let ([block (instr-with op-block (block-word t))])
+    (set! (instr.body block) first)
+    block))
+
+;; A copy of an instruction, to be written in its stead.
+(func (copied [i (@ instr)]) -> (@ instr)
+  (let ([new (mem-new c-who instr)])
+    (memory.copy new i (size-of instr))
+    (set! (instr.next new) none)
+    (set! (instr.goals new) 0)
+    new))
+
+;; An instruction that WebAssembly has: its operands first, as they are
+;; written, and what it names is the function's (ref!).
+(func (write-same [i (@ instr)]) -> (@ instr)
+  (when (fold-marked? i) (return (write-operator i)))
+  (let ([op (instr.op i)]
+        [shape (instr-shape op)]
+        [new (copied i)])
+    (case shape
+      [(shape-none)
+       (cond
+         [(apart? i) (return (write-sum i new))]
+         [else (set! (instr.args new) (write-all (instr.args i)))])]
+      [(shape-i32 shape-i64 shape-f32 shape-f64) (nop)]
+      [(shape-bytes16)
+       (when (instr.args i)
+         (if (= (instr.count i) 1)
+             (write-shuffle! i new)
+             (set! (instr.args new) (write-all (instr.args i)))))]
+      [(shape-memarg shape-memarg-lane) (write-reach! i new)]
+      [(shape-if)
+       (set! (instr.args new) (write-all (instr.args i)))
+       (set! (instr.body new) (write-all (instr.body i)))
+       (let ([(a b) (write-row ((@? instr) (instr.other i)))])
+         (set! (instr.other new) (i32 a)))]
+      [(shape-try)
+       (for (k 0 (instr.count i))
+         (let ([row ((@ i32) (+ (instr.other i) (* 12 k)))])
+           (when-some (tag ((@? tagdef) (word row 1))) (ref! tag))
+           (jumped! ((@ label) (word row 2)))))
+       (set! (instr.body new) (write-all (instr.body i)))]
+      [else
+       (names-first! i new)
+       (let ([(first last) (names-between! i)])
+         (set! (instr.args new) first))
+       (names-last! i)])
+    new))
+
+;; Notes that something that is written leaves a block (write-block).
+(func inline (jumped! [l (@ label)])
+  (set! (label.jumped l) 1))
+
+;; A block, or a loop. What a loop has around it to be left by, and its
+;; turn, is there where something leaves by it, and a loop where
+;; something goes back to it: else it is what it has in it.
+(func (write-block [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([loop (= (instr.op i) op-loop)]
+        [turn (or loop (= (instr.count i) 1))]
+        [l ((@? label) (i32 (instr.b i)))])
+    (when turn (set! (label.jumped (sure l)) 0))
+    (inc! rounds loop)
+    (let ([(a b) (write-row (instr.body i))])
+      (dec! rounds loop)
+      (when (and turn (not (label.jumped (sure l))))
+        (return (values a b)))
+      (let ([new (copied i)])
+        (set! (instr.count new) 0)
+        (set! (instr.body new) a)
+        (values new new)))))
+
+;;; What an instruction names, the module holds, and in the order that it
+;;; is met: a definition's number is by that. Most are met before the
+;;; operands, and some with the first of them, whose type says what they
+;;; are of.
+
+;; Notes that the code goes to a memory: to a shader's, the function is
+;; shader-only.
+(func (gone! [m (@? memdef)])
+  (when-some (m m)
+    (when (and (= shading-now 0) (memdef.gpu m))
+      (set! (fn.alone (sure cur-fn)) 1))
+    (ref! m)))
+
+;; The memory that an instruction's `b` says beside an alignment, or none
+;; (in-memory!, expand.schwa).
+(func (memory-in [b i64]) -> (@? memdef)
+  (if (i32 (bit-and b 64)) ((@? memdef) (i32 (shr-u b 32))) none))
+
+(func (names-first! [i (@ instr)] [new (@ instr)])
+  (let ([op (instr.op i)]
+        [a ((@? def) (i32 (instr.a i)))]
+        [b ((@? def) (i32 (instr.b i)))])
+    (case (instr-shape op)
+      [(shape-label) (jumped! ((@ label) (i32 (instr.a i))))]
+      [(shape-labels)
+       (let ([labels ((@ (@ label)) (instr.other i))])
+         (for (k 0 (instr.count i)) (jumped! (word labels k))))]
+      [(shape-func)
+       (let ([f (sure-is fn a)])
+         (cond
+           [(= op op-ref.func)
+            (ref! f)
+            (hold! (i32 f))
+            (referred! f)
+            (ref-type! (i32 (instr.b i)))
+            (set! (instr.b new) 0)]
+           [else
+            ;; what a GPU has of its own is a shader's code's to call: a
+            ;; function that calls it is shader-only
+            (when (and (= shading-now 0) (fn.gpu f))
+              (set! (fn.alone (sure cur-fn)) 1))
+            (ref! f)
+            (gone! (memory-in (instr.b i)))]))]
+      [(shape-global shape-tag shape-elem shape-data) (ref! (sure a))]
+      [(shape-memory)
+       (when (one-of op op-memory.size op-memory.grow)
+         (gone! ((@? memdef) (i32 a))))]
+      [(shape-table) (ref! (sure a))]
+      [(shape-table-table) (ref! (sure a)) (ref! (sure b))]
+      [(shape-elem-table) (ref! (sure b)) (ref! (sure a))]
+      [(shape-data-memory) (ref! (sure a))]
+      [(shape-type)
+       (when (one-of op op-struct.new op-struct.new_default op-array.new
+                     op-array.new_default)
+         (ref! (sure a)))]
+      [(shape-type-count) (ref! (sure a))]
+      [(shape-type-data shape-type-elem)
+       (when (one-of op op-array.new_data op-array.new_elem)
+         (ref! (sure a))
+         (ref! (sure b)))]
+      [(shape-heap) (ref-type! (i32 (instr.a i)))]
+      [(shape-cast)
+       (ref-type! (i32 (shr-u (instr.b i) 32)))
+       (jumped! ((@ label) (i32 (shr-u (instr.a i) 32))))]
+      [else (nop)])))
+
+;; Writes the operands, and notes after each what it says is named.
+(func (names-between! [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([op (instr.op i)]
+        [a ((@? def) (i32 (instr.a i)))]
+        [b ((@? def) (i32 (instr.b i)))]
+        [between (or (one-of op op-memory.fill op-memory.copy op-memory.init
+                             op-array.copy op-array.init_data
+                             op-array.init_elem)
+                     (one-of op op-array.get op-array.get_s op-array.get_u
+                             op-array.set op-array.fill))]
+        [first (@? instr) none]
+        [last (@? instr) none]
+        [k 0])
+    (unless between
+      (set! (values first last) (write-row (instr.args i)))
+      (return (values first last)))
+    (while-some (at (instr.args i) (instr.next at))
+      (let ([(x y) (write-one at)])
+        (set! (values first last) (row-join first last x y)))
+      (case k
+        [(0)
+         (case op
+           [(op-memory.fill op-memory.copy) (gone! ((@? memdef) (i32 a)))]
+           [(op-memory.init) (gone! ((@? memdef) (i32 b)))]
+           [(op-array.init_data op-array.init_elem)
+            (ref! (sure a))
+            (ref! (sure b))]
+           [else (ref! (sure a))])]
+        [(1) (when (= op op-memory.copy) (gone! ((@? memdef) (i32 b))))]
+        [(2) (when (= op op-array.copy) (ref! (sure b)))]
+        [else (nop)])
+      (inc! k))
+    (values first last)))
+
+(func (names-last! [i (@ instr)])
+  (when (= (instr-shape (instr.op i)) shape-type-field)
+    (ref! ((@ def) (i32 (instr.a i))))))
+
+;; The functions that a reference is taken of: the module says them
+;; ahead of its code, as WebAssembly asks.
+(var ref-fns (@? (vec i32)) none)
+
+(func (referred! [f (@ fn)])
+  (when (= ref-fns none)
+    (set! ref-fns (vec-of c-who i32)))
+  (for (i 0 (vec-count (sure ref-fns)))
+    (when (= (vec-i32 (sure ref-fns) i) (i32 f)) (return)))
+  (vec-push-i32! (sure ref-fns) (i32 f)))
+
+;;; ---------------------------------------------------------------- values
+
+;; An operator of schwa's, of numbers that may be known here though they
+;; were not where it was elaborated: it is worked out, as its instruction
+;; would work it out. A sum of many is one of two, whose first is one of
+;; two in turn: those are gone down by a loop, for there may be more of
+;; them than calls can be in each other.
+(func (write-operator [i (@ instr)]) -> (@ instr)
+  (let ([up (copied i)]
+        [down (sure (instr.args i))])
+    (while (fold-marked? down)
+      (let ([new (copied down)])
+        (set! (instr.next new) up)
+        (set! up new)
+        (set! down (sure (instr.args down)))))
+    (let ([a (write-in down)])
+      (loop again
+        (let ([next (instr.next up)]
+              [t (instr.type up)])
+          (set! (instr.next up) none)
+          (set! a (operated up a))
+          (when-some (next next)
+            (when (lanes-type? t) (set! (instr.type a) t))
+            (set! up next)
+            (br again))))
+      a)))
+
+;; An operator whose first operand is written, `a`; `new` is a copy of
+;; it, which is written in its stead if it isn't worked out.
+(func (operated [new (@ instr)] [a (@ instr)]) -> (@ instr)
+  (let ([how (- (i32 (instr.a new)) 1)]
+        [t (i32 (instr.b new))]
+        [kept (and (= (instr.count new) 1) (!= (instr.op new) op-i32.add))]
+        [two (instr.other new)]
+        [more (instr.next (sure (instr.args new)))])
+    (set! (instr.args new) a)
+    (set! (instr.a new) 0)
+    (set! (instr.b new) 0)
+    (set! (instr.count new) 0)
+    (set! (instr.other new) 0)
+    (if-some (more more)
+      (then
+       (let ([b (write-in more)]
+             [r (if (and (known? a) (known? b))
+                    (fold-typed how t a b)
+                    none)])
+         ;; a check's comparison keeps what it compares (ex-check), but
+         ;; where it is known to hold
+         (when-some (r r)
+           (unless (and kept (= (instr.a r) 0)) (return r)))
+         (when kept
+           (let ([first (tee-of (place-of-var two) a)])
+             (set! (instr.args new) first)
+             (set! a first)
+             (set! b (tee-of (place-of-var (+ two 1)) b))))
+         (set! (instr.next a) b)))
+      (else
+       (when (known? a)
+         (return (instr-with op-i32.const (i64 (= (instr.a a) 0)))))))
+    new))
+
+;; Whether an instruction adds how far into a record something is.
+(func (apart? [i (@ instr)]) -> i32
+  (when (and (= (instr.op i) op-i32.add) (= (instr.a i) 0))
+    (when-some (a (instr.args i))
+      (when-some (far (instr.next a))
+        (return (and (= (instr.op far) op-i32.const) (= (instr.b far) 1))))))
+  0)
+
+;; A record in a record, or bytes of one: the outermost record's address,
+;; with one distance added to it.
+(func (write-sum [i (@ instr)] [new (@ instr)]) -> (@ instr)
+  (let ([(at far) (write-at i 0)])
+    (when (= far 0) (return at))
+    (set! (instr.count new) 0)
+    (set! (instr.args new) at)
+    (set! (instr.next at) (distance far))
+    new))
+
+;; Writes the address that a load or a store goes by, and returns it with
+;; what the offset is, `offset` being what the instruction says. Of a
+;; record in a record it is the outermost one's address. Of a buffer's
+;; thing by a count it is the count's bytes, the buffer's address being in
+;; the offset: an instruction less, in a byte or three less. Memory adds
+;; those two without going round 32 bits, as a sum does: so a count below
+;; 0, which is before the buffer, is past what memory has and stops the
+;; module.
+(func (write-at [i (@ instr)] [offset i64]) -> ((@ instr) i64)
+  (cond
+    [(= (instr.op i) op-local.get)
+     (let ([at (place-of-var (i32 (instr.a i)))])
+       (if (< at 0)
+           (values (number-read at) (+ offset (borrowed-distance at)))
+           (values (get-of at) offset)))]
+    [(or (= (instr.count i) 3) (apart? i))
+     (let ([from (sure (instr.args i))]
+           [far (sure (instr.next from))]
+           [(at on) (write-at from (+ offset (instr.a far)))])
+       (values at on))]
+    [(and (= (instr.op i) op-i32.add) (one-of (instr.count i) 1 2)
+          (= shading-now 0))
+     (let ([a (sure (instr.args i))]
+           [b (sure (instr.next a))]
+           [first (= (instr.count i) 1)]
+           [place (if first a b)]
+           [(k on) (buffer-at place)]
+           [sum (write-in i)])
+       ;; what is left of the sum, if it is one still
+       (when (and k (= on 0) (= (instr.op sum) op-i32.add))
+         (let ([x (sure (instr.args sum))]
+               [y (sure (instr.next x))]
+               [start (if first x y)]
+               [from (bit-and (instr.a start) #xffffffff)])
+           (when (and (= (instr.op start) op-i32.const)
+                      (<u (+ offset from) #x100000000))
+             (let ([rest (if first y x)])
+               (set! (instr.next rest) none)
+               (return (values rest (+ offset from)))))))
+       (values sum offset))]
+    [else (values (write-in i) offset)]))
+
+;; An instruction that goes to memory.
+(func (write-reach! [i (@ instr)] [new (@ instr)])
+  (when-some (at (instr.args i))
+    (let ([first (@ instr) at])
+      (cond
+        [(= (instr.count i) 1)
+         (let ([(by offset) (write-at at (instr.a i))])
+           (set! first by)
+           (set! (instr.a new) offset)
+           (set! (instr.count new) 0))]
+        [else (set! first (write-in at))])
+      (gone! (memory-in (instr.b i)))
+      (let ([(more last) (write-row (instr.next at))])
+        (set! (instr.next first) more)
+        (set! (instr.args new) first)))))
+
+;; A vector's lanes in another order: the one operand is both of the
+;; vectors that the instruction takes.
+(func (write-shuffle! [i (@ instr)] [new (@ instr)])
+  (let ([w (write-in (sure (instr.args i)))])
+    (cond
+      [(simple? w)
+       (set! (instr.next w) (again w))
+       (set! (instr.args new) w)]
+      [else
+       (let ([local (local-named! "lanes" (instr.other i))]
+             [tee (tee-of local w)])
+         (set! (instr.next tee) (get-of local))
+         (set! (instr.args new) tee))])
+    (set! (instr.count new) 0)
+    (set! (instr.other new) 0)))
+
+;; The address that a constant is, once it is placed.
+(func (write-konst [i (@ instr)]) -> (@ instr)
+  (let ([v (instr.a i)])
+    (when-some (k ((@? konst) (i32 (instr.b i))))
+      (konst-ready! k)
+      (set! v (+ v (konst.value k))))
+    (if (instr.count i)
+        (instr-with op-i64.const v)
+        (instr-with op-i32.const (i64 (i32 v))))))
+
+;; The value of a function is its place in the table of them. One that is
+;; shader-only is none of the module's code: its value is a number, for a
+;; shader that is handed it.
+(func (write-function [f (@ fn)]) -> (@ instr)
+  (unless (fn.alone f) (ref! f))
+  (value-taken! f)
+  (instr-with op-i32.const (i64 (fn-slot! f))))
+
+;; The least or the most of whole numbers, two at a time: each is worked
+;; out once, and read twice.
+(func (write-pick [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([how (i32 (instr.a i))]
+        [t (i32 (instr.b i))]
+        [who (case (i32 (instr.a i))
+               [(fold-min) "min"]
+               [(fold-max) "max"]
+               [(fold-minu) "min-u"]
+               [else "max-u"])]
+        [since set-clock]
+        [(first last) (write-row (instr.args i))]
+        [compare (case how
+                   [(fold-min) (int-op t lt_s)]
+                   [(fold-max) (int-op t gt_s)]
+                   [(fold-minu) (int-op t lt_u)]
+                   [else (int-op t gt_u)])]
+        [b (instr.next (sure first))])
+    (set! last first)
+    (set! (instr.next first) none)
+    (while-some (wb b)
+      (let ([wa (grouped first last t)])
+        (set! b (instr.next wb))
+        (set! (instr.next wb) none)
+        ;; of two constants, the one
+        (cond
+          [(and (known? wa) (known? wb))
+           (let ([(ok v) (fold-bits how (if (= t t-i32) 32 64) (instr.a wa)
+                                    (instr.a wb))])
+             (set! first (instr-with (instr.op wa) v))
+             (set! last first))]
+          ;; the first is read after the second is worked out: if that is
+          ;; more than a read, and may have changed it, it is kept
+          [else
+           (let ([(set-a get-a)
+                  (kept-once wa t who
+                             (and (simple? wa)
+                                  (not (waits? wa since (simple? wb)))))]
+                 [(set-b get-b) (kept-once wb t who 0)]
+                 [select (instr-new c-who op-select)])
+             (set! first set-a)
+             (set! last set-a)
+             (set! (instr.next get-a) get-b)
+             (set! (instr.next get-b)
+                   (op-on compare (again get-a) (again get-b)))
+             (set! (instr.args select) get-a)
+             (when-some (set-b set-b)
+               (set! (values first last) (row-add! first last set-b)))
+             (set! (values first last) (row-add! first last select)))])))
+    (values first last)))
+
+;; A whole number without its sign: a choice between it and what it is
+;; taken from 0, the number being worked out once.
+(func (write-abs [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([t (i32 (instr.b i))]
+        [(set v) (kept-once (write-in (sure (instr.args i))) t "abs" 0)]
+        [zero (instr-with (int-op t const) 0)]
+        [select (instr-new c-who op-select)])
+    (set! (instr.next v) (op-on (int-op t sub) zero (again v)))
+    (set! (instr.next (sure (instr.next v)))
+          (op-on (int-op t ge_s) (again v) (again zero)))
+    (set! (instr.args select) v)
+    (when-some (set set)
+      (set! (instr.next set) select)
+      (return (values set select)))
+    (values select select)))
+
+;;; ---------------------------------------------------------------- variables
+
+;; Reads a variable, or what it borrowed: of a record in a record that is
+;; the variable's read with the distance added, and a field of it is read
+;; by the variable alone (write-at).
+(func (write-get [i (@ instr)]) -> (@ instr)
+  (let ([at (place-of-var (i32 (instr.a i)))])
+    (if (< at 0) (borrowed-read at) (get-of at))))
+
+(func (borrowed-read [name i32]) -> (@ instr)
+  (let ([far (borrowed-distance name)]
+        [read (number-read name)])
+    (if (!= far 0)
+        (op-on op-i32.add read (distance far))
+        read)))
+
+;;; A name that a test gives, (when-some (at p) ...), is a variable of
+;;; its own, which begins as p's value and which nothing else can tell
+;;; from p while neither is set. So the two share one variable, and the
+;;; name costs nothing, unless
+;;;
+;;;   - the name is set, or
+;;;   - the name is read where p may have been set since it was bound:
+;;;     after a set of p in what is written, by a way that leads there.
+;;;     A branch of an if, or a clause, doesn't lead to another; a jump
+;;;     leads to the end of its block, or to the start of its loop, and
+;;;     from there to all that the loop leads to; and what a try catches
+;;;     may come from any part of it.
+;;;
+;;; Then the name has a variable, set where it is bound.
+
+;; What a scan of the rest of a let finds: `x` is the name's variable,
+;; `root` the one that it would share, and `over` whether that has been
+;; set on the way to the point that the scan is at.
+(layout sharing
+  [x i32] [root i32]
+  [over i32] [gone i32]                 ; and whether nothing comes there
+  [sets i32]                            ; how many there were
+  [apart i32]                           ; they have to be told apart
+  [labels (@? sharing-label)])
+(layout sharing-label
+  [next (@? sharing-label)]
+  [label i32]
+  [over i32] [jumped i32])              ; a jump there: when it was over
+
+;; Whether variable x, which is bound by instruction i to what another
+;; has, shares it; the instructions after i in its row are those that see
+;; x. A variable that shares says so in its core, whoever writes that.
+(func (shares? [i (@ instr)]) -> i32
+  (let ([vars (core.vars (written.core (sure writing)))]
+        [x (i32 (instr.a i))]
+        [from (i32 (instr.a (sure (instr.args i))))]
+        [name (vec-at vars x)]
+        [like (core-var.like (vec-at vars from))]
+        [root (if like (- like 1) from)])
+    (when (core-var.like name) (return 1))
+    (when (or (= (instr.count i) 2) (core-var.set name)) (return 0))
+    (when (core-var.set (vec-at vars root))
+      (let ([s (mem-new c-who sharing)])
+        (memory.fill s 0 (size-of sharing))
+        (set! (sharing.x s) x)
+        (set! (sharing.root s) root)
+        (share-row! s (instr.next i))
+        (when (sharing.apart s)
+          (set! (instr.count i) 2)
+          (return 0))))
+    (set! (core-var.like name) (+ root 1))
+    1))
+
+(func (share-row! [s (@ sharing)] [row (@? instr)])
+  (while-some (i row (instr.next i))
+    (when (or (sharing.apart s) (sharing.gone s)) (return))
+    (share! s i)))
+
+;; A jump to a block, or back to a loop.
+(func (share-jump! [s (@ sharing)] [label i32] [over i32])
+  (let ([at (sharing.labels s)])
+    (while-some (l at (sharing-label.next l))
+      (when (= (sharing-label.label l) label)
+        (set! (sharing-label.jumped l) 1)
+        (when over (set! (sharing-label.over l) 1))
+        (return)))))
+
+;; One of several ways that begin where `over` was so; `ends` is what
+;; those before it lead to: 1 if one of them comes to its end, and 2 more
+;; if the variable was set by then. Returns the same with this one.
+(func (share-way! [s (@ sharing)] [row (@? instr)] [over i32] [ends i32])
+  -> i32
+  (set! (sharing.over s) over)
+  (set! (sharing.gone s) 0)
+  (share-row! s row)
+  (if (sharing.gone s)
+      ends
+      (bit-or ends 1 (shl (sharing.over s) 1))))
+
+(func (share-ends! [s (@ sharing)] [ends i32])
+  (set! (sharing.gone s) (= ends 0))
+  (set! (sharing.over s) (shr ends 1)))
+
+(func (share! [s (@ sharing)] [i (@ instr)])
+  (let ([op (instr.op i)]
+        [a (i32 (instr.a i))])
+    (share-row! s (instr.args i))
+    (when (or (sharing.apart s) (sharing.gone s)) (return))
+    (case op
+      [(op-local.get)
+       (when (and (= a (sharing.x s)) (sharing.over s))
+         (set! (sharing.apart s) 1))]
+      [(op-local.set op-local.tee core-bind) (share-set! s a)]
+      [(core-take)
+       (let ([vars ((@ i32) (instr.other i))])
+         (for (k 0 (instr.count i)) (share-set! s (word vars k))))]
+      [(core-group core-let) (share-row! s (instr.body i))]
+      [(core-tail)
+       (share-row! s (instr.body i))
+       (set! (sharing.gone s) 1)]
+      [(core-dead) (set! (sharing.gone s) 1)]
+      [(core-if op-if)
+       (let ([over (sharing.over s)]
+             [ends (share-way! s (instr.body i) over 0)])
+         (share-ends! s (share-way! s ((@? instr) (instr.other i)) over
+                                    ends)))]
+      [(core-case)
+       (let ([c ((@ case-row) (instr.other i))]
+             [over (sharing.over s)]
+             [ends (if (case-row.has-else c)
+                       (share-way! s (word (case-row.bodies c) (case-row.n c))
+                                   over 0)
+                       (bit-or 1 (shl over 1)))])
+         (for (k 0 (case-row.n c))
+           (set! ends (share-way! s (word (case-row.bodies c) k) over ends)))
+         (share-ends! s ends))]
+      [(core-try)
+       (let ([t ((@ try-row) (instr.other i))]
+             [over (sharing.over s)]
+             [sets (sharing.sets s)]
+             [ends (share-way! s (instr.body i) over 0)]
+             [caught (or over (!= (sharing.sets s) sets))])
+         (for (k 0 (try-row.count t))
+           (set! ends (share-way! s (try-clause.row
+                                     (+ (try-row.clauses t) k))
+                                  caught ends)))
+         (share-ends! s ends))]
+      [(op-block op-loop op-try_table)
+       (let ([l (mem-new c-who sharing-label)]
+             [over (sharing.over s)]
+             [sets (sharing.sets s)])
+         (set! (sharing-label.next l) (sharing.labels s))
+         (set! (sharing-label.label l) (i32 (instr.b i)))
+         (set! (sharing-label.over l) 0)
+         (set! (sharing-label.jumped l) 0)
+         (set! (sharing.labels s) l)
+         (share-row! s (instr.body i))
+         (if (= op op-loop)
+             ;; the loop may begin again once the variable was set: what
+             ;; it leads to then is found by going through it once more
+             (then
+               (when (and (sharing-label.over l) (not over)
+                          (not (sharing.apart s)))
+                 (set! (sharing.over s) 1)
+                 (set! (sharing.gone s) 0)
+                 (share-row! s (instr.body i))))
+             (else
+               (when (sharing-label.jumped l)
+                 (set! (sharing.over s)
+                       (or (sharing-label.over l)
+                           (and (not (sharing.gone s)) (sharing.over s))))
+                 (set! (sharing.gone s) 0))))
+         (set! (sharing.labels s) (sharing-label.next l))
+         (when (= op op-try_table)
+           (for (k 0 (instr.count i))
+             (share-jump! s (word ((@ i32) (+ (instr.other i) (* 12 k))) 2)
+                          (or over (!= (sharing.sets s) sets))))))]
+      [(op-br_table)
+       (let ([labels ((@ i32) (instr.other i))])
+         (for (k 0 (instr.count i))
+           (share-jump! s (word labels k) (sharing.over s)))
+         (set! (sharing.gone s) 1))]
+      [(core-call)
+       (when (= (fn.result ((@ fn) a)) t-never) (set! (sharing.gone s) 1))]
+      [else
+       (when (< op op-count)
+         (case (instr-shape op)
+           [(shape-label) (share-jump! s a (sharing.over s))]
+           [(shape-cast)
+            (share-jump! s (i32 (shr-u (instr.a i) 32)) (sharing.over s))]
+           [(shape-func)
+            (when (= (fn.result ((@ fn) a)) t-never)
+              (set! (sharing.gone s) 1))]
+           [else (nop)]))
+       (when (jump? i) (set! (sharing.gone s) 1))])))
+
+(func (share-set! [s (@ sharing)] [x i32])
+  (when (= x (sharing.root s))
+    (inc! (sharing.sets s))
+    (set! (sharing.over s) 1)))
+
+;; Binds a let's variable, which borrows where its value is another
+;; variable and no more. One with no first value is 0, or none, each time
+;; that the let is come to. WebAssembly begins a function's variables so
+;; and nothing sets them again: where the let may be come to again, it
+;; sets the variable itself. `after` is what is before it in the let.
+(func (write-bind [i (@ instr)] [after (@? instr)])
+  -> ((@? instr) (@? instr))
+  (let ([v (i32 (instr.a i))]
+        [f (sure writing)]
+        [var (vec-at (core.vars (written.core f)) v)]
+        [type (core-var.type var)])
+    (when (instr.count i)
+      (when (shares? i)
+        (set! (word (written.places f) v)
+              (place-of-var (- (core-var.like var) 1)))
+        (return (values none none))))
+    (if-some (value (instr.args i))
+      (then
+       (let ([value (write-in value)])
+         (when (and (= (instr.count i) 0) (let-borrows? value))
+           (let ([r (mem-new c-who borrowing)])
+             (set! (borrowing.next r) borrowings)
+             (set! (borrowing.name r) (borrower value))
+             (set! (borrowing.from r) (i32 (instr.a value)))
+             (set! (borrowing.set r) 0)
+             (set! (borrowing.base r) (core-var.name var))
+             (set! (borrowing.type r) type)
+             (set! (borrowing.after r) after)
+             (set! borrowings r)
+             (set! (word (written.places f) v) (borrower value))
+             (return (values none none))))
+         (let ([set (set-of (place-of-var v) value)])
+           (values set set))))
+      (else
+       (let ([local (place-of-var v)])
+         (set-later! local)
+         (if rounds
+             (let ([set (set-of local (zero-of type))])
+               (values set set))
+             (values none none)))))))
+
+;; A let: a row that begins by binding variables. One that borrowed, and
+;; that was set after all, or the one that it borrowed was, has its own,
+;; set where it was bound, in all that comes after. The last bound is the
+;; first seen to.
+(func (write-let [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([around borrowings]
+        [(first last) (write-row (instr.body i))])
+    (when (= borrowings around) (return (values first last)))
+    (while (!= borrowings around)
+      (let ([r (sure borrowings)])
+        (set! borrowings (borrowing.next r))
+        (when (borrowing.set r)
+          (let ([name (borrowing.name r)]
+                [to (local-named! (borrowing.base r) (borrowing.type r))]
+                [copy (set-of to (borrowed-of name))])
+            (set-later! to)
+            (if-some (after (borrowing.after r))
+              (then
+               (mend-row! (instr.next after) name to)
+               (set! (instr.next copy) (instr.next after))
+               (set! (instr.next after) copy)
+               (when (= after last) (set! last copy)))
+              (else
+               (mend-row! first name to)
+               (set! (instr.next copy) first)
+               (set! first copy)
+               (unless last (set! last copy))))))))
+    (stays! first last)
+    (values first last)))
+
+;; Takes the values that the code before it left, for as many variables:
+;; the last comes off first.
+(func (write-take [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([vars ((@ i32) (instr.other i))]
+        [first (@? instr) none]
+        [last (@? instr) none])
+    (for (k 0 (instr.count i))
+      (when (>= (word vars k) 0) (drop (place-of-var (word vars k)))))
+    (for (k (- (instr.count i) 1) -1 -1)
+      (let ([v (word vars k)])
+        (set! (values first last)
+              (row-add! first last
+                        (if (>= v 0)
+                            (set-of (place-of-var v) none)
+                            (instr-new c-who op-drop))))))
+    (values first last)))
+
+;;; ---------------------------------------------------------------- choices
+
+;; An if. Where its test is known it is the branch that it takes.
+(func (write-if [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([test (write-in (sure (instr.args i)))]
+        [other ((@? instr) (instr.other i))]
+        [t (i32 (instr.a i))])
+    (when (known? test)
+      (let ([(a b) (write-row (if (!= (instr.a test) 0)
+                                  (instr.body i)
+                                  other))])
+        (return (values a b))))
+    (let ([(a b) (write-row (instr.body i))]
+          [if (op-on op-if test)])
+      ;; an if that does nothing but jump is a jump that asks
+      (unless (instr.count i)
+        (when-some (jump a)
+          (when (and (= jump b) (= (instr.op jump) op-br)
+                     (= (instr.args jump) none))
+            (set! (instr.op jump) op-br_if)
+            (set! (instr.args jump) test)
+            (return (values jump jump)))))
+      (set! (instr.a if) (block-word (if t t t-void)))
+      (set! (instr.body if) a)
+      (when (instr.count i)
+        (set! (instr.count if) 1)
+        (let ([(c d) (write-row other)])
+          (set! (instr.other if) (i32 c))))
+      (values if if))))
+
+;; A case. Where its index is known it is the clause that it picks. Keys
+;; that are close together are found by one jump through a table, however
+;; many they are, and keys that are far apart by a test each.
+(func (write-case [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([index (write-in (sure (instr.args i)))]
+        [c ((@ case-row) (instr.other i))]
+        [n (case-row.n c)]
+        [clauses (+ n (case-row.has-else c))]
+        [keys (case-row.keys c)]
+        [count (vec-count keys)]
+        [t (type-in i)])
+    (when (known? index)
+      (let ([picked n]
+            [from 0])
+        (for (k 0 n)
+          (for (j from (word (case-row.ends c) k))
+            (when (= (vec-i32 keys j) (i32 (instr.a index)))
+              (set! picked k)))
+          (set! from (word (case-row.ends c) k)))
+        (when (= picked clauses) (return (values none none)))
+        (let ([(a b) (write-row (word (case-row.bodies c) picked))])
+          (return (values a b)))))
+    (let ([rows ((@ part) (mem-alloc c-who (* (+ n 1) (size-of part))))]
+          [low (if count (vec-i32 keys 0) 0)]
+          [high low])
+      (for (k 0 clauses)
+        (let ([(a b) (write-row (word (case-row.bodies c) k))])
+          (set! (part.first (+ rows k)) a)
+          (set! (part.last (+ rows k)) b)))
+      (for (j 1 count)
+        (set! low (min low (vec-i32 keys j)))
+        (set! high (max high (vec-i32 keys j))))
+      (if (and (>= count 4)
+               (<= (+ (- (i64 high) (i64 low)) 1) (i64 (* 4 count))))
+          (case-table index c rows t low high)
+          (case-tests index c rows t)))))
+
+;; The type that a choice of core's leaves, or that it leaves none.
+(func (type-in [i (@ instr)]) -> i32
+  (if (= (instr.a i) 0) t-void (i32 (instr.a i))))
+
+;; A clause's row, as it is written.
+(layout part [first (@? instr)] [last (@? instr)])
+
+;; A case as a test for each clause, one inside the other's else.
+;; `rows` has the clauses' rows, and then else's.
+(func (case-tests [index (@ instr)] [c (@ case-row)] [rows (@ part)] [t i32])
+  -> ((@? instr) (@? instr))
+  (let ([keep (if (simple? index) -1 (local-named! "case" t-i32))]
+        [n (case-row.n c)]
+        [ends (case-row.ends c)]
+        [rest (@? instr) none]
+        [rest-end (@? instr) none]
+        [first (@? instr) none]
+        [last (@? instr) none])
+    (when (case-row.has-else c)
+      (set! rest (part.first (+ rows n)))
+      (set! rest-end (part.last (+ rows n))))
+    ;; the last clause first: each is in the else of the one before
+    (for (i (- n 1) -1 -1)
+      (let ([from (if i (word ends (- i 1)) 0)]
+            [test (@? instr) none])
+        ;; one key or another, the last of them innermost
+        (for (j (- (word ends i) 1) (- from 1) -1)
+          (let ([one (op-on op-i32.eq
+                            (if (>= keep 0)
+                                (instr-with op-local.get (i64 keep))
+                                (again index))
+                            (instr-with op-i32.const
+                                        (i64 (vec-i32 (case-row.keys c) j))))])
+            (set! test (if-some (test test)
+                         (then (op-on op-i32.or one test))
+                         (else one)))))
+        (let ([if (op-on op-if (sure test))])
+          (set! (instr.a if) (block-word t))
+          ;; a vector's lanes are kept with what leaves it
+          (when (lanes-type? t) (set! (instr.type if) t))
+          (set! (instr.body if) (part.first (+ rows i)))
+          (when rest
+            (set! (instr.count if) 1)
+            (set! (instr.other if) (i32 rest)))
+          (set! rest if)
+          (set! rest-end if))))
+    (cond
+      [(>= keep 0)
+       (let ([set (set-of keep index)])
+         (set! first set)
+         (set! last set))]
+      ;; with no clause to test it, it is still worked out
+      [(= n 0)
+       (set! (values first last) (row-add! index index (op-on op-drop)))])
+    (set! (values first last) (row-join first last rest rest-end))
+    (values first last)))
+
+;; A case as a jump through a table: a block for each clause, one inside
+;; the other, each clause's forms after the end of its block, and
+;; innermost a br_table that leaves the block of the index's clause.
+;;
+;;   (block end
+;;     (block else
+;;       (block clause-1
+;;         (block clause-0
+;;           (br_table clause-0 clause-1 ... else (- index low)))
+;;         the first clause's forms
+;;         (br end))
+;;       the second clause's forms
+;;       (br end))
+;;     else's forms)
+(func (case-table [index (@ instr)] [c (@ case-row)] [rows (@ part)] [t i32]
+                  [low i32] [high i32])
+  -> ((@? instr) (@? instr))
+  (let ([other (case-row.has-else c)]
+        [n (case-row.n c)]
+        [keys (case-row.keys c)]
+        [ends (case-row.ends c)]
+        [end (label-new none 0 0)]
+        [else-block (if other (label-new none 0 0) none)]
+        [default (if other (sure else-block) end)]
+        [names ((@ (@ label)) (mem-alloc c-who (shl n 2)))]
+        [span (+ (- high low) 1)]
+        [table ((@ (@ label)) (mem-alloc c-who (shl (+ span 1) 2)))]
+        [jump (instr-new c-who op-br_table)]
+        [from 0])
+    ;; for each index from low to high, its clause's block
+    (for (k 0 (+ span 1))
+      (set! (word table k) default))
+    (for (i 0 n)
+      (set! (word names i) (label-new none 0 0))
+      (for (j from (word ends i))
+        (set! (word table (- (vec-i32 keys j) low)) (word names i)))
+      (set! from (word ends i)))
+    (set! (instr.count jump) (+ span 1))
+    (set! (instr.other jump) (i32 table))
+    (set! (instr.args jump)
+          (if (= low 0)
+              index
+              (op-on op-i32.sub index
+                     (instr-with op-i32.const (i64 low)))))
+    (let ([first (@? instr) jump]
+          [last (@? instr) jump])
+      (for (i 0 n)
+        (let ([block (instr-with op-block type-none)])
+          (set! (instr.b block) (i64-u (i32 (word names i))))
+          (set! (instr.body block) first)
+          (set! (values first last)
+                (row-join block block (part.first (+ rows i))
+                          (part.last (+ rows i))))
+          ;; the last clause of a case with no else is at its end
+          (unless (or (word (case-row.nevers c) i)
+                      (and (not other) (= i (- n 1))))
+            (set! (values first last)
+                  (row-add! first last (instr-with op-br (i64-u (i32 end))))))))
+      (let ([whole (instr-with op-block (block-word t))])
+        (set! (instr.b whole) (i64-u (i32 end)))
+        (when other
+          (let ([inner (instr-with op-block type-none)])
+            (set! (instr.b inner) (i64-u (i32 else-block)))
+            (set! (instr.body inner) first)
+            (set! (values first last)
+                  (row-join inner inner (part.first (+ rows n))
+                            (part.last (+ rows n))))))
+        (set! (instr.body whole) first)
+        (values whole whole)))))
+
+;;; ---------------------------------------------------------------- calls
+
+;; A call of a function that is a value: a place in a table, or a
+;; reference. It is worked out first, as it is written first, and is the
+;; last thing that the call takes: so one that is not simple is kept in a
+;; variable meanwhile.
+(func (write-value-call [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([op (instr.op i)]
+        [who ((@ str) (instr.other i))]
+        [call (copied i)]
+        [table ((@? tabledef) (i32 (instr.b i)))]
+        [type (cond [(= op op-call_ref) (ref-to (i32 (instr.a i)))]
+                    [(!= table none) (place-type table)]
+                    [else t-i32])]
+        [at (sure (instr.args i))])
+    (when (= op op-call_indirect)
+      (if-some (table table) (then (ref! table)) (else (table-used!))))
+    (let ([f (write-in at)]
+          [keep (if (simple? f) -1 (local-named! who type))]
+          [since set-clock]
+          [(first last) (write-row (instr.next at))])
+      ;; a variable that an operand has set since is kept after all
+      (when (and (< keep 0) (not (waits? f since (row-quiet? first))))
+        (set! keep (local-named! who type)))
+      (when (= op op-call_ref) (ref! ((@ def) (i32 (instr.a i)))))
+      (set! (values first last)
+            (row-add! first last (if (>= keep 0) (get-of keep) f)))
+      (set! (instr.args call) first)
+      (set! (instr.count call) 0)
+      (set! (instr.other call) 0)
+      (when (>= keep 0)
+        (let ([set (set-of keep f)])
+          (set! (instr.next set) call)
+          (return (values set call))))
+      (values call call))))
+
+;; What leaves the function whose core is in hand with its value, whose
+;; row is `args`. Of one that is written out it is a jump to the end of
+;; what is written of it.
+(func (write-return [args (@? instr)]) -> (@ instr)
+  (let ([(first last) (write-row args)]
+        [w (sure writing)]
+        [i (instr-new c-who op-return)])
+    (when (written.out w)
+      (unless (written.exit w) (set! (written.exit w) (label-new none 0 0)))
+      (set! (instr.op i) op-br)
+      (set! (instr.a i) (i64-u (i32 (written.exit w)))))
+    (set! (instr.args i) first)
+    i))
+
+;; A call as the last thing that the function does. Where the function
+;; has code of its own, the function called takes its place. Where it is
+;; written out there is none to give up: it is a call and a return, or if
+;; it calls itself it goes round, its operands being its parameters then.
+(func (write-tail [call (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([w (sure writing)]
+        [c (written.core w)])
+    (cond
+      [(not (written.out w))
+       (let ([(first last) (write-one call)]
+             [i (sure last)])
+         (set! (instr.op i) (case (instr.op i)
+                              [(op-call) op-return_call]
+                              [(op-call_ref) op-return_call_ref]
+                              [else op-return_call_indirect]))
+         (values first last))]
+      [(and (= (instr.op call) op-call)
+            (= (i32 (instr.a call)) (i32 (core.fn c))))
+       (let ([(first last) (write-row (instr.args call))])
+         (unless (written.again w)
+           (set! (written.again w) (label-new none 1 0)))
+         ;; the last operand is the first to be taken off
+         (for (k (- (fn.params (core.fn c)) 1) -1 -1)
+           (set! (values first last)
+                 (row-add! first last
+                           (set-of (word (written.places w) k) none))))
+         (set! (values first last)
+               (row-add! first last
+                         (instr-with op-br (i64-u (i32 (written.again w))))))
+         (values first last))]
+      [(valued? (core.result c))
+       (let ([i (write-return none)]
+             [(first last) (write-one call)])
+         (set! (instr.args i) (if (several? (core.result c))
+                                  first
+                                  (grouped first last (core.result c))))
+         (values i i))]
+      [(= (core.result c) t-never)
+       (let ([(first last) (write-one call)])
+         (values first last))]
+      [else
+       (let ([(first last) (write-one call)])
+         (set! (values first last) (row-add! first last (write-return none)))
+         (values first last))])))
+
+;; A call of a function that is written out where it is, unless it is in
+;; what is written out of it already or in its own code: there it is a
+;; call.
+(func (write-call [i (@ instr)]) -> ((@? instr) (@? instr))
+  (let ([f ((@ fn) (i32 (instr.a i)))]
+        [params (fn.params f)]
+        [since set-clock]
+        [first (@? instr) none]
+        [last (@? instr) none])
+    (when (or (written-in? f) (and (= f cur-fn) (= (instr.other i) 0)))
+      (let ([call (instr-with op-call (i64-u (i32 f)))])
+        (ref! f)
+        (set! (instr.args call) (write-all (instr.args i)))
+        (return (values call call))))
+    (let ([(row row-end) (write-row (instr.args i))]
+          [c (if-some (c ((@? core) (i32 (instr.b i))))
+               (then c)
+               ;; its core was being made when this was elaborated
+               (else (let ([c (core-for f none 1)])
+                       (core-used! c)
+                       c)))]
+          [w (written-new c 1)]
+          [places (written.places w)]
+          [borrowed (written.borrowed w)]
+          [forms (row-count row)])
+      (cond
+        ;; each operand is set as it is worked out; and one that reads a
+        ;; variable is not, or that is a number, where the parameter can
+        ;; be that
+        [(and (!= (instr.count i) 1) (= forms params))
+         (let ([at row]
+               ;; the parameters that the body sets
+               [set (if (core.again c) -1 (core.sets c))])
+           (for (k 0 params)
+             (let ([x (sure at)]
+                   [next (instr.next at)]
+                   [var (vec-at (core.vars c) k)])
+               (set! (instr.next x) none)
+               (let ([(how theirs)
+                      (borrows? x since places borrowed k (core-var.type var)
+                                (and (< k 31)
+                                     (= (bit-and set (shl 1 k)) 0)))]
+                     [local (if how
+                                theirs
+                                (local-named! (core-var.name var)
+                                              (core-var.type var)))])
+                 (set! (word places k) local)
+                 (set! (word borrowed k) how)
+                 (unless how
+                   (set! (values first last)
+                         (row-add! first last (set-of local x)))))
+               (set! at next))))]
+        ;; an operand gave several: they are taken off, the last first
+        [else
+         (for (k 0 params)
+           (let ([var (vec-at (core.vars c) k)])
+             (set! (word places k) (local-named! (core-var.name var)
+                                                 (core-var.type var)))))
+         (set! first row)
+         (set! last row-end)
+         (for (k (- params 1) -1 -1)
+           (set! (values first last)
+                 (row-add! first last (set-of (word places k) none))))])
+      (let ([was-borrowings borrowings]
+            [was-rounds rounds]
+            [want (block-word (if (valued? (core.result c))
+                                  (core.result c)
+                                  t-void))])
+        (set! borrowings none)
+        (when (core.again c) (inc! rounds))
+        (set! writing w)
+        (let ([(a b) (write-row (core.row c))])
+          (set! writing (written.next w))
+          (set! rounds was-rounds)
+          (set! borrowings was-borrowings)
+          ;; a loop only if it calls itself last
+          (when (written.again w)
+            (let ([loop (instr-with op-loop want)])
+              (set! (instr.b loop) (i64-u (i32 (written.again w))))
+              (set! (instr.body loop) a)
+              (set! a loop)
+              (set! b loop)))
+          ;; a block only if a return leaves by it
+          (when (written.exit w)
+            (let ([block (instr-with op-block want)])
+              (set! (instr.b block) (i64-u (i32 (written.exit w))))
+              (set! (instr.body block) a)
+              (set! a block)
+              (set! b block)))
+          ;; what was borrowed, and the body set after all, or a number
+          ;; that is fewer bytes in a variable: the parameter has its
+          ;; own, in all that the body does
+          (for (k 0 params)
+            (when (= (word borrowed k) 3)
+              (let ([number (borrowed-of (word places k))])
+                (set! (instr.count number) (reads-in a (word places k)))
+                (when (dearer? number)
+                  (set! (word borrowed k) 2))))
+            (when (= (word borrowed k) 2)
+              (let ([from (word places k)]
+                    [var (vec-at (core.vars c) k)]
+                    [to (local-named! (core-var.name var)
+                                      (core-var.type var))])
+                (mend-row! a from to)
+                (set! (values first last)
+                      (row-add! first last
+                                (set-of to (if (< from 0)
+                                               (borrowed-read from)
+                                               (get-of from)))))
+                (set-later! to))))
+          (set! (values first last) (row-join first last a b))
+          (when params (stays! first last))
+          (values first last))))))
+
+;;; ---------------------------------------------------------------- try
+
+;; A try is a block for each clause, one inside the other, and innermost a
+;; try_table whose catches jump out of them; each clause's forms come
+;; after the end of its block.
+;;
+;;   (block done
+;;     (block clause-1
+;;       (block clause-0
+;;         (br done
+;;           (try_table (catch tag-0 clause-0) (catch_all clause-1)
+;;             the forms tried)))
+;;       the first clause's variables are set, and its forms run
+;;       (br done))
+;;     the second clause's forms)
+(func (write-try [i (@ instr)]) -> (@ instr)
+  (let ([row ((@ try-row) (instr.other i))]
+        [n (try-row.count row)]
+        [t (type-in i)]
+        [tried (write-all (instr.body i))]
+        [rows ((@ part) (mem-alloc c-who (* n (size-of part))))]
+        [caught ((@ i32) (mem-alloc c-who (shl n 2)))]
+        [done (label-new none 0 0)]
+        [names ((@ (@ label)) (mem-alloc c-who (shl n 2)))]
+        [catches (mem-alloc c-who (* 12 n))]
+        [table (instr-with op-try_table (block-word t))]
+        [out (instr-with op-br (i64-u (i32 done)))]
+        [first (@? instr) none]
+        [last (@? instr) none])
+    (for (k 0 n)
+      (let ([c (+ (try-row.clauses row) k)])
+        (when-some (tag (try-clause.tag c)) (ref! tag))
+        (let ([(a b) (write-row (try-clause.row c))]
+              [kept (try-clause.caught c)]
+              ;; the exception is kept only for what throws it on
+              [local (if (>= kept 0)
+                         (word (written.places (sure writing)) kept)
+                         unplaced)])
+          (set! (part.first (+ rows k)) a)
+          (set! (part.last (+ rows k)) b)
+          (set! (word caught k) (if (= local unplaced) -1 local)))))
+    (for (k 0 n)
+      (let ([c (+ (try-row.clauses row) k)]
+            [l (label-new none 0 0)]
+            [at ((@ i32) (+ catches (* 12 k)))])
+        (set! (word names k) l)
+        ;; catch, catch_ref, catch_all, catch_all_ref
+        (set! (word at 0) (+ (if (try-clause.tag c) 0 2)
+                             (if (>= (word caught k) 0) 1 0)))
+        (set! (word at 1) (i32 (try-clause.tag c)))
+        (set! (word at 2) (i32 l))))
+    (set! (instr.count table) n)
+    (set! (instr.other table) catches)
+    (set! (instr.body table) tried)
+    ;; with a value the try_table is what the jump out carries
+    (cond
+      [(valued? t)
+       (set! (instr.args out) table)
+       (set! first out)]
+      [else
+       (set! (instr.next table) out)
+       (set! first table)])
+    (set! last out)
+    (for (k 0 n)
+      (let ([c (+ (try-row.clauses row) k)]
+            [carried (vec-of c-who i32)]
+            [block (instr-new c-who op-block)])
+        ;; what comes to the clause: the tag's values, and the exception
+        ;; itself if it may be thrown on
+        (when-some (tag (try-clause.tag c))
+          (for (j 0 (tagdef.params tag))
+            (vec-push-i32! carried (word-of (tagdef.param-types tag) j))))
+        (when (>= (word caught k) 0)
+          (vec-push-i32! carried t-exnref))
+        (set! (instr.a block)
+              (block-word
+               (several-of ((@ i32) (if (vec-count carried)
+                                        (i32 (vec-at carried 0))
+                                        0))
+                           (vec-count carried))))
+        (set! (instr.b block) (i64-u (i32 (word names k))))
+        (set! (instr.body block) first)
+        (set! first block)
+        (set! last block)
+        (when (>= (word caught k) 0)
+          (set! (values first last)
+                (row-add! first last (set-of (word caught k) none))))
+        (set! (values first last)
+              (row-join first last (part.first (+ rows k))
+                        (part.last (+ rows k))))
+        ;; the last clause is at the try's end
+        (unless (or (try-clause.never c) (= k (- n 1)))
+          (set! (values first last)
+                (row-add! first last (instr-with op-br (i64-u (i32 done))))))))
+    (let ([whole (instr-with op-block (block-word t))])
+      (set! (instr.b whole) (i64-u (i32 done)))
+      (set! (instr.body whole) first)
+      whole)))
+
+;;; -- the function's variables
+;;; How many instructions set each variable of a function's is counted
+;;; where the instructions are made. A variable that one instruction
+;;; sets, and a parameter that none does, is a name for one value, and
+;;; whoever writes the code for what has no variables to spare, a
+;;; shader, goes by that (shade.schwa). A count of 2 is two or more.
+;;;
+;;; The count is the two low bits of a word, and the rest of the word is
+;;; when the variable was last set: the number that the instruction has
+;;; among all that set a variable. A call that is written out asks it,
+;;; of a variable that an operand reads (write-call).
+
+(var set-clock i32 0)                   ; the instructions so far
+
+;; Where a variable's count is kept: with the variable, or of a
+;; parameter with the function.
+(func (sets-at [local i32]) -> (@ i32)
+  (let ([f (sure cur-fn)])
+    (if (< local (fn.params f))
+        ((@ i32) (+ (fn.param-sets f) (shl local 2)))
+        (place-of
+         (fn-local.sets (vec-at (fn.locals f) (- local (fn.params f))))))))
+
+;; Whether a name is `base`, or, with an n that is not 0, base.n. No
+;; string is made to tell: a function with many variables of one name
+;; asks this of every one of them, for every number it tries.
+(func (named-so? [s (@ str)] [base (@ str)] [n i32]) -> i32
+  (let ([len (str-len base)]
+        [value 0])
+    (when (= n 0) (return (str=? s base)))
+    (unless (and (> (str-len s) (+ len 1))
+                 (str-is? base (str-bytes s) len)
+                 (= (str-byte s len) #\.)
+                 (!= (str-byte s (+ len 1)) #\0))
+      (return 0))
+    (for (i (+ len 1) (str-len s))
+      (let ([digit (- (str-byte s i) #\0)])
+        (unless (and (<u digit 10) (< value 100000000)) (return 0))
+        (set! value (+ (* value 10) digit))))
+    (= value n)))
+
+;; Whether one of the function's variables has a name already, as the
+;; module's names will say it: base, or base.n.
+(func (name-taken? [f (@ fn)] [base (@ str)] [n i32]) -> i32
+  (for (i 0 (fn.params f))
+    (when (named-so? (form-name (sure c-forms)
+                                (word ((@ (@? form)) (fn.param-names f))
+                                      i))
+                     base n)
+      (return 1)))
+  (for (i 0 (vec-count (fn.locals f)))
+    (when (named-so? (fn-local.name (vec-at (fn.locals f) i)) base n)
+      (return 1)))
+  0)
+
+;; Returns a number that no variable's name with `base` can be below:
+;; the one after that of the newest variable that was asked for by it.
+;; Each of those was given the least that was free, and a variable that
+;; goes is the newest, so all below are taken still.
+(func (least-free [f (@ fn)] [base (@ str)]) -> i32
+  (for (i (- (vec-count (fn.locals f)) 1) -1 -1)
+    (let ([was (vec-at (fn.locals f) i)])
+      (when (named-so? (fn-local.name was) base (fn-local.nth was))
+        (return (+ (fn-local.nth was) 1)))))
+  0)
+
+;; Makes a variable of the function's, and returns its number. It is
+;; called by the name given where that is free, and else by the name
+;; with the least number after it that is.
+(func (local-named! [base (@ str)] [type i32]) -> i32
+  (let ([f (sure cur-fn)]
+        [n (least-free f base)])
+    (while (name-taken? f base n)
+      (inc! n))
+    (let ([at (vec-push! (fn.locals f))])
+      (set! (fn-local.name at)
+            (if n (dotted base none n) (str-make c-who (str-span base))))
+      (set! (fn-local.type at) type)
+      (set! (fn-local.sets at) 0)
+      (set! (fn-local.nth at) n))
+    (ref-type! type)
+    (+ (fn.params f) (- (vec-count (fn.locals f)) 1))))
+
+(func (sets-more! [local i32])
+  (cond
+    ;; no variable: what a borrower is known by, a parameter that has a
+    ;; number or a let's variable that has another's; when it was set
+    ;; is kept with the instruction that it is (number-read)
+    [(< local 0)
+     (inc! set-clock)
+     (set! (instr.b (borrowed-of local)) (i64 set-clock))
+     (borrowed-set! local)]
+    [else
+     (inc! set-clock)
+     (let ([at (sets-at local)])
+       (i32.store at (bit-or (shl set-clock 2)
+                             (min 2 (+ (bit-and (i32.load at) 3) 1)))))
+     (borrowed-set! local)]))
+
+;; Whether a variable has been set since the clock said `since`.
+(func (set-since? [local i32] [since i32]) -> i32
+  (>u (shr-u (i32.load (sets-at local)) 2) since))
+
+;; A variable that is no name for one value: it is zero until it is
+;; set, as one given no first value is.
+(func (set-later! [local i32])
+  (let ([at (sets-at local)])
+    (i32.store at (bit-or (bit-and (i32.load at) -4) 2))))
+
+;; Notes that the function names a definition: a function or a global,
+;; which the module then holds.
+(func (ref! [d (@ def)])
+  (when cur-fn
+    (let ([refs (fn.refs cur-fn)])
+      (for (i 0 (vec-count refs))
+        (when (= (vec-i32 refs i) (i32 d)) (return)))
+      (vec-push-i32! refs (i32 d)))))
+
+;; Notes that the function names a type: a struct's, an array's or a
+;; signature's that a reference is to, which the module then holds.
+(func (ref-type! [t i32])
+  (when (ref-def t) (ref! ((@ def) (ref-def t)))))
+
+;; The instruction that leaves what a variable of type t begins as: no
+;; reference, or the number 0, which a place's is too.
+(func (zero-of [t i32]) -> (@ instr)
+  (cond
+    [(ref-type? t) (instr-with op-ref.null (i64-u t))]
+    [(or (= t t-v128) (lanes-type? t))
+     (let ([i (instr-new c-who op-v128.const)])
+       (set! (instr.type i) (if (= t t-v128) t-i32x4 t))
+       i)]
+    [else (instr-new c-who (case t
+                             [(t-i64) op-i64.const]
+                             [(t-f32) op-f32.const]
+                             [(t-f64) op-f64.const]
+                             [else op-i32.const]))]))
+
+;;; -- what is worked out once
+
+;; Whether an instruction can be worked out twice, or later, for the
+;; cost and effect of once and now: a variable or a number, but for
+;; what a call left, or a let (stays!).
+(func (simple? [i (@ instr)]) -> i32
+  (and (one-of (instr.op i) op-local.get op-global.get op-i32.const
+               op-i64.const)
+       (= (instr.count i) 0)))
+
+;; Returns a simple instruction again: it is in the code twice. If it
+;; is a borrower's read, both are (number-read).
+(func (again [i (@ instr)]) -> (@ instr)
+  (let ([twice (instr-with (instr.op i) (instr.a i))])
+    (set! (instr.other twice) (instr.other i))
+    twice))
+
+;; Returns the instructions that work a value out once, where it is
+;; wanted more than once: one that keeps it in a variable of the
+;; function's, or none if it is a variable or a number as it is, and one
+;; that reads it. `keep` says to keep it in a variable though it is
+;; simple.
+(func (kept-once [w (@ instr)] [t i32] [who (@ str)] [keep i32])
+  -> ((@? instr) (@ instr))
+  (if (and (simple? w) (not keep))
+      (values none w)
+      (let ([local (local-named! who t)])
+        (values (set-of local w)
+                (instr-with op-local.get (i64 local))))))
+
+;;; What a call that was written out leaves, where its operands were
+;;; borrowed, may be one instruction that reads a variable or leaves a
+;;; number; and so may what a let leaves, whose variable borrowed. It
+;;; was more while each operand had a variable, and whoever was given it
+;;; worked it out where it stood, before whatever came after it, and
+;;; knew nothing of it as the module was built. That is so still: such
+;;; an instruction says in `count` that it stays, and is neither simple
+;;; nor known (simple?, known?).
+
+(func (stays! [first (@? instr)] [last (@? instr)])
+  (when-some (i first)
+    (when (and (= i last)
+               (one-of (instr.op i) op-local.get op-global.get
+                       op-i32.const op-i64.const op-f32.const op-f64.const
+                       op-v128.const))
+      (set! (instr.count i) 1))))
+
+;;; Operands are worked out in the order written. One that is simple, a
+;;; variable or a number, is read where it is wanted, which may be
+;;; after the operands that follow it: of a whole number's min and max,
+;;; whose operands are each read twice, and of a call through a
+;;; function's value, which the call takes last. That is the value it
+;;; had where it stood only if nothing that follows has changed it.
+
+;; Whether an instruction only reads: a variable, or a number.
+(func (quiet? [i (@ instr)]) -> i32
+  (one-of (instr.op i) op-local.get op-global.get op-i32.const op-i64.const
+          op-f32.const op-f64.const))
+
+;; Whether every instruction of a row only reads.
+(func (row-quiet? [i (@? instr)]) -> i32
+  (while-some (at i (instr.next at))
+    (unless (quiet? at) (return 0)))
+  1)
+
+;; Whether a simple instruction is what it was where it stood, read
+;; after the instructions that follow it. It is if those only read
+;; (`quiet`). A number is. A read of a variable of the function's is,
+;; unless something has set the variable since the clock said `since`,
+;; which was before what follows began. A read of a variable of the
+;; module's can't be told, a call being able to set it, and is not.
+(func (waits? [i (@ instr)] [since i32] [quiet i32]) -> i32
+  (let ([op (instr.op i)])
+    (cond
+      [quiet 1]
+      [(= op op-global.get) 0]
+      ;; a borrower's read: of what it is known by, and of the variable
+      ;; under it
+      [(instr.other i)
+       (not (or (>u (i32 (instr.b (borrowed-of (instr.other i))))
+                    since)
+                (and (= op op-local.get)
+                     (set-since? (i32 (instr.a i)) since))))]
+      [(= op op-local.get)
+       (not (set-since? (i32 (instr.a i)) since))]
+      [else 1])))
+
+;;; ---------------------------------------------------------------- inline
+;;; A call that is written out where it is: the function's operands are
+;;; worked out once each, in order, into variables of the function that
+;;; calls it, and its body follows, whose core sees those variables and
+;;; nothing of the caller's. Any function's call can be: (inline name
+;;; operand ...) writes one out, and a function that is defined with
+;;; (func inline (name ...) ...) has every call of it written out that
+;;; doesn't say (call name operand ...). It is what a small helper is, in
+;;; place of a macro: its parameters have types, and an operand is never
+;;; worked out twice. The function is a function still, where it is
+;;; called, where its value is taken, and where the host is given it.
+;;;
+;;; A function is not written out inside itself: a call of it there is a
+;;; call. But one that calls itself last, with return_call, goes round
+;;; where it is written out: the operands become its parameters, and its
+;;; body is come to again, a loop.
+;;;
+;;; An operand that only reads a variable is given no variable of its
+;;; own: the parameter borrows the caller's, and the call costs what its
+;;; body does. That holds while nothing sets the variable from the read
+;;; to the body's end. No operand after it does, or it is not borrowed
+;;; (set-since?); and the body names no variable of the caller's, so it
+;;; can set the variable only by the parameter's name. What sets a
+;;; variable says if that was one (borrowed-set!): then the parameter has
+;;; a variable after all, set from the caller's before the body, and the
+;;; body's code is gone through for every instruction that names the
+;;; caller's (mend-row!), each of which was the parameter's. Few bodies
+;;; set a parameter, so few are gone through. One parameter of a call
+;;; borrows a variable: the next that reads it has its own, so that what
+;;; names it in the body is one parameter's. In a shader's code none is
+;;; borrowed: a variable that is set once costs a shader nothing as it is
+;;; (shade.schwa).
+;;;
+;;; An operand that is a number written out is borrowed too: the
+;;; parameter is no variable then, and where the body reads it the
+;;; number is written again. What such a parameter is known by, where a
+;;; variable's number would be, is less than 0, and is made of the
+;;; instruction that left the number (borrower). Each instruction that
+;;; reads it says so in `other`, which one with a number has no other use
+;;; for; and that first one has how many read it, in `count`, and when
+;;; the parameter was last set, in `b`. A body that never sets the
+;;; parameter knows the number: what it works out of that is worked out
+;;; here, and an if that tests it is the branch that it takes. One that
+;;; does set it (core.sets) is mended as it is of a variable; and so is
+;;; one that reads a number so often, or so long a number, that it would
+;;; be fewer bytes read from a variable (dearer?).
+
+;;; A let's variable that is another variable and no more, [b a],
+;;; borrows as a parameter does: it is known by what is less than 0, made
+;;; of the instruction that read `a`, and each read of it is that
+;;; instruction again, with `other` saying whose it is. Here the body
+;;; sees both names. So whatever sets a variable looks through the lets
+;;; that are borrowing, for one whose own name is set or whose variable
+;;; is: that one has a variable of its own after all, set where it was
+;;; bound, and the code from there to the let's end is mended. Only the
+;;; instructions that say they are its reads are, and those that set it
+;;; by what it is known by: a read of `a` by its own name is `a` still.
+;;;
+;;; So what goes by a variable alone never touches a read that says
+;;; whose it is: a parameter's mending leaves a let's reads be. And
+;;; that is right only if no let borrows what a parameter of the
+;;; function being written out has borrowed, so none does (let-borrows?);
+;;; nor does one borrow what is itself borrowed, a let's variable or a
+;;; number. A read of a let's variable that is an operand makes the
+;;; parameter that variable, by the same name, while nothing has set
+;;; the name or the variable under it since. The lets around a call are
+;;; none of its body's: the body names their variables by its
+;;; parameters alone.
+
+;; What a borrower is known by where a variable has its number: less
+;; than 0, and made of the instruction that left what it borrowed. An
+;; instruction is at a multiple of 8, so an eighth of its address, taken
+;; from 0, is less than 0 wherever in the memory it is: past 2 GB the
+;; address itself would not be.
+(func inline (borrower [i (@ instr)]) -> i32
+  (- 0 (shr-u (i32 i) 3)))
+(func inline (borrowed-of [name i32]) -> (@ instr)
+  ((@ instr) (* name -8)))
+
+;; A let's variable that borrowed; they are a list, the innermost first.
+(layout borrowing
+  [next (@? borrowing)]
+  [name i32]                            ; what it is known by
+  [from i32]                            ; the variable that it borrowed
+  [set i32]                             ; one of the two has been set
+  [base (@ str)] [type i32]             ; its own name, and its type
+  [after (@? instr)])                   ; the last instruction of the
+                                        ; let's before it, or none
+
+(var borrowings (@? borrowing) none)
+
+;; Whether a let's variable can borrow the variable that its value is:
+;; the value is a read of one and no more, which is no other's read and
+;; which no parameter of the function being written out has borrowed.
+(func (let-borrows? [i (@ instr)]) -> i32
+  (unless (and (= (instr.op i) op-local.get) (= (instr.other i) 0)
+               (= shading-now 0))
+    (return 0))
+  (let ([w (sure writing)])
+    (for (k 0 (fn.params (core.fn (written.core w))))
+      (when (and (= (word (written.places w) k) (i32 (instr.a i)))
+                 (word (written.borrowed w) k))
+        (return 0))))
+  1)
+
+;; Whether an operand is a record in a record of a variable's, which a
+;; parameter of `type` borrows: a read of the variable that a let's
+;; variable could borrow, and that nothing has set since the clock said
+;; `since`, with a distance added to it. The parameter is then known by
+;; the instruction that adds them, as one is by a number (number-read),
+;; and where the body reads it the two are worked out again: a field of
+;; it is read by the variable alone, with the distance in the field's
+;; offset (write-at). If the body sets it, it has a variable after all,
+;; and its reads are that variable (mend-row!). A place that is so many
+;; records on is borrowed too, by 16 bytes at most (moved): by more,
+;; what the variable has may be below 0, and no address.
+(func (part-borrows? [i (@ instr)] [type i32] [since i32]) -> i32
+  (when-some (v (instr.args i))
+    (when-some (far (instr.next v))
+      (return (and (= (instr.op i) op-i32.add) (at-type? type)
+                   (layout-of type) (= (at-memdef type) none)
+                   (= (instr.op far) op-i32.const) (> (i32 (instr.a far)) 0)
+                   (or (= (instr.b far) 1) (<= (instr.a far) 16))
+                   (let-borrows? v)
+                   (not (set-since? (i32 (instr.a v)) since))))))
+  0)
+
+;; Notes that a variable is set which a parameter of the function
+;; being written out borrowed. Only the innermost is asked: its body is
+;; the code being made, and names no variable of a function around it
+;; but by its own parameters. And a let's variable that borrowed is
+;; noted so, if it is set by what it is known by or if the variable
+;; that it borrowed is.
+(func (borrowed-set! [local i32])
+  (let ([w (sure writing)]
+        [r borrowings])
+    (for (k 0 (fn.params (core.fn (written.core w))))
+      (when (and (= (word (written.places w) k) local)
+                 (word (written.borrowed w) k))
+        (set! (word (written.borrowed w) k) 2)))
+    (while-some (at r (borrowing.next at))
+      (when (or (= (borrowing.name at) local)
+                (= (borrowing.from at) local))
+        (set! (borrowing.set at) 1)))))
+
+;; An instruction that reads what was borrowed by something known by
+;; less than 0, `name`: a number that a parameter has, or the variable
+;; that a let's variable has, or that a parameter has a record in a
+;; record of (part-borrows?). It is the instruction that `name` is of,
+;; again, or the read of the variable that it adds a distance to; and
+;; it says whose it is.
+(func (number-read [name i32]) -> (@ instr)
+  (let ([number (borrowed-of name)]
+        [at (if (= (instr.op number) op-i32.add)
+                (sure (instr.args number))
+                number)]
+        [i (instr-with (instr.op at) (instr.a at))])
+    (when (= (instr.op at) op-v128.const)
+      (set! (instr.b i) (instr.b at))
+      (set! (instr.type i) (instr.type at)))
+    (set! (instr.other i) name)
+    i))
+
+;; Of what a parameter is known by, less than 0, how far into the
+;; variable's record the record in it is that the parameter borrowed;
+;; or 0, of a number or of a let's variable.
+(func (borrowed-distance [name i32]) -> i64
+  (let ([what (borrowed-of name)])
+    (if (= (instr.op what) op-i32.add)
+        (instr.a (sure (instr.next (sure (instr.args what)))))
+        0)))
+
+;; How many bytes the instruction that leaves a number is.
+(func (number-bytes [i (@ instr)]) -> i32
+  (case (instr.op i)
+    [(op-f32.const) 5]
+    [(op-f64.const) 9]
+    [(op-v128.const) 18]
+    [else
+     (let ([v (if (= (instr.op i) op-i32.const)
+                  (i64 (i32 (instr.a i)))
+                  (instr.a i))]
+           [bytes 2])
+       (while (or (< v -64) (> v 63))
+         (set! v (shr v 7))
+         (inc! bytes))
+       bytes)]))
+
+;; Whether a number that was borrowed is more bytes written at every
+;; read of it than kept in a variable: there it is written once and set,
+;; and a read is two bytes. The reads are in its count, which is counted
+;; once the body is written out (reads-in).
+(func (dearer? [number (@ instr)]) -> i32
+  (let ([each (number-bytes number)]
+        [reads (instr.count number)])
+    (> (* reads each) (+ each 2 (* reads 2)))))
+
+;; Whether parameter `k` of a call can borrow what its operand is, and
+;; what the parameter is known by then. 1 of a variable: the operand is
+;; a read of it and no more, and nothing has set it since the clock
+;; said `since`, which was before the first operand. 3 of a number
+;; written out. And 1 of a read that says whose it is, a number's that
+;; a parameter of the caller's borrowed or a let's variable's: the
+;; parameter is known as that is, unless something has set that since
+;; then too, or the variable under it. And 0 if a parameter before `k`
+;; has what this one would. And 4 of a record in a record of a
+;; variable's, where the parameter is of `type` (part-borrows?). A
+;; number, or a read of a number that is known, is a number of
+;; the parameter's own, known in the body where the body never sets it,
+;; `fixed`; and a vector is borrowed only then, its other half being
+;; where a set's clock would be kept.
+(func (borrows? [i (@ instr)] [since i32] [locals (@ i32)] [borrowed (@ i32)]
+                 [k i32] [type i32] [fixed i32])
+  -> (i32 i32)
+  (let ([how 0]
+        [name 0]
+        [op (instr.op i)])
+    (when shading-now (return (values 0 0)))
+    (when (part-borrows? i type since)
+      (set! (instr.count i) 0)
+      (return (values 4 (borrower i))))
+    (when (one-of op op-local.get op-i32.const op-i64.const op-f32.const
+                  op-f64.const op-v128.const)
+      (cond
+        ;; a read of a known number is a number, though a call left it
+        ;; (stays!)
+        [(and (instr.other i)
+              (or (= op op-local.get)
+                  (!= (instr.other (borrowed-of (instr.other i))) 1)))
+         (set! name (instr.other i))
+         (set! how (if (or (>u (i32 (instr.b (borrowed-of name))) since)
+                           (and (= op op-local.get)
+                                (set-since? (i32 (instr.a i)) since)))
+                       0
+                       1))]
+        [(= op op-local.get)
+         (set! name (i32 (instr.a i)))
+         (set! how (if (not (set-since? name since))
+                       1
+                       0))]
+        [(or fixed (!= op op-v128.const))
+         (set! (instr.count i) 0)
+         (set! (instr.other i) fixed)
+         (set! name (borrower i))
+         (set! how 3)]
+        [else (set! (instr.other i) 0)]))
+    (for (j 0 k)
+      (when (and (word borrowed j) (= (word locals j) name))
+        (set! how 0)))
+    (values how name)))
+
+;; Gives a row of code one variable for another, or for what is known
+;; by less than 0, a number that was borrowed or a let's variable, or a
+;; record in a record: every instruction in it that reads the one or
+;; sets it, however deep.
+(func (mend-row! [i (@? instr)] [from i32] [to i32])
+  (let ([far (if (< from 0) (borrowed-distance from) 0)])
+    (while-some (at i (instr.next at))
+      (cond
+        ;; but for a read that says whose it is: a let's variable's
+        [(and (one-of (instr.op at) op-local.get op-local.set
+                      op-local.tee)
+              (= (i32 (instr.a at)) from) (= (instr.other at) 0))
+         (set! (instr.a at) (i64 to))]
+        ;; a read that says so: nothing else has less than 0 there
+        [(and (< from 0) (= (instr.other at) from))
+         (set! (instr.op at) op-local.get)
+         (set! (instr.a at) (i64 to))
+         (set! (instr.other at) 0)]
+        ;; of a record in a record: the variable is its address now, so
+        ;; the distance is taken from what is added to the read, in a
+        ;; sum or in the offset of a field's load or store
+        [(and (!= far 0) (instr.args at)
+              (= (instr.other (sure (instr.args at))) from))
+         (if (= (instr.op at) op-i32.add)
+             (let ([k (sure (instr.next (sure (instr.args at))))])
+               (if (= (instr.a k) far)
+                   (begin
+                     (set! (instr.op at) op-local.get)
+                     (set! (instr.a at) (i64 to))
+                     (set! (instr.args at) none))
+                   ;; of a record in it: what is beyond the distance
+                   (set! (instr.a k) (- (instr.a k) far))))
+             (set! (instr.a at) (- (instr.a at) far)))])
+      (mend-row! (instr.args at) from to)
+      (case (instr-shape (instr.op at))
+        [(shape-block shape-try) (mend-row! (instr.body at) from to)]
+        [(shape-if)
+         (mend-row! (instr.body at) from to)
+         (mend-row! ((@? instr) (instr.other at)) from to)]
+        [else (nop)]))))
+
+;; How many instructions of a row read what something known by less
+;; than 0, `name`, borrowed, however deep: what is left of the reads
+;; that the body made, after the ones of constants that were worked out.
+(func (reads-in [i (@? instr)] [name i32]) -> i32
+  (let ([n 0])
+    (while-some (at i (instr.next at))
+      (when (= (instr.other at) name) (inc! n))
+      (inc! n (reads-in (instr.args at) name))
+      (case (instr-shape (instr.op at))
+        [(shape-block shape-try) (inc! n (reads-in (instr.body at) name))]
+        [(shape-if)
+         (inc! n (reads-in (instr.body at) name))
+         (inc! n (reads-in ((@? instr) (instr.other at)) name))]
+        [else (nop)]))
+    n))
+
+;;; ---------------------------------------------------------------- attention
+;;; Nothing outside a module can stop its code or make it wait: the code
+;;; has to look. A module that is interruptible ((interruptible),
+;;; build.schwa) looks at a word of its memory wherever it may go round:
+;;; at the top of every loop, and as it comes into a function that calls
+;;; may come back round to. Those are the functions that are in a ring
+;;; of calls, each naming the next, and the ones that call a function
+;;; as a value, whatever that may be; which they are is known once the
+;;; module is put together (link.schwa). While the word is 0 the code
+;;; goes on, and the look costs it a read.
+;;;
+;;; Whoever wants the module's attention raises the word: a thread sets
+;;; bits of it, which mean what the host has them mean. The code then
+;;; takes the word, leaving 0 there, and gives what it took to a
+;;; function of the host's, "host" "attention". That does what was
+;;; wanted, and returns at once or when a wait is over: 0 for the code
+;;; to go on, and anything else to stop it where it is, as a trap,
+;;; which nothing in a module catches. The module is as it was left,
+;;; and can be called again. Since the code lowers the word itself, it
+;;; goes on after one answer, whatever the host did; what is asked for
+;;; after the word was taken raises it again, and is seen at the next
+;;; look.
+;;;
+;;; A loop that has no value keeps the call out of itself, so that what
+;;; it holds in registers stays there:
+;;;
+;;;   (block out
+;;;     (loop again
+;;;       (block raised
+;;;         (loop the-loop
+;;;           (br_if raised (i32.load 12))
+;;;           ...)
+;;;         (br out))
+;;;       (if (call attention (i32.atomic.rmw.xchg 12 0))
+;;;           (then (unreachable)))
+;;;       (br again)))
+;;;
+;;; It begins again after the call, which is where it was. A loop with
+;;; a value, and a function, have (if (i32.load 12) (then (if ...)))
+;;; ahead of what they do.
+;;;
+;;; A library that says (uninterruptible) in its header finishes what its
+;;; functions have begun before the code is stopped, by the first look
+;;; outside them. That is for code that holds a lock, or that has a record
+;;; half changed. Its own looks pass by a word that was raised, unless a
+;;; bit of its top byte is up, which is all that they read. A host sets
+;;; the top bit when it is asked to stop the code a second time, so that
+;;; whatever a library does, there is always a way to stop it. Such a
+;;; library finishes only if nothing that its functions call is stopped
+;;; either. So they may call the host and libraries that say the word too,
+;;; but no function that is a value: its code may be anybody's
+;;; (runs-on-value!). Where one of them is written out in another function,
+;;; it is that function's code and is stopped as that is, so it may have no
+;;; loop (loops-here!). A macro of such a library is its user's code, and
+;;; nothing is asked of it. All this is asked in every module, of the code
+;;; that the module has: lock! of (ggg lock) has a loop only in one that is
+;;; interruptible.
+
+;; Where the word is: the first 16 bytes of a memory are not laid out,
+;; and 8 is the word of a shared memory's filling (link.schwa).
+(const attention-word 12)
+
+(var attention-fn (@? fn) none)         ; the host's function
+
+(func (attention) -> (@ fn)
+  (unless attention-fn
+    (let ([names (mem-alloc c-who 4)]
+          [types (mem-alloc c-who 4)])
+      (i32.store ((@ i32) names)
+                 (i32 (form-symbol-named (sure c-forms) "raised")))
+      (i32.store ((@ i32) types) t-i32)
+      (set! attention-fn
+            (fn-new (form-atom (form-symbol-named (sure c-forms) "attention"))
+                    0 1 names types t-i32 0))
+      ;; it is of no library: for a name, of the first that wanted it
+      (set! (def.lib attention-fn) (def.lib (sure cur-fn)))
+      (set! (fn.module attention-fn) "host")
+      (set! (fn.field attention-fn) "attention")))
+  (ref! (sure attention-fn))
+  (sure attention-fn))
+
+;; (i32.load 12); and in a library that is uninterruptible the word's top
+;; byte alone, (i32.load8_u 15): a compare would cost more.
+(func (attention-raised) -> (@ instr)
+  (let ([late (lib.uninterruptible (sure (fn.body-lib (sure cur-fn))))]
+        [word (instr-new c-who (if late op-i32.load8_u op-i32.load))])
+    (set! (instr.b word) (i64 (if late 0 2)))
+    ;; no part of what the function was written to do: whoever reads
+    ;; its code for that passes this by (fits.schwa)
+    (set! (instr.type word) -1)
+    (set! (instr.args word)
+          (instr-with op-i32.const
+                      (i64 (+ attention-word (if late 3 0)))))
+    word))
+
+;; (if (call attention (i32.atomic.rmw.xchg 12 0)) (then (unreachable)))
+(func (attention-asked) -> (@ instr)
+  (let ([stop (instr-with op-if type-none)]
+        [call (instr-with op-call (i64-u (i32 (attention))))]
+        [taken (instr-new c-who op-i32.atomic.rmw.xchg)]
+        [at (instr-with op-i32.const attention-word)])
+    (set! (instr.b taken) 2)
+    (set! (instr.type stop) -1)
+    (set! (instr.next at) (instr-with op-i32.const 0))
+    (set! (instr.args taken) at)
+    (set! (instr.args call) taken)
+    (set! (instr.args stop) call)
+    (set! (instr.body stop) (instr-new c-who op-unreachable))
+    stop))
+
+;; The look where it stands, with the code after it.
+(func (attention-before [code (@? instr)]) -> (@ instr)
+  (let ([look (instr-with op-if type-none)])
+    (set! (instr.args look) (attention-raised))
+    (set! (instr.body look) (attention-asked))
+    (set! (instr.next look) code)
+    look))
+
+(func (jump-to [l (@ label)] [op i32]) -> (@ instr)
+  (instr-with op (i64-u (i32 l))))
+
+;; Makes a loop that has no value look as it goes round: the
+;; instruction becomes the block around it all, so that whatever came
+;; to the loop comes to that.
+(func (attend-loop! [i (@ instr)])
+  (let ([the-loop (instr-new c-who op-loop)]
+        [out (label-new none 0 0)]
+        [again (label-new none 1 0)]
+        [raised (label-new none 0 0)]
+        [look (jump-to raised op-br_if)]
+        [inner (instr-with op-block type-none)]
+        [outer (instr-with op-loop type-none)]
+        [asked (attention-asked)])
+    (memory.copy the-loop i (size-of instr))
+    (set! (instr.next the-loop) none)
+    (set! (instr.args look) (attention-raised))
+    (set! (instr.next look) (instr.body the-loop))
+    (set! (instr.body the-loop) look)
+    (set! (instr.b inner) (i64-u (i32 raised)))
+    (set! (instr.body inner) the-loop)
+    (set! (instr.next the-loop) (jump-to out op-br))
+    (set! (instr.b outer) (i64-u (i32 again)))
+    (set! (instr.body outer) inner)
+    (set! (instr.next inner) asked)
+    (set! (instr.next asked) (jump-to again op-br))
+    (set! (instr.op i) op-block)
+    (set! (instr.a i) type-none)
+    (set! (instr.b i) (i64-u (i32 out)))
+    (set! (instr.body i) outer)
+    (set! (instr.other i) 0)
+    (set! (instr.count i) 0)))
+
+;; Puts the looks in the loops of a row of code.
+(func (attend-row! [i (@? instr)])
+  (while-some (at i (instr.next at))
+    (attend-row! (instr.args at))
+    (case (instr-shape (instr.op at))
+      [(shape-block shape-try)
+       (let ([body (instr.body at)])
+         (when (= (instr.op at) op-loop)
+           (if (= (instr.a at) type-none)
+               (attend-loop! at)
+               (set! (instr.body at) (attention-before body))))
+         (attend-row! body))]
+      [(shape-if)
+       (attend-row! (instr.body at))
+       (attend-row! ((@? instr) (instr.other at)))]
+      [else (nop)])))
+
+;; Has a function look as it is come into, once: the linker says which
+;; functions do. Returns the host's function, which the function names
+;; from now on.
+(func (attend-entry! [f (@ fn)]) -> (@ fn)
+  (let ([was cur-fn])
+    (unless (fn.attended f)
+      (set! (fn.attended f) 1)
+      (in-fn! f)
+      (set! (fn.code f) (i32 (attention-before ((@? instr) (fn.code f)))))
+      (in-fn! was))
+    (attention)))
+
+;;; ---------------------------------------------------------------- functions
+
+;; Makes a function's code, once: its core is made, or was, and is
+;; written.
+(func (expand-fn! [f (@ fn)])
+  ;; one that is only written out has no code of its own
+  (when (only-written-out? f)
+    (set! (fn.expanded f) 1)
+    (return))
+  (unless (fn.expanded f)
+    (set! (fn.expanded f) 1)
+    (set! (fn.texts f) none)
+    ;; what its code is fit for is found again of the new code
+    (set! (fn.fit f) 0)
+    (set! (fn.why f) 0)
+    (set! (fn.shade-fit f) 0)
+    (set! (fn.alone f) 0)
+    (forms-none!)
+    (macros-none!)
+    (let ([was cur-fn]
+          [lazy lazy-ok]
+          [was-writing writing]
+          [was-borrowings borrowings]
+          [was-rounds rounds]
+          [was-uses (uses-into! ((@? (vec i32)) (def.uses f)))]
+          [params (fn.params f)])
+      (in-fn! f)
+      (set! (fn.param-sets f) (mem-alloc c-who (max 4 (shl params 2))))
+      (memory.fill ((@ u8) (fn.param-sets f)) 0 (shl params 2))
+      ;; memory may be placed, now that the function is in the module
+      (lazy-ok! 1)
+      (let ([c (core-for f none (fn.inline f))]
+            [w (written-new c 0)])
+        (core-used! c)
+        (for (k 0 params) (set! (word (written.places w) k) k))
+        (set! writing w)
+        (set! borrowings none)
+        (set! rounds 0)
+        (let ([(first last) (write-row (core.row c))])
+          ;; one that never comes back stops where what it calls does
+          (when (and (= (fn.result f) t-never)
+                     (not (and last (jump? last))))
+            (set! (values first last)
+                  (row-add! first last (instr-new c-who op-unreachable))))
+          (set! (fn.code f) (i32 first))))
+      (set! (fn.attended f) 0)
+      (when interruptible (attend-row! ((@? instr) (fn.code f))))
+      (lazy-ok! lazy)
+      (set! writing was-writing)
+      (set! borrowings was-borrowings)
+      (set! rounds was-rounds)
+      (drop (uses-into! was-uses))
+      (in-fn! was))))
+
+;; What is in a constant's value, or a global's first, that is an address
+;; or a function's value is written as it is in code (expand.schwa).
+(impl (settled [i (@ instr)]) -> (@ instr)
+  (write-in i))
+
+;;; What the two parts of the compiler were in the middle of, kept for a
+;;; mistake that is caught: it leaves the work where it was thrown.
+
+(var kept-writing (@? written) none)
+(var kept-borrowings (@? borrowing) none)
+(var kept-rounds i32 0)
+
+(func (ex-keep!)
+  (expand-keep!)
+  (set! kept-writing writing)
+  (set! kept-borrowings borrowings)
+  (set! kept-rounds rounds))
+
+(func (ex-back!)
+  (expand-back!)
+  (set! writing kept-writing)
+  (set! borrowings kept-borrowings)
+  (set! rounds kept-rounds))
+
+;; Puts both at rest: in no function, as they are between the definitions
+;; of a file. A session says so before each statement, whatever a mistake
+;; in the last one left.
+(func (ex-rest!)
+  (expand-rest!)
+  (set! writing none)
+  (set! borrowings none)
+  (set! rounds 0))
+
+;; Lets go of what is in hand as a function is made, between two
+;; statements of a session.
+(func (expand-over!)
+  (ex-rest!)
+  (ex-keep!))
+
+;; Forgets the module before, for another.
+(func (expand-new!)
+  (set! ref-fns none)
+  (set! attention-fn none))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (write-roots!)
+  writing borrowings ref-fns attention-fn kept-writing kept-borrowings)

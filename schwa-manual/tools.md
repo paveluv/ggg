@@ -234,7 +234,8 @@ is given to the host only by a module that has tests, and uses it.
 ## Mistakes
 
 - A mistake is said with its file, the line of the form it is in, and
-  the two forms around it. Both compilers say it in the same words.
+  the two forms around it. Both compilers say it in the same words, but
+  for the kind that schwac alone finds (below).
 - The compiler in schwa goes on after a mistake, and says up to 20, in
   the order they are in: a library's before those of the files that
   import it. A definition with a mistake is left out (of a function with
@@ -244,6 +245,11 @@ is given to the host only by a module that has tests, and uses it.
   field), or an inline function's again where another function has it
   written out. It writes no module then, and its status is 1. The
   compiler that Chez runs stops at the first.
+- Mistakes that hang on what is known of a value are found by the
+  compiler in schwa alone: a place that may be none where one is wanted,
+  a variable's number that is past a buffer's end
+  ([places.md](places.md#what-the-compiler-knows)). The one that Chez
+  runs builds such a file.
 
 **A name that is not defined** is said with where it is, or with what was
 probably meant:

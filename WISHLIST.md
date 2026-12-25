@@ -12,6 +12,10 @@ system does, is taken when what has happened asks for it, and not
 before: one such feature asks for the next, and a language that
 follows them all is another language.
 
+What the compiler can find out by itself is another matter. A check that
+asks for no word in the code, and adds no byte to it, makes schwa safer
+at the cost of the compiler alone. SAFETY.md is the design of those.
+
 How it is kept:
 
 - A pain is written down when it is met: what it was, and where, by
@@ -408,42 +412,6 @@ that a pair was read on; whether it is a macro of the forms' own
 library over `if-is`, a list being the compiler's layout and none of
 the language's; and what it costs in bytes against the reads that it
 takes the place of.
-
-## A place asked where no form that names it stands
-
-A place that may be none is made one by a form that tests it and
-names what it found (PLACES.md, 9): `when-some`, `if-some`,
-`while-some`, `some-or`; and of a kind, `is?`, `if-is`, `when-is`,
-`while-is`, `case-is`. The compiler's own code was written again with
-them on 2026-12-07, wherever one stands for what was written by hand
-at the same bytes or fewer, and its lists' walks once a walk said its
-step in its head. What is left says `(sure x)` of a function's
-variable 249 times and `(sure-is fn d)` 281 times. Of those, with the
-test in sight and no form for it:
-
-- a later operand of an `and`, 32 and 42: `(and last (instr.next
-  (sure last)))`. Where the `and` is all of a `when`'s test it is
-  written `(when-some (x x) (when rest ...))`, which is three bytes
-  less; where its value is used there is no form.
-- a clause of a `cond`, 27 and 25: `[d ... (sure d) ...]`.
-- after a form that leaves if it is none, 31, or of another kind, 87:
-  `(unless (is? fn d) (oops ...))`, and then `(sure-is fn d)` to the
-  function's end. `some-or` says the first where the variable is
-  bound, and nothing says it after. And `some-or` is two bytes more
-  a site than the guard, measured as strings were given their type
-  (2026-12-08): the form keeps what it found in a variable of its
-  own, beside the one that the let binds. So `load-library!`,
-  `build-file` and the like in `schwa/build.schwa` kept their guards,
-  `(unless path (fail ...))`, with `(sure path)` at each read after.
-  What would cost nothing: an `if-some` whose else never comes back
-  lending the let its variable.
-
-And 142 and 93 with no test in sight: what was asked in another
-function, or never.
-
-What it costs today: no bytes. Those reads are not checked.
-
-Considered: nothing yet.
 
 ## A contract said once
 

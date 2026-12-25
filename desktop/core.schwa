@@ -44,8 +44,8 @@
 (func (room [n i32]) -> i32
   (when (= made-in none) (set! made-in (arena-new)))
   (set! sent ((@ str) (mem-alloc made-in (str-room n))))
-  (set! (str-len (sure sent)) n)
-  (i32 (str-bytes (sure sent))))
+  (set! (str-len sent) n)
+  (i32 (str-bytes sent)))
 
 (func (shading [language i32])
   (wgsl-target!)
@@ -84,7 +84,7 @@
 
 (func (about) -> (@ str)
   (let ([text (sure sent)]
-        [n (- (str-len (sure sent)) 2)]
+        [n (- (str-len sent) 2)]
         [k 0])
     ;; a digit is enough: ten libraries with one name
     (cond

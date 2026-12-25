@@ -76,30 +76,33 @@ none                                 ; no place
 ## What is checked
 
 - **All code is strict.** A number is no place and a place no number
-  without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is no
-  `(@ T)`, nor a test that can't fail a test; and a buffer's name, a
-  `data`'s, a constant made of either, a record in a record, a field
-  of several, and `place-of` are all places. A header says no
+  without the cast, `((@ shot) a)` and `(i32 p)`; an `(@? T)` is an
+  `(@ T)` only where the code before it shows that it is one ("What the
+  compiler knows", below); and a buffer's name, a `data`'s, a constant
+  made of either, a record in a record, a field of several, and
+  `place-of` are all places. A header says no
   `(strict)`: that was a library's word while code could be loose,
   and is refused now.
 - **Refused in any code**: a place of one thing where a place of
   another is wanted; a field of a place of another layout; a load or
   a store of a place of something else (`(i32.load p)` takes an `(@
   i32)`, `(i32.load8_u p)` an `(@ u8)`); anything done to a place but
-  the forms above; anything done to an `(@? T)` but `=`, `!=`, a test
-  and the forms that name it.
+  the forms above; anything done to an `(@? T)` that may be none there,
+  but `=`, `!=`, a test and the forms that name it.
 - A place that is known as the module is built is one number in the
-  code: `(shot.x (+ shots 3))` is a load from a constant. It is held to
-  its buffer, where that says what it holds: of `(buffer shots shot
-  128)`, `(+ shots 128)` is the place after the last and is taken, `(+
-  shots 129)` is refused, and so is `(shot.x (+ shots 128))`. It is held
-  to the buffer that it was made of even where another begins just after
-  that one, and through a cast, a part of a record and `sure-is`: a
-  field is read only where all of its bytes are in that buffer. A place
-  that is worked out as the code runs is not looked at; but one of a
-  buffer's first place by a count below 0, `(^ (+ words i))` where `i`
-  is -1, is past what memory has and stops the module, since the
-  buffer's address is the load's offset ([fast-cpu.md](fast-cpu.md)).
+  code: `(shot.x (+ shots 3))` is a load from a constant.
+- A place that is known is held to its buffer, where that says what it
+  holds, whether its number is written there or comes through a
+  variable: of `(buffer shots shot 128)`, `(+ shots 128)` is the place
+  after the last and is taken, `(+ shots 129)` is refused, and so is
+  `(shot.x (+ shots 128))`. It is held to the buffer that it was made of
+  even where another begins just after that one, and through a cast, a
+  part of a record and `sure-is`: a field is read only where all of its
+  bytes are in that buffer. A place that is worked out as the code runs
+  is not looked at; but one of a buffer's first place by a count below
+  0, `(^ (+ words i))` where `i` is -1, is past what memory has and
+  stops the module, since the buffer's address is the load's offset
+  ([fast-cpu.md](fast-cpu.md)).
 - A place of a place, `(@ (@ fn))`, is read by `^` or by any
   instruction that reads four bytes, and set by `^` alone. To keep a
   number there, to compare and swap, or to move the place on by bytes,
@@ -110,6 +113,76 @@ none                                 ; no place
   field may be a place of a layout that its library defines further
   on, so two layouts can name each other. (A field of several of one
   can't: its size is not known yet.)
+
+## What the compiler knows
+
+A test says something about the value that it tests, and the compiler
+in schwa uses that in all the code that only runs if the test went that
+way. Nothing has to be written for it, and the code is the same bytes
+with it and without.
+
+```scheme
+(func (x-of [p (@? shot)]) -> f32
+  (unless p (return 0.0))
+  (shot.x p))                        ; p is one here
+
+(if (and p q) (+ (shot.x p) (shot.x q)) 0.0)
+(cond [(= n 1) 5.0] [p (shot.x p)] [else 0.0])
+(let ([found (!= p none)]) (when found (draw p)))  ; draw takes an (@ shot)
+(while p (draw p) (set! p (find)))
+(when (is? fn d) (fn.params d))      ; d is an (@ def), and of fn here
+```
+
+It knows four things of a value:
+
+| What | From |
+| --- | --- |
+| that it is a place, or that it is none | a test, an `(@ T)`, `sure` |
+| of which kind it is | `is?`, `case-is`, an `(@ fn)`, `sure-is` |
+| which number it is | a number, and what is worked out of such |
+| in which buffer it is, and how far in | a buffer's name, moved by those |
+
+- **It is known of the value, not of the variable.** After `(set! p
+  (find))` nothing is known of `p`. After `(let ([copy p]) (when copy
+  ...))` it is known of `p` too, since both have one value.
+- **Where two ways meet**, what both know is known. A way that ends in a
+  `return`, a `break`, a `throw` or a call that never returns doesn't
+  count, so a guard at the top of a function is enough for the rest.
+- **In a loop**, a variable that the loop sets is still a place, or of a
+  kind, if it was before the loop and is each time round. Which number
+  it is, is not known.
+- **What is read from memory is a new value each time.** `(if
+  (node.next n) (node.value (node.next n)) 0)` is refused: name the
+  field, `(if-some (m (node.next n)) ...)`.
+- **A variable of the module's** keeps what is known of it until a call,
+  which may set it. In an interruptible module a loop is such a call
+  too. A `let` keeps the value.
+- **A function knows nothing of its callers**, an inline one neither: its
+  parameters' types are all there is. `(func inline (by [n i32]) -> i32
+  (shl 1 n))` is accepted, and so is `(by 40)`.
+- **Not followed**: a flag that is set by hand, `(when p (set! ok 1))`
+  and then `(when ok ...)`; that two variables stay equal in a loop; a
+  record's kind that is changed after it was tested.
+
+A field of a place, `^`, and what is given, set or returned as an `(@ T)`
+or as a kind all need the place to be one, or to be of that kind: where
+that isn't known, they are refused. The others are refused only where it
+is known that they are wrong: a place past its buffer's end, a read, a
+write, a fill or a copy that goes past it, a shift by too many bits, a
+division by 0, and a number that doesn't fit a narrow field. Where the
+compiler knows that code is never come to, it asks nothing of it.
+
+**`sure` and `sure-is` claim what nothing shows**, and are believed from
+there on, so one is enough: `(+ (shot.x (sure p)) (shot.y p))`. One that
+is known to be false is refused. To list those that say what is known
+already:
+
+```bash
+node tools/run.mjs out/schwac.wasm games/tailwind.schwa out/x.wasm sures
+```
+
+The compiler that Chez runs doesn't look at any of this. It takes such
+code, and writes the same bytes.
 
 ## Moving a place
 
@@ -130,65 +203,45 @@ none                                 ; no place
 
 - **A form that names a place costs what its test does.** `if-some`
   is the compiler's own and the three beside it are made of it. Of a
-  variable `m`, `(when-some (s m) ...)` copies nothing: `s` is `m`
-  there, and `m` is an `(@ T)` by its own name too, so neither is set
-  to none in the body, and what sets one sets the other. Of anything
-  else `s` is a new variable, set as it is tested: so of a module's
-  own, `(var boss (@? foe) none)`, which a call in the body may set.
-  That is one instruction more than testing it, and the body reads
-  the function's variable, not the module's again. Write them, and
-  keep `sure` for what no test shows.
-- **A name that a form gives is the same variable, with a narrower
-  type.** So while it is in scope, whatever sets the variable, by any of
-  its names, must be right for all of them. If `x` is tested and named
-  `z`, an `(@ fn)`, then `(set! x b)` of an `(@ gvar)` is refused, even
-  if `z` is not read again:
+  variable `m`, `(when-some (s m) ...)` copies nothing. Of anything
+  else, a call, a field or a variable of the module's, `s` is set as it
+  is tested, one instruction more than the test, and the body reads the
+  function's variable and not the memory or the module's again.
+- **The name is a variable of its own**, with the value that was tested.
+  `m` may be set in the body, to none too, and `s` is what it was. Only
+  there does the name cost anything, an instruction and a variable:
+  where it is read after `m` may have been set, or is itself set.
 
+  ```scheme
+  (when-some (s m)
+    (set! m (find 2))
+    (shot.x s))                      ; of the shot that was tested
   ```
-  x is z here, an (@ fn): what sets it must be one, and this is an
-  (@ gvar). To set it, test a copy, (let ([copy y]) ...)
-  ```
-
-  A copy costs two instructions and a variable. A jump back to a loop is
-  held only to the names that were there at the loop's head, so a body
-  may end with `(br again x (fn.next z))` inside the form that named
-  `z`. A field, a module's variable and what a place holds are read
-  once, when the form asks, and may be set meanwhile: the name keeps
-  what was there.
 - **A list's walk says its step in its head**, as a `for` does:
   `(while-some (at n (node.next at)) ...)`, and `(while-is (p pair l
-  (pair.cdr p)) ...)`. `at` is `n`, an `(@ node)` in the body by
-  either name, which nothing there sets to what may be none; and the
-  step, which may be, is what `n` is set to on the way back to the
-  test. It is the bytes of `(while n ... (set! n (node.next (sure
-  n))))`. The variable is the function's, from before the walk; a
-  walk from anything else, `(while-some (e (^ at) (edge.next e))
-  ...)`, is from a variable of its own that it is put in first. With
-  no step, `(while-some (at place) ...)`, the place is read each time
-  round and the name is a variable of its own, two bytes more, and
-  four where the function has no other: for a place that is no
-  variable, and for a walk that steps in its middle, `(set! n
-  (node.next at)) (free! at)`.
-- **Ask by the form, not by hand and then `sure`.** Of a function's
-  variable each of these is the same bytes as the test written out,
-  and the compiler then checks the reads: `(when m ...)` with `(sure
-  m)` in it is `(when-some (m m) ...)`; `(and d (= (def.kind (sure
-  d)) def-fn))` is `(is? fn d)`; a `case` on a family's number is
-  `case-is`. A `when` whose test is such a test and more is the form
-  around a `when` of the rest, `(when-some (m m) (when (live? m)
-  ...))`, which is three bytes less than the `and`. A list's walk
-  by `while` and `sure` is `while-some` with its step in its head.
-- **To read a module's variable again at each use, with nothing
-  kept, say `sure` at each read**: `(when boss ... (foe.x (sure
-  boss)) ...)`. It is the code as it was before places, to the byte,
-  two less than the form that names it, and as unsafe: after a call
-  that sets `boss` to none it reads what is near address 0, with
-  nothing said. `tests/sure.mjs` holds both ways to their bytes.
-- **Where the code leaves if a place is none, test it and then say
-  `sure`**: `(unless path (fail ...))`, and `(sure path)` at each
-  read after, is the code as it was. `[path (some-or found (fail
-  ...))]` reads better and is two bytes more a site, the form's own
-  variable; a let that names it again, `[path (sure found)]`, four.
+  (pair.cdr p)) ...)`. `at` is an `(@ node)` in the body, and the
+  step is what `n` is set to on the way back to the test. It is the
+  bytes of `(while n ... (set! n (node.next n)))`. The variable is the
+  function's, from before the walk, and is none after it, or where a
+  `break` left it. A walk from anything else, `(while-some (e (^ at)
+  (edge.next e)) ...)`, is from a variable of its own that it is put
+  in first. With no step, `(while-some (at place) ...)`, the place is
+  read each time round, two bytes more, and four where the function
+  has no other variable: for a place that is no variable, and for a
+  walk that steps in its middle, `(set! n (node.next at)) (free! at)`.
+- **A function's variable needs no form and no `sure`**: `(when m
+  (shot.x m))`, or a guard, `(unless path (fail ...))`, and then `path`
+  to the function's end. The forms are for what has no variable yet: a
+  call, a field, what a place holds. Ask a kind by `(is? fn d)` and not
+  by its number, `(= (def.kind d) def-fn)`, which tells the compiler
+  nothing. `(when m (when (live? m) ...))` is three bytes less than
+  `(when (and m (live? m)) ...)`.
+- **A module's variable is read again at each use** by `(when boss ...
+  (foe.x boss) ...)`, which is two bytes less than the form that names
+  it, or four where the function has no other variable. After a call it
+  needs the name, or a `sure`: with `(foe.x (sure boss))` after a call
+  that set `boss` to none, the code reads what is near address 0, and
+  nothing says so. `tests/sure.mjs` holds both ways to their bytes.
 
 ## Records of several kinds
 
@@ -211,8 +264,8 @@ none                                 ; no place
     clause is then what is left, untested. `[(_ sig tagdef) ...]` is
     a clause of several kinds, with no name.
   - Each costs what the test written by hand does: the expression is
-    written out where it is asked, a compare, or a `case`'s jump.
-    Where the place is a variable the name is that variable.
+    written out where it is asked, a compare, or a `case`'s jump. The
+    name costs nothing where the place is a variable, as above.
   - **A place that may be none is of no kind.** `is?`, `if-is`,
     `when-is` and `while-is` take an `(@? def)` too, and none is not
     of the kind: one test of the place, and then the number's, as

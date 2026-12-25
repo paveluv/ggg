@@ -1,0 +1,1088 @@
+;;; schwa/judge.schwa — the part of the compiler that a function's core
+;;; goes through before it is written: what is known at each point of
+;;; it, held against what is needed there.
+;;;
+;;;   (judged row vars params)   goes through a core's row, and returns
+;;;                              the number of the first goal in it that
+;;;                              isn't met, or 0
+;;;
+;;; It changes nothing: core is the same after it, so what it knows
+;;; costs a program nothing. It is told what to look for by the goals
+;;; that Elaborate hung on core's instructions (core.schwa), each about
+;;; the value that its instruction leaves.
+;;;
+;;; What is known is known of a value and not of a variable. A variable
+;;; has another value once it is set, and two variables may have one. A
+;;; value is made once. Four things may be known of it:
+;;;
+;;;   it is one         a place that isn't none; of a number, not 0
+;;;   it is exactly n   what is worked out of such numbers is known too
+;;;   it is of a kind   the layout that a place of a family is of
+;;;   it is `on` bytes into a buffer or data
+;;;
+;;; These are the rules:
+;;;
+;;;   - A test says something of what it tests in each branch, through
+;;;     not, and, or and is?, and also where the test is kept in a
+;;;     variable. A branch that can't be come to is not looked at.
+;;;   - Where ways meet, what all of them know is known. A way that ends
+;;;     by a jump, a return or a throw is not among them.
+;;;   - At a loop's head a variable that the loop sets has a new value.
+;;;     A place that was one before the loop, or of a kind, is taken to
+;;;     be so still. If a jump back finds that it isn't, the loop is
+;;;     gone through again without that.
+;;;   - What is read from memory is a new value each time, and so is a
+;;;     variable of the module's after a call, or at a loop's head if a
+;;;     stop can run the host's code there.
+;;;   - What a try catches may come from anywhere in it: a variable that
+;;;     is set there has a new value in the clauses.
+;;;   - Of a caller, or of what is called, only the types are known.
+
+(library (schwa judge)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec)
+          (schwa sweep) (schwa instrs) (schwa wasm) (schwa defs)
+          (schwa core))
+  (export judged judge-roots!))
+
+;; All that it makes lasts until it has gone through one core.
+(var own (@? arena) none)
+
+;;; ---------------------------------------------------------------- values
+
+;; A value, and what is known of it. A test's value says what it tested,
+;; by `how`.
+(layout value
+  [n i64]                               ; which number it is, if known
+  [on i64]                              ; how many bytes into `held`
+  [one i32] [known i32]
+  [kind (@? layout-def)]
+  [held (@? konst)]
+  [how i32]
+  [x (@? value)] [y (@? value)] [z (@? value)]
+  [of (@? layout-def)]
+  [made i32]                            ; how many were made before it
+  [stamp i32])
+
+(consts 0
+  how-made                              ; nothing more is known of it
+  how-not                               ; whether x is 0, or none
+  how-same                              ; whether x isn't
+  how-equal                             ; whether x is the number n of y
+  how-differs                           ; whether it isn't
+  how-kind                              ; whether x is of the kind `of`
+  how-chosen)                           ; y where x holds, and z where not
+
+(var made i32 0)
+(var stamps i32 0)
+
+(func (value-new) -> (@ value)
+  (let ([v (mem-new own value)])
+    (memory.fill v 0 (size-of value))
+    (inc! made)
+    (set! (value.made v) made)
+    v))
+
+(func (number-new [n i64]) -> (@ value)
+  (let ([v (value-new)])
+    (set! (value.known v) 1)
+    (set! (value.n v) n)
+    (set! (value.one v) (!= n 0))
+    v))
+
+(func (place-new [k (@? konst)] [on i64]) -> (@ value)
+  (let ([v (value-new)])
+    (set! (value.held v) k)
+    (set! (value.on v) on)
+    (set! (value.one v) 1)
+    v))
+
+(func (asking [how i32] [x (@? value)]) -> (@ value)
+  (let ([v (value-new)])
+    (set! (value.how v) how)
+    (set! (value.x v) x)
+    v))
+
+;; What nothing is known of is none, until it needs to be told from
+;; others.
+(func inline (some-value [v (@? value)]) -> (@ value)
+  (if-some (v v) v (value-new)))
+
+;;; --------------------------------------------------------------- where we are
+;;; What is so at a point is each variable's value, what is known of the
+;;; values, and the module's variables that were read since something
+;;; may have set them. Every change is kept, the newest first, so that
+;;; one branch can be taken back before the other is gone through, and
+;;; so that what a way brings to where it ends is what changed on it.
+
+(layout change
+  [n i64]
+  [next (@? change)]
+  [var i32]                             ; the variable, or -1
+  [value (@? value)]                    ; what it was; or whose facts
+                                        ; these are
+  [one i32] [known i32]
+  [kind (@? layout-def)])
+
+(layout seen
+  [next (@? seen)] [depth i32]
+  [global i32] [value (@ value)])
+
+(var changes (@? change) none)
+(var values-of (@? (@? value)) none)    ; each variable's value
+(var var-stamps (@? i32) none)
+(var var-count i32 0)
+(var vars-of (@? (vec core-var)) none)
+(var globals (@? seen) none)
+(var gone i32 0)                        ; nothing comes to this point
+
+(func inline (value-of [x i32]) -> (@? value)
+  (word (sure values-of) x))
+
+(func (var-set! [x i32] [v (@? value)])
+  (let ([c (mem-new own change)])
+    (set! (change.next c) changes)
+    (set! (change.var c) x)
+    (set! (change.value c) (value-of x))
+    (set! changes c)
+    (set! (word (sure values-of) x) v)))
+
+(func (facts-of [v (@ value)] [next (@? change)]) -> (@ change)
+  (let ([c (mem-new own change)])
+    (set! (change.next c) next)
+    (set! (change.var c) -1)
+    (set! (change.value c) v)
+    (set! (change.one c) (value.one v))
+    (set! (change.known c) (value.known v))
+    (set! (change.n c) (value.n v))
+    (set! (change.kind c) (value.kind v))
+    c))
+
+(func (facts-set! [v (@ value)] [c (@ change)])
+  (set! (value.one v) (change.one c))
+  (set! (value.known v) (change.known c))
+  (set! (value.n v) (change.n c))
+  (set! (value.kind v) (change.kind c)))
+
+;; Said before what is known of a value changes.
+(func inline (changing! [v (@ value)])
+  (set! changes (facts-of v changes)))
+
+(func (back-to! [mark (@? change)] [seen (@? seen)])
+  (while (!= changes mark)
+    (let ([c (sure changes)])
+      (if (>= (change.var c) 0)
+          (set! (word (sure values-of) (change.var c)) (change.value c))
+          (facts-set! (sure (change.value c)) c))
+      (set! changes (change.next c))))
+  (set! globals seen))
+
+;; What a way brings to where it ends: the variables that were set on it,
+;; the values of which more is known, and the value that it carries.
+(layout way
+  [next (@? way)]
+  [sets (@? change)] [facts (@? change)]
+  [globals (@? seen)]
+  [value (@? value)])
+
+(func (way-from [mark (@? change)] [v (@? value)] [next (@? way)]) -> (@ way)
+  (let ([w (mem-new own way)]
+        [sets (@? change) none]
+        [facts (@? change) none]
+        [at changes])
+    (inc! stamps)
+    (while (!= at mark)
+      (let ([c (sure at)]
+            [x (change.var c)])
+        (if (>= x 0)
+            (when (!= (word (sure var-stamps) x) stamps)
+              (set! (word (sure var-stamps) x) stamps)
+              (let ([s (mem-new own change)])
+                (set! (change.next s) sets)
+                (set! (change.var s) x)
+                (set! (change.value s) (value-of x))
+                (set! sets s)))
+            (let ([v (sure (change.value c))])
+              (when (!= (value.stamp v) stamps)
+                (set! (value.stamp v) stamps)
+                (set! facts (facts-of v facts)))))
+        (set! at (change.next c))))
+    (set! (way.next w) next)
+    (set! (way.sets w) sets)
+    (set! (way.facts w) facts)
+    (set! (way.globals w) globals)
+    (set! (way.value w) v)
+    w))
+
+;; What is known of a value at the end of a way.
+(func (facts-on [w (@ way)] [v (@ value)]) -> (@ change)
+  (while-some (c (way.facts w) (change.next c))
+    (when (= (change.value c) v) (return c)))
+  (facts-of v none))
+
+;; A variable's value there.
+(func (value-on [w (@ way)] [x i32]) -> (@? value)
+  (while-some (c (way.sets w) (change.next c))
+    (when (= (change.var c) x) (return (change.value c))))
+  (value-of x))
+
+(func (kind-of-both [a (@? layout-def)] [b (@? layout-def)])
+  -> (@? layout-def)
+  (cond [(layout-up? a b) b]
+        [(layout-up? b a) a]
+        [else none]))
+
+;; Whether nothing is of both kinds: two of one family, by whose number
+;; a record is one of them.
+(func (kinds-apart? [a (@? layout-def)] [b (@? layout-def)]) -> i32
+  (if-some (both (layout-join a b))
+    (then (and (!= both a) (!= both b) (!= (layout-def.sum both) none)))
+    (else 0)))
+
+;; The value of a variable where ways meet, or with -1 for the variable
+;; the one that they carry: the same if it is so on all of them, and
+;; otherwise a new one, of which is known what is known of each.
+(func (met [one (@ way)] [x i32]) -> (@? value)
+  (let ([ways (@? way) one]
+        [first (if (< x 0) (way.value one) (value-on one x))]
+        [same 1])
+    (while-some (w (way.next one) (way.next w))
+      (when (!= (if (< x 0) (way.value w) (value-on w x)) first)
+        (set! same 0)))
+    (when same (return first))
+    (let ([v (value-new)]
+          [begun 0])
+      (while-some (w ways (way.next w))
+        (if-some (theirs (if (< x 0) (way.value w) (value-on w x)))
+          (then
+           (let ([c (facts-on w theirs)])
+             (cond
+               [(not begun)
+                (facts-set! v c)
+                (set! (value.held v) (value.held theirs))
+                (set! (value.on v) (value.on theirs))
+                (set! begun 1)]
+               [else
+                (unless (change.one c) (set! (value.one v) 0))
+                (unless (and (change.known c) (= (change.n c) (value.n v)))
+                  (set! (value.known v) 0))
+                (set! (value.kind v)
+                      (kind-of-both (value.kind v) (change.kind c)))
+                (unless (and (= (value.held theirs) (value.held v))
+                             (= (value.on theirs) (value.on v)))
+                  (set! (value.held v) none))])))
+          (else (return none))))
+      v)))
+
+;; What both lists of the module's variables have.
+(func (seen-by-both [a (@? seen)] [b (@? seen)]) -> (@? seen)
+  (let ([a a]
+        [b b])
+    (while (!= a b)
+      (if (>= (if-some (s a) (seen.depth s) 0)
+              (if-some (s b) (seen.depth s) 0))
+          (set! a (seen.next (sure a)))
+          (set! b (seen.next (sure b)))))
+    a))
+
+(func (facts-now! [v (@ value)] [c (@ change)])
+  (changing! v)
+  (facts-set! v c))
+
+;; Goes on from where ways meet, and returns the value that they carry.
+;; What is so now is what was so where they parted. `start` is how many
+;; values had been made by then: one that was made since is only on the
+;; way that made it, if each way has its own, and what is known of it
+;; there is true for good; `start` is -1 if the ways may share some.
+(func (meet! [ways (@? way)] [start i32]) -> (@? value)
+  (if-some (first ways)
+    (then
+     (set! gone 0)
+     (when (= (way.next first) none)
+       (while-some (c (way.sets first) (change.next c))
+         (var-set! (change.var c) (change.value c)))
+       (while-some (c (way.facts first) (change.next c))
+         (facts-now! (sure (change.value c)) c))
+       (set! globals (way.globals first))
+       (return (way.value first)))
+     (let ([v (met first -1)]
+           [now (way.globals first)]
+           [others (way.next first)])
+       ;; the variables, before what is known of what they have is changed
+       (inc! stamps)
+       (let ([mine stamps]
+             [sets (@? change) none])
+         (while-some (w ((@? way) first) (way.next w))
+           (set! now (seen-by-both now (way.globals w)))
+           (while-some (c (way.sets w) (change.next c))
+             (let ([x (change.var c)])
+               (when (!= (word (sure var-stamps) x) mine)
+                 (set! (word (sure var-stamps) x) mine)
+                 (let ([s (mem-new own change)])
+                   (set! (change.next s) sets)
+                   (set! (change.var s) x)
+                   (set! (change.value s) (met first x))
+                   (set! sets s))))))
+         (while-some (s sets (change.next s))
+           (var-set! (change.var s) (change.value s))))
+       (set! globals now)
+       (while-some (w ((@? way) first) (way.next w))
+         (while-some (c (way.facts w) (change.next c))
+           (let ([of (sure (change.value c))])
+             (cond
+               [(and (>= start 0) (> (value.made of) start))
+                (facts-now! of c)]
+               [(= w first) (common! of c others)]
+               [else (nop)]))))
+       v))
+    (else
+     (set! gone 1)
+     none)))
+
+;; What is known of a value on the first of some ways, and on each of the
+;; others, is known where they meet.
+(func (common! [v (@ value)] [c (@ change)] [others (@? way)])
+  (let ([one (change.one c)]
+        [known (change.known c)]
+        [kind (change.kind c)])
+    (while-some (w others (way.next w))
+      (let ([theirs (facts-on w v)])
+        (unless (change.one theirs) (set! one 0))
+        (unless (and (change.known theirs) (= (change.n theirs) (change.n c)))
+          (set! known 0))
+        (set! kind (kind-of-both kind (change.kind theirs))))
+      (unless (or one known kind) (return)))
+    (changing! v)
+    (when one (set! (value.one v) 1))
+    (when known
+      (set! (value.known v) 1)
+      (set! (value.n v) (change.n c)))
+    (when kind (set! (value.kind v) kind))))
+
+;;; ---------------------------------------------------------------- tests
+
+(const deepest 12)                      ; how far a test is looked into
+
+(func (one-now! [v (@ value)])
+  (unless (value.one v)
+    (changing! v)
+    (set! (value.one v) 1)))
+
+(func (number-now! [v (@ value)] [n i64])
+  (unless (value.known v)
+    (changing! v)
+    (set! (value.known v) 1)
+    (set! (value.n v) n)
+    (when (!= n 0) (set! (value.one v) 1))))
+
+(func (kind-now! [v (@ value)] [k (@ layout-def)])
+  (unless (layout-up? (value.kind v) k)
+    (changing! v)
+    (set! (value.kind v) k)))
+
+;; What is so where a value holds, or where it doesn't: 0 if that can't
+;; be.
+(func (learn! [v (@? value)] [truth i32] [depth i32]) -> i32
+  (when-some (v v)
+    (when (value.known v) (return (= (!= (value.n v) 0) truth)))
+    (when (and (value.one v) (not truth)) (return 0))
+    (let ([x (value.x v)])
+      (when (< depth deepest)
+        (case (value.how v)
+          [(how-not)
+           (unless (learn! x (not truth) (+ depth 1)) (return 0))]
+          [(how-same)
+           (unless (learn! x truth (+ depth 1)) (return 0))]
+          [(how-equal how-differs)
+           (let ([x (sure x)]
+                 [n (value.n (sure (value.y v)))])
+             (when (= truth (= (value.how v) how-equal))
+               (when (value.known x)
+                 (return (= (value.n x) n)))
+               (number-now! x n)))]
+          [(how-kind)
+           (let ([x (sure x)]
+                 [k (sure (value.of v))])
+             (if truth
+                 (then
+                  (when (kinds-apart? (value.kind x) k) (return 0))
+                  (one-now! x)
+                  (kind-now! x k))
+                 (else
+                  (when (and (value.one x) (layout-up? (value.kind x) k))
+                    (return 0)))))]
+          [(how-chosen)
+           (unless (chosen! v truth (+ depth 1)) (return 0))]
+          [else (nop)])))
+    ;; the answer itself is known from here on too
+    (if truth (one-now! v) (number-now! v 0)))
+  1)
+
+;; Whether a value may hold, or may not: a quick look.
+(func (may-be? [v (@? value)] [truth i32]) -> i32
+  (if-some (v v)
+    (cond [(value.known v) (= (!= (value.n v) 0) truth)]
+          [(value.one v) truth]
+          [else 1])
+    1))
+
+;; The same of a choice, which an and and an or are: it was one way or the
+;; other, and where one of them can't be it was the other.
+(func (chosen! [v (@ value)] [truth i32] [depth i32]) -> i32
+  (let ([mark changes]
+        [seen globals]
+        [ways (@? way) none])
+    (unroll (k 0 2)
+      (let ([then (if (= k 0) (value.y v) (value.z v))])
+        (when (may-be? then truth)
+          (when (and (learn! (value.x v) (= k 0) depth)
+                     (learn! then truth depth))
+            (set! ways (way-from mark none ways)))
+          (back-to! mark seen))))
+    (when (= ways none) (return 0))
+    (drop (meet! ways -1))
+    1))
+
+;;; ---------------------------------------------------------------- goals
+
+(var bad i32 0)                         ; the first goal that isn't met
+(var asked (@? value) none)
+
+(func (bad! [g (@ goal)])
+  (unless bad
+    (set! bad (goal.nth g))
+    (goal-short! (goal.what g) none 0)))
+
+;; Holds a value to what goal number `nth` asks of it: what is not known
+;; of it is not held against it.
+(func (holds! [nth i32] [what i32] [type i32] [had i64] [v (@? value)])
+  (when-some (v v)
+    (when (and nth (= bad 0)
+               (goal-missed? what type had (value.held v) (value.known v)
+                             (if (value.held v) (value.on v) (value.n v))))
+      (set! bad nth))))
+
+;; A value as one of a type: what the type promises is known of it.
+(func (as-typed [v (@? value)] [t i32]) -> (@ value)
+  (let ([v (some-value v)])
+    (when (at-type? t)
+      (unless (at-maybe? t) (one-now! v))
+      (when-some (k (layout-of t))
+        (when (and (= (at-args t) 0) (layout-def.family k))
+          (kind-now! v k))))
+    v))
+
+;; Whether a value, whose own type is `had`, is all that type t promises:
+;; 1 if it is, 0 if it is none, -2 if it is of another kind, and -1 if
+;; that isn't known.
+(func (promised [v (@? value)] [t i32] [had i32]) -> i32
+  (let ([so 1])
+    (when (and (at-maybe? had) (not (at-maybe? t)))
+      (if-some (v v)
+        (then
+         (unless (value.one v)
+           (when (and (value.known v) (= (value.n v) 0)) (return 0))
+           (set! so -1)))
+        (else (set! so -1))))
+    (let ([k (layout-of t)])
+      (unless (layout-up? (layout-of had) k)
+        (let ([is (if-some (v v) (value.kind v) none)])
+          (unless (layout-up? is k)
+            (set! so (if (kinds-apart? is k) -2 -1))))))
+    so))
+
+;; Asks what hangs on an instruction, of the value that it leaves.
+(func (asks [first (@ goal)] [v (@? value)]) -> (@? value)
+  (let ([v v]
+        [goals (@? goal) first])
+    (while-some (g goals (goal.next g))
+      (case (goal.what g)
+        [(goal-is) (set! v (as-typed v (goal.type g)))]
+        [(goal-claim)
+         (let ([so (promised v (goal.type g) (goal.had g))])
+           (when (= so 0) (bad! g))
+           (when (= so -2)
+             (unless bad
+               (set! bad (goal.nth g))
+               (goal-short! goal-claim none
+                            (i64-u (i32 (value.kind (sure v)))))))
+           (set! (goal.found g) (max (goal.found g) (if (= so 1) 1 2)))
+           (set! v (as-typed v (goal.type g))))]
+        [(goal-need)
+         (unless (= (promised v (goal.type g) (goal.had g)) 1) (bad! g))
+         (set! v (as-typed v (goal.type g)))]
+        [(goal-asked)
+         (set! v (some-value v))
+         (set! asked v)]
+        [(goal-answer)
+         (let ([a (asking how-kind asked)]
+               [k (sure (layout-of (goal.type g)))]
+               [p (sure asked)])
+           (set! (value.of a) k)
+           (when (and (value.one p) (layout-up? (value.kind p) k))
+             (set! (value.known a) 1)
+             (set! (value.n a) 1)
+             (set! (value.one a) 1))
+           (when (kinds-apart? (value.kind p) k)
+             (set! (value.known a) 1))
+           (set! v a))]
+        [else
+         (holds! (goal.nth g) (goal.what g) (goal.type g)
+                 (i64 (goal.had g)) v)]))
+    v))
+
+;;; ---------------------------------------------------------------- blocks
+
+;; A block that is being gone through, or a loop. The ways to a block's
+;; end are kept. A jump back to a loop is held to what was taken to be
+;; so at its head.
+(layout around
+  [next (@? around)]
+  [label (@? label)]
+  [loop i32]
+  [mark (@? change)]
+  [ways (@? way)]
+  [heads (@? head)] [broke i32])
+
+(layout head
+  [next (@? head)]
+  [var i32] [one i32] [kind (@? layout-def)])
+
+(var arounds (@? around) none)
+
+(func (around-new [l (@? label)] [loop i32]) -> (@ around)
+  (let ([a (mem-new own around)])
+    (set! (around.next a) arounds)
+    (set! (around.label a) l)
+    (set! (around.loop a) loop)
+    (set! (around.mark a) changes)
+    (set! (around.ways a) none)
+    (set! (around.heads a) none)
+    (set! (around.broke a) 0)
+    (set! arounds a)
+    a))
+
+;; A jump to a block, which carries a value.
+(func (leaves! [l (@? label)] [v (@? value)])
+  (let ([in arounds])
+    (while-some (a in (around.next a))
+      (when (= (around.label a) l)
+        (if (around.loop a)
+            (holds-still! a)
+            (set! (around.ways a)
+                  (way-from (around.mark a) v (around.ways a))))
+        (return)))))
+
+(func (holds-still! [a (@ around)])
+  (while-some (h (around.heads a) (head.next h))
+    (let ([v (value-of (head.var h))])
+      (when (and (head.one h) (not (if-some (v v) (value.one v) 0)))
+        (set! (head.one h) 0)
+        (set! (around.broke a) 1))
+      (when (head.kind h)
+        (unless (layout-up? (if-some (v v) (value.kind v) none)
+                            (head.kind h))
+          (set! (head.kind h) none)
+          (set! (around.broke a) 1))))))
+
+;;; What a row sets, however deep: a loop's body, or what is tried.
+
+(var set-vars (@? head) none)
+(var set-globals i32 0)
+
+(func (set-noted! [x i32])
+  (when (and (!= (word (sure var-stamps) x) stamps) (value-of x))
+    (set! (word (sure var-stamps) x) stamps)
+    (let ([h (mem-new own head)])
+      (set! (head.next h) set-vars)
+      (set! (head.var h) x)
+      (set! (head.one h) 0)
+      (set! (head.kind h) none)
+      (set! set-vars h))))
+
+(func (sets-of! [row (@? instr)])
+  (inc! stamps)
+  (set! set-vars none)
+  (set! set-globals 0)
+  (sets-in! row))
+
+(func (sets-in! [row (@? instr)])
+  (while-some (i row (instr.next i))
+    (sets-in! (instr.args i))
+    (sets-in! (instr.body i))
+    (case (instr.op i)
+      [(op-local.set op-local.tee core-bind)
+       (set-noted! (i32 (instr.a i)))]
+      [(core-take)
+       (let ([vars ((@ i32) (instr.other i))])
+         (for (k 0 (instr.count i))
+           (when (>= (word vars k) 0) (set-noted! (word vars k)))))]
+      [(core-if op-if) (sets-in! ((@? instr) (instr.other i)))]
+      [(core-case)
+       (let ([c ((@ case-row) (instr.other i))])
+         (for (k 0 (+ (case-row.n c) (case-row.has-else c)))
+           (sets-in! (word (case-row.bodies c) k))))]
+      [(core-try)
+       (let ([t ((@ try-row) (instr.other i))])
+         (for (k 0 (try-row.count t))
+           (sets-in! (try-clause.row (+ (try-row.clauses t) k)))))]
+      [(op-global.set) (set! set-globals 1)]
+      [else (when (calls? i) (set! set-globals 1))])))
+
+;; Whether an instruction runs other code, which may set the module's
+;; variables.
+(func (calls? [i (@ instr)]) -> i32
+  (one-of (instr.op i) core-call op-call op-call_ref op-call_indirect
+          op-return_call op-return_call_ref op-return_call_indirect))
+
+(func (judge-loop [i (@ instr)]) -> (@? value)
+  (sets-of! (instr.body i))
+  (let ([mark changes]
+        [seen (if (or set-globals interruptible) none globals)]
+        [heads set-vars]
+        [was-bad bad])
+    ;; what was so of a place before the loop is taken to be so
+    (while-some (h ((@? head) set-vars) (head.next h))
+      (let ([v (sure (value-of (head.var h)))]
+            [t (core-var.type (vec-at (sure vars-of) (head.var h)))])
+        (when (at-type? t)
+          (when (at-maybe? t) (set! (head.one h) (value.one v)))
+          (set! (head.kind h) (value.kind v)))))
+    (forever
+      (let ([a (around-new ((@? label) (i32 (instr.b i))) 1)])
+        (set! (around.heads a) heads)
+        (while-some (h (around.heads a) (head.next h))
+          (let ([v (value-new)])
+            (set! (value.one v) (head.one h))
+            (set! (value.kind v) (head.kind h))
+            (var-set! (head.var h) v)))
+        (set! globals seen)
+        (let ([v (judge-row (instr.body i))])
+          (set! arounds (around.next a))
+          (unless (around.broke a) (return v))
+          (back-to! mark seen)
+          (set! gone 0)
+          (set! bad was-bad))))
+    none))
+
+(func (judge-block [i (@ instr)]) -> (@? value)
+  (let ([a (around-new ((@? label) (i32 (instr.b i))) 0)]
+        [mark changes]
+        [seen globals]
+        [v (judge-row (instr.body i))])
+    (set! arounds (around.next a))
+    (if-some (ways (around.ways a))
+      (then
+       (unless gone (set! ways (way-from mark v ways)))
+       (back-to! mark seen)
+       (meet! ways -1))
+      (else v))))
+
+;; What is tried may stop anywhere, so of the variables that it sets
+;; nothing is known where it is caught, nor of the module's.
+(func (caught! [sets (@? head)])
+  (while-some (h sets (head.next h))
+    (var-set! (head.var h) (value-new)))
+  (set! globals none))
+
+(func (judge-try [i (@ instr)]) -> (@? value)
+  (sets-of! (instr.body i))
+  (let ([t ((@ try-row) (instr.other i))]
+        [sets set-vars]
+        [mark changes]
+        [seen globals]
+        [ways (@? way) none]
+        [v (judge-row (instr.body i))])
+    (unless gone (set! ways (way-from mark v ways)))
+    (for (k 0 (try-row.count t))
+      (back-to! mark seen)
+      (set! gone 0)
+      (caught! sets)
+      (let ([v (judge-row (try-clause.row (+ (try-row.clauses t) k)))])
+        (unless gone (set! ways (way-from mark v ways)))))
+    (back-to! mark seen)
+    (meet! ways -1)))
+
+;; A try_table's catches are jumps to blocks around it.
+(func (judge-try-table [i (@ instr)]) -> (@? value)
+  (sets-of! (instr.body i))
+  (let ([mark changes]
+        [seen globals])
+    (caught! set-vars)
+    (for (k 0 (instr.count i))
+      (leaves! ((@? label) (word ((@ i32) (+ (instr.other i) (* 12 k))) 2))
+               none))
+    (back-to! mark seen)
+    (judge-block i)))
+
+;;; ---------------------------------------------------------------- choices
+
+(func (judge-if [i (@ instr)]) -> (@? value)
+  (let ([test (judge-row (instr.args i))]
+        [mark changes]
+        [seen globals]
+        [start made]
+        [ways (@? way) none]
+        [each ((@ (@? value)) (mem-alloc own 8))])
+    (when gone (return none))
+    (for (k 0 2)
+      (unless (learn! test (= k 0) 0) (set! gone 1))
+      (let ([v (judge-row (cond [gone none]
+                                [(= k 0) (instr.body i)]
+                                [else ((@? instr) (instr.other i))]))])
+        (set! (word each k) v)
+        (unless gone (set! ways (way-from mark v ways)))
+        (set! gone 0)
+        (back-to! mark seen)))
+    (let ([both (if-some (w ways) (!= (way.next w) none) 0)]
+          [v (meet! ways start)])
+      ;; what a value is that one of two was chosen for says which way it
+      ;; was, once it is tested
+      (when (and both (instr.count i) (or (word each 0) (word each 1))
+                 (!= (word each 0) (word each 1)))
+        (let ([chosen (some-value v)])
+          (set! (value.how chosen) how-chosen)
+          (set! (value.x chosen) test)
+          (set! (value.y chosen) (word each 0))
+          (set! (value.z chosen) (word each 1))
+          (return chosen)))
+      v)))
+
+(func (judge-case [i (@ instr)]) -> (@? value)
+  (let ([index (judge-row (instr.args i))]
+        [c ((@ case-row) (instr.other i))]
+        [n (case-row.n c)]
+        [mark changes]
+        [seen globals]
+        [ways (@? way) none]
+        [from 0]
+        [all 1])                        ; it may be any of them
+    (when gone (return none))
+    (for (k 0 (+ n 1))
+      (let ([end (if (< k n) (word (case-row.ends c) k) from)]
+            [here (= k n)])
+        (if-some (x index)
+          (then
+           (when (value.known x)
+             (when (= k n) (set! here all))
+             (for (j from end)
+               (when (= (i64 (vec-i32 (case-row.keys c) j)) (value.n x))
+                 (set! here 1)
+                 (set! all 0))))
+           (unless (value.known x) (set! here 1))
+           (when (and here (= (- end from) 1))
+             (number-now! x (i64 (vec-i32 (case-row.keys c) from)))))
+          (else (set! here 1)))
+        (when here
+          (let ([v (if (and (= k n) (not (case-row.has-else c)))
+                       none
+                       (judge-row (word (case-row.bodies c) k)))])
+            (unless gone (set! ways (way-from mark v ways)))
+            (set! gone 0)))
+        (back-to! mark seen)
+        (set! from end)))
+    (meet! ways -1)))
+
+;;; --------------------------------------------------------------- instructions
+
+(func (judge-row [row (@? instr)]) -> (@? value)
+  (let ([v (@? value) none])
+    (while-some (i row (instr.next i))
+      (when gone (return none))
+      (set! v (judge-one i))
+      (when-some (g ((@? goal) (instr.goals i)))
+        (unless gone (set! v (asks g v)))))
+    v))
+
+;; The last of the operands, and the one before it, if there is one.
+(func (judge-operands [row (@? instr)]) -> ((@? value) (@? value))
+  (let ([before (@? value) none]
+        [last (@? value) none])
+    (while-some (i row (instr.next i))
+      (when gone (return (values none none)))
+      (set! before last)
+      (set! last (judge-one i))
+      (when-some (g ((@? goal) (instr.goals i)))
+        (unless gone (set! last (asks g last)))))
+    (values before last)))
+
+(func (judge-one [i (@ instr)]) -> (@? value)
+  (case (instr.op i)
+    [(op-local.get)
+     (let ([x (i32 (instr.a i))])
+       (unless (value-of x) (var-set! x (value-new)))
+       (value-of x))]
+    [(op-local.set op-local.tee core-bind)
+     (let ([v (if (or (instr.args i) (!= (instr.op i) core-bind))
+                  (some-value (judge-row (instr.args i)))
+                  (number-new 0))])
+       (unless gone (var-set! (i32 (instr.a i)) v))
+       v)]
+    [(op-i32.const) (number-new (i64 (i32 (instr.a i))))]
+    [(op-i64.const) (number-new (instr.a i))]
+    [(core-konst)
+     (let ([(k on) (buffer-at i)])
+       (cond [k (place-new k on)]
+             [(= (instr.b i) 0) (number-new (instr.a i))]
+             [else none]))]
+    [(core-string core-function) (place-new none 0)]
+    [(core-group core-let) (judge-row (instr.body i))]
+    [(core-if op-if) (judge-if i)]
+    [(core-case) (judge-case i)]
+    [(op-block) (judge-block i)]
+    [(op-loop) (judge-loop i)]
+    [(core-try) (judge-try i)]
+    [(op-try_table) (judge-try-table i)]
+    [(core-dead) (set! gone 1) none]
+    [(core-tail)
+     (drop (judge-row (instr.body i)))
+     (set! gone 1)
+     none]
+    [(core-take)
+     (let ([vars ((@ i32) (instr.other i))])
+       (for (k 0 (instr.count i))
+         (when (>= (word vars k) 0)
+           (var-set! (word vars k) (value-new)))))
+     none]
+    [(op-global.get)
+     (let ([at globals])
+       (while-some (s at (seen.next s))
+         (when (= (seen.global s) (i32 (instr.a i)))
+           (return (seen.value s)))))
+     (global-seen! i (value-new))]
+    [(op-global.set)
+     (let ([v (some-value (judge-row (instr.args i)))])
+       (global-seen! i v))]
+    [(op-br)
+     (let ([v (judge-row (instr.args i))])
+       (unless gone (leaves! ((@? label) (i32 (instr.a i))) v))
+       (set! gone 1)
+       none)]
+    [(op-br_if)
+     (let ([(carried test) (judge-operands (instr.args i))]
+           [mark changes]
+           [seen globals])
+       (when gone (return none))
+       (when (learn! test 1 0)
+         (leaves! ((@? label) (i32 (instr.a i))) carried))
+       (back-to! mark seen)
+       (unless (learn! test 0 0) (set! gone 1))
+       carried)]
+    [(op-br_table)
+     (let ([v (judge-row (instr.args i))]
+           [labels ((@ (@ label)) (instr.other i))])
+       (unless gone
+         (for (k 0 (instr.count i)) (leaves! (word labels k) none)))
+       (set! gone 1)
+       none)]
+    [else
+     (let ([shape (instr-shape-of i)])
+       (when (one-of shape shape-memarg shape-memarg-lane)
+         (return (judge-reach i)))
+       (when (one-of (instr.op i) op-memory.fill op-memory.copy
+                     op-memory.init)
+         (return (judge-run i))))
+     (let ([(a b) (judge-operands (instr.args i))])
+       (when gone (return none))
+       (cond
+         [(calls? i)
+          (set! globals none)
+          (when (or (= (instr.op i) core-call)
+                    (= (instr-shape-of i) shape-func))
+            (when (= (fn.result ((@ fn) (i32 (instr.a i)))) t-never)
+              (set! gone 1)))
+          (when (one-of (instr.op i) op-return_call op-return_call_ref
+                        op-return_call_indirect)
+            (set! gone 1))
+          none]
+         [(jump? i) (set! gone 1) none]
+         [(one-of (instr.op i) core-pick core-abs) none]
+         [(fold-marked? i) (worked-out i a b)]
+         [else (others i b)]))]))
+
+;; What comes after an instruction; of one that is core's alone, nothing.
+(func inline (instr-shape-of [i (@ instr)]) -> i32
+  (if (< (instr.op i) op-count) (instr-shape (instr.op i)) shape-none))
+
+;; A load or a store: the place's bytes are in its buffer, those that it
+;; goes to, and a number that it writes in 8 bits or 16 fits them. What
+;; is of another memory has goals that say so.
+(func (judge-reach [i (@ instr)]) -> (@? value)
+  (let ([at (sure (instr.args i))]
+        [p (judge-place at)]
+        [v (judge-row (instr.next at))]
+        [op (instr.op i)]
+        [nth (instr.other i)])
+    (unless gone
+      (when-some (p p)
+        (when (value.held p)
+          (when (and nth (= bad 0)
+                     (goal-missed? goal-there 0
+                                   (+ (instr.a i)
+                                      (i64 (shl 1 (instr-align op))))
+                                   (value.held p) 0 (value.on p)))
+            (set! bad nth))))
+      (case op
+        [(op-i32.store8 op-i64.store8) (holds! nth goal-fits 0 8 v)]
+        [(op-i32.store16 op-i64.store16) (holds! nth goal-fits 0 16 v)]
+        [else (nop)]))
+    none))
+
+(func (judge-place [i (@ instr)]) -> (@? value)
+  (let ([v (judge-one i)])
+    (if-some (g ((@? goal) (instr.goals i)))
+      (if gone none (asks g v))
+      v)))
+
+;; A fill or a copy, or data that is put in memory: as many bytes as it
+;; says are in the buffers that it goes to, from each place that it is
+;; given.
+(func (judge-run [i (@ instr)]) -> (@? value)
+  (let ([to (sure (instr.args i))]
+        [a (judge-place to)]
+        [next (sure (instr.next to))]
+        [b (judge-place next)]
+        [n (judge-row (instr.next next))])
+    (when (or gone (= n none)) (return none))
+    (when (value.known n)
+      (let ([bytes (bit-and (value.n n) #xffffffff)])
+        (when (!= bytes 0)
+          (when-some (a a)
+            (when (value.held a)
+              (holds! (instr.other i) goal-there 0 bytes a)))
+          (when-some (b b)
+            (when (and (value.held b) (= (instr.op i) op-memory.copy))
+              (holds! (instr.other i) goal-there 0 bytes b))))))
+    none))
+
+(func (global-seen! [i (@ instr)] [v (@ value)]) -> (@ value)
+  (let ([s (mem-new own seen)])
+    (set! (seen.next s) globals)
+    (set! (seen.depth s) (+ (if-some (g globals) (seen.depth g) 0) 1))
+    (set! (seen.global s) (i32 (instr.a i)))
+    (set! (seen.value s) v)
+    (set! globals s)
+    v))
+
+;; What is not schwa's own operator, and is worked out all the same; and
+;; the jumps that ask about a reference.
+(func (others [i (@ instr)] [a (@? value)]) -> (@? value)
+  (case (instr.op i)
+    [(op-i32.wrap_i64 op-i64.extend_i32_s op-i64.extend_i32_u)
+     (when-some (a a)
+       (when (value.known a)
+         (return
+          (number-new (case (instr.op i)
+                        [(op-i32.wrap_i64) (i64 (i32 (value.n a)))]
+                        [(op-i64.extend_i32_s) (value.n a)]
+                        [else (bit-and (value.n a) #xffffffff)])))))
+     none]
+    [else
+     (case (instr-shape (instr.op i))
+       [(shape-label) (leaves! ((@? label) (i32 (instr.a i))) none)]
+       [(shape-cast)
+        (leaves! ((@? label) (i32 (shr-u (instr.a i) 32))) none)]
+       [else (nop)])
+     none]))
+
+;; What an operator leaves of two values, or not of one.
+(func (worked-out [i (@ instr)] [a (@? value)] [b (@? value)]) -> (@? value)
+  (let ([how (- (i32 (instr.a i)) 1)]
+        [t (i32 (instr.b i))]
+        [nth (instr.other i)])
+    (unless (int-type? t) (return none))
+    (case how
+      [(fold-not)
+       (when-some (b b)
+         (return (cond
+                   [(value.known b) (number-new (i64 (= (value.n b) 0)))]
+                   [(value.one b) (number-new 0)]
+                   [else (asking how-not b)])))
+       (return none)]
+      [(fold-shl fold-shr fold-shru)
+       (holds! nth goal-below 0 (if (= t t-i32) 32 64) b)]
+      [(fold-div fold-divu fold-rem fold-remu)
+       (holds! nth goal-divides 0 0 b)]
+      [else (nop)])
+    (when-some (a a)
+      (when-some (b b)
+        (when (and (value.known a) (value.known b))
+          (let ([(ok n) (fold-bits how (if (= t t-i32) 32 64)
+                                   (value.n a) (value.n b))])
+            (return (if ok
+                        (number-new (if (= t t-i32) (i64 (i32 n)) n))
+                        none))))
+        ;; two places of one buffer
+        (when (and (value.held a) (= (value.held a) (value.held b)))
+          (when (or (= how fold-sub)
+                    (and (>= how fold-eq) (<= how fold-geu)))
+            (let ([(ok n) (fold-bits how 64 (value.on a) (value.on b))])
+              (return (number-new n)))))))
+    (case how
+      [(fold-add fold-sub)
+       (let ([to (if (= how fold-add)
+                     (or-none (moved-by a b 1) (moved-by b a 1))
+                     (moved-by a b -1))])
+         (holds! nth goal-moved 0 0 to)
+         to)]
+      [(fold-eq fold-ne)
+       (or-none (compared a b (= how fold-eq))
+                (compared b a (= how fold-eq)))]
+      [else none])))
+
+(func inline (or-none [a (@? value)] [b (@? value)]) -> (@? value)
+  (if a a b))
+
+;; A place of a buffer that a known number moves.
+(func (moved-by [p (@? value)] [n (@? value)] [way i64]) -> (@? value)
+  (when-some (p p)
+    (when-some (n n)
+      (when (and (value.held p) (value.known n))
+        (return (place-new (value.held p)
+                           (+ (value.on p) (* way (value.n n))))))))
+  none)
+
+;; A value beside a number that is known: 0 and none are one.
+(func (compared [v (@? value)] [n (@? value)] [equal i32]) -> (@? value)
+  (when-some (v v)
+    (when-some (n n)
+      (when (value.known n)
+        (when (!= (value.n n) 0)
+          (let ([a (asking (if equal how-equal how-differs) v)])
+            (set! (value.y a) n)
+            (return a)))
+        (when (value.one v)
+          (return (number-new (i64 (not equal)))))
+        (return (asking (if equal how-not how-same) v)))))
+  none)
+
+;;; ---------------------------------------------------------------- a core
+
+(func (judged [row (@? instr)] [vars (@ (vec core-var))] [params i32])
+  -> i32
+  (unless own (set! own (arena-new)))
+  (let ([n (vec-count vars)])
+    (set! vars-of vars)
+    (set! var-count n)
+    (set! values-of ((@ (@? value)) (mem-alloc own (shl (+ n 1) 2))))
+    (set! var-stamps ((@ i32) (mem-alloc own (shl (+ n 1) 2))))
+    (memory.fill (sure values-of) 0 (shl n 2))
+    (memory.fill (sure var-stamps) 0 (shl n 2)))
+  (set! changes none)
+  (set! globals none)
+  (set! arounds none)
+  (set! asked none)
+  (set! gone 0)
+  (set! made 0)
+  (set! stamps 0)
+  (set! bad 0)
+  ;; what the function is given
+  (for (x 0 params)
+    (set! (word (sure values-of) x) (value-new)))
+  (drop (judge-row row))
+  (set! vars-of none)
+  (arena-reset! (sure own))
+  bad)
+
+(roots (judge-roots!)
+  vars-of)

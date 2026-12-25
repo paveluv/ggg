@@ -36,7 +36,8 @@
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
           (schwa defs)
-          (schwa macro) (schwa expand) (schwa link) (schwa shade))
+          (schwa macro) (schwa expand) (schwa write) (schwa link)
+          (schwa shade))
   (export build-roots! build-file check-file! check-rest! compiler-begin!
           session-lib import!
           import-named library-file header-layer! export! load-library!
@@ -225,34 +226,34 @@
         [atom (form-atom name)]
         [old (lib-ref c-lib atom)])
     (unless
-      (and (is? fn old) (fn.hooked (sure-is fn old)))
+      (and (is? fn old) (fn.hooked old))
       (let ([help (meant name wants-hook none)])
         (fail-at c-path line
                  (string-of (str (form-name (sure c-forms) name))
                             " is not a hook"
                             (str (if (or old (str-len help)) help
                                      ": nothing declares it"))))))
-    (unless (and (= params (fn.params (sure-is fn old)))
+    (unless (and (= params (fn.params old))
                  (same-types? ((@ i32) types)
-                              ((@ i32) (fn.param-types (sure-is fn old)))
+                              ((@ i32) (fn.param-types old))
                               params)
-                 (= result (fn.result (sure-is fn old))))
+                 (= result (fn.result old)))
       (fail-at c-path line
                (string-of (str (form-name (sure c-forms) name))
                           " doesn't have its hook's signature")))
-    (when (and (lib.uninterruptible (sure (fn.lib (sure-is fn old))))
+    (when (and (lib.uninterruptible (sure (fn.lib old)))
                (not (lib.uninterruptible (sure c-lib))))
       (fail-at c-path line
                (string-of (str (form-name (sure c-forms) name))
                           " is a hook of "
-                          (str (lib-label (fn.lib (sure-is fn old))))
+                          (str (lib-label (fn.lib old)))
                           ", which is uninterruptible, and "
                           (str (lib-label c-lib)) " isn't")))
     (use! (i32 old))
     (cond
       ;; a hook of the session's own is defined again, as any name of
       ;; the session's is, and is a hook still
-      [(and c-session-defs (= (fn.lib (sure-is fn old)) (sure c-lib)))
+      [(and c-session-defs (= (fn.lib old) (sure c-lib)))
        (let ([f (fn-new atom line params names types result (i32 rest))])
          (set! (fn.hooked f) 1)
          (implementing! 1)
@@ -263,53 +264,53 @@
       ;; place in its table, which the sessions below it have too, but
       ;; those that give one of their own. The hook stays as it is for
       ;; the rest. A body that a library gave is the hook's in all.
-      [(and c-lib (lib.above (sure c-lib))
-            (!= (lib-session (fn.lib (sure-is fn old))) c-lib))
-       (when (and (= (fn.hook (sure-is fn old)) 0)
-                  (= (lib-session (fn.body-lib (sure-is fn old))) none))
+      [(and c-lib (lib.above c-lib)
+            (!= (lib-session (fn.lib old)) c-lib))
+       (when (and (= (fn.hook old) 0)
+                  (= (lib-session (fn.body-lib old)) none))
          (fail-at c-path line
                   (string-of "the hook " (str (form-name (sure c-forms) name))
                              " has its body already, from "
                              (str (lib-label
-                                   (fn.body-lib (sure-is fn old)))))))
+                                   (fn.body-lib old))))))
        (let ([f (fn-new atom line params names types result (i32 rest))])
          (set! (fn.hooked f) 1)
-         (set! (fn.slot f) (fn-slot! (sure-is fn old)))
+         (set! (fn.slot f) (fn-slot! old))
          (implementing! 1)
          (own-body! 1)
          (lib-define! atom f line)
          (own-body! 0)
          (implementing! 0))]
-      [(= (fn.hook (sure-is fn old)) 0)
+      [(= (fn.hook old) 0)
        (fail-at c-path line
                 (string-of "the hook " (str (form-name (sure c-forms) name))
                            " has its body already, from "
-                           (str (lib-label (fn.body-lib (sure-is fn old))))))]
+                           (str (lib-label (fn.body-lib old)))))]
       [else
-       (set! (fn.param-names (sure-is fn old)) names)
-       (set! (fn.body (sure-is fn old)) (i32 rest))
-       (set! (fn.body-lib (sure-is fn old)) (sure c-lib))
-       (set! (fn.line (sure-is fn old)) line)
-       (set! (fn.seq (sure-is fn old)) (next-seq!))
-       (set! (fn.written (sure-is fn old)) (fn.seq (sure-is fn old)))
-       (set! (fn.hook (sure-is fn old)) 0)
-       (set! (fn.empty (sure-is fn old)) 0)
+       (set! (fn.param-names old) names)
+       (set! (fn.body old) (i32 rest))
+       (set! (fn.body-lib old) (sure c-lib))
+       (set! (fn.line old) line)
+       (set! (fn.seq old) (next-seq!))
+       (set! (fn.written old) (fn.seq old))
+       (set! (fn.hook old) 0)
+       (set! (fn.empty old) 0)
        ;; and it is built of this body, and takes its place in the
        ;; table again: in a session, the hook's own library may have
        ;; been built already, with the hook's default. That piece is
        ;; its home no more: a piece made before this body's, of a
        ;; library loaded with this one, would put the default back in
        ;; the table from there
-       (set! (def.home (sure-is fn old)) none)
-       (set! (fn.placed (sure-is fn old)) 0)
-       (set! (fn.expanded (sure-is fn old)) 0)
-       (set! (fn.code (sure-is fn old)) 0)
-       (vec-shorten! (fn.locals (sure-is fn old)) 0)
+       (set! (def.home old) none)
+       (set! (fn.placed old) 0)
+       (set! (fn.expanded old) 0)
+       (set! (fn.code old) 0)
+       (vec-shorten! (fn.locals old) 0)
        ;; of the unit that is defined, if a file's is noted: the impl's,
        ;; which knows the one that declared the hook
        (when units-noted
-         (let ([f (sure-is fn old)]
-               [was ((@? unit) (def.unit (sure-is fn old)))])
+         (let ([f (@ fn) old]
+               [was ((@? unit) (def.unit old))])
            (note-unit! f)
            (when-some (u ((@? unit) (def.unit f)))
              (unless (= u was) (set! (unit.hook u) was)))))])))
@@ -560,7 +561,7 @@
 ;; (interruptible) says that the module's code can be stopped, and made
 ;; to wait, from outside it: wherever the code may go round it looks at
 ;; a word of its memory, which another thread raises, and then asks the
-;; host what is wanted (expand.schwa). A module that doesn't say so has
+;; host what is wanted (write.schwa). A module that doesn't say so has
 ;; none of that in it, and stops when it means to. A library may say
 ;; it, and a module that holds the library is of that kind.
 (func (define-interruptible! [form (@? form)] [line i32])
@@ -730,9 +731,9 @@
                              ": what it names are to be functions of "
                              (str (lib-label lib)))))
           (let ([(options across down deep) (shader-more k)])
-            (shade-into! (sure target) (i32 all) k
+            (shade-into! target (i32 all) k
                          (atom-str (sure c-atoms) name)
-                         (sure-is fn f) ((@? fn) (i32 g))
+                         f ((@? fn) (i32 g))
                          ((@? form) options)
                          across down deep)))
         (vec-push-i32! (sure spans) (text-size all))))
@@ -757,14 +758,14 @@
                (lib-ref c-lib (form-atom name))
                none)])
     (unless
-      (and (is? fn d) (= (fn.params (sure-is fn d)) 0)
-           (= (fn.result (sure-is fn d)) 0))
+      (and (is? fn d) (= (fn.params d) 0)
+           (= (fn.result d) 0))
       (fail-at c-path line
                (string-of "a start is a function that takes nothing and "
                           "returns nothing")))
     (when start-fn
       (fail-at c-path line "the module has a start already"))
-    (start-fn! (sure-is fn d))))
+    (start-fn! d)))
 
 ;; (test name form ...) defines a test: a function that the host is
 ;; given as test:name, which returns 0 if every check in it holds, and
@@ -935,8 +936,8 @@
     (let ([at (whole-now (form-car (form-cdr (form-cdr form)))
                          "a place in a table" line)]
           [fns (functions-named names line)]
-          [p (vec-push! (tabledef.filled (sure-is tabledef t)))])
-      (unless (= (tabledef.type (sure-is tabledef t)) t-funcref)
+          [p (vec-push! (tabledef.filled t))])
+      (unless (= (tabledef.type t) t-funcref)
         (fail-at c-path line "the table doesn't hold functions"))
       (when (< at 0)
         (fail-at c-path line "a place in a table is a whole number"))
@@ -1101,7 +1102,7 @@
       (when parent
         (for (i 0 (vec-count (structdef.fields (sure-is structdef parent))))
           (vec-push-i32! (structdef.fields d)
-                         (vec-i32 (structdef.fields (sure-is structdef parent))
+                         (vec-i32 (structdef.fields parent)
                                   i))))
       (while f
         (unless (and (= (form-kind (form-car f)) kind-pair)
@@ -1243,7 +1244,6 @@
     (try
       (let ([(n type) (const-typed value)])
         (set! (konst.type k) type)
-        (set! (konst.held k) (node.held n))
         (set! (konst.value k) (node.value n))
         (set! (konst.what k)
               (cond [(not (lit? n)) what-string]
@@ -1383,10 +1383,10 @@
         (fail-at c-path line
                  (string-of "what static-assert tests can't wait for "
                             "memory to be placed"))))
-    (when (and (lit? (sure n)) (if (node.whole (sure n))
-                                   (= (node.value (sure n)) 0)
-                                   (= (f64.reinterpret_i64
-                                       (node.value (sure n))) 0.0)))
+    (when (and (lit? n) (if (node.whole n)
+                            (= (node.value n) 0)
+                            (= (f64.reinterpret_i64
+                                (node.value n)) 0.0)))
       (fail-at c-path line
                (if (= (form-kind message) kind-string)
                    (form-str message)
@@ -1509,7 +1509,7 @@
     (if-some (l l)
       (then (set! (def.line l) line))
       (else (set! l (layout-new (form-atom name) line))))
-    (set! (layout-def.takes (sure l)) takes)
+    (set! (layout-def.takes l) takes)
     ;; (sub other), before the fields: the layout that this one begins
     ;; as. It has the other's fields by its own name too, fn.kind of
     ;; def.kind, each the field that the other's is, of a record of
@@ -1524,8 +1524,8 @@
                    (lib-ref c-lib (form-atom (form-car (form-cdr says))))
                    none)])
         (unless (and (is? layout-def b)
-                     (not (layout-promised? (sure-is layout-def b)))
-                     (= (layout-def.takes (sure-is layout-def b)) 0))
+                     (not (layout-promised? b))
+                     (= (layout-def.takes b) 0))
           (fail-at c-path line
                    (string-of (str (short-form says))
                               " is not (sub layout)")))
@@ -1534,27 +1534,27 @@
                    "a layout that takes types begins as no other does"))
         ;; a family is closed by its sum: what begins as it does is one
         ;; of the kinds that it says
-        (when (and (layout-def.sum (sure-is layout-def b))
+        (when (and (layout-def.sum b)
                    ;; but for one that a session defines again
-                   (not (kind-again? (sure-is layout-def b)
+                   (not (kind-again? b
                                      (form-atom name))))
           (fail-at c-path line
                    (string-of
-                    (str (atom-str (sure c-atoms) (def.atom (sure b))))
+                    (str (atom-str (sure c-atoms) (def.atom b)))
                               " is one of the layouts that its sum-layout "
                               "says, and " (str (form-name (sure c-forms) name))
                               " is none of them")))
         (use! (i32 b))
-        (set! (layout-def.base (sure l)) (sure-is layout-def b))
-        (set! (layout-def.next-sub (sure l))
-              (layout-def.subs (sure-is layout-def b)))
-        (set! (layout-def.subs (sure-is layout-def b)) l)
-        (let ([names (layout-def.names (sure-is layout-def b))]
+        (set! (layout-def.base l) b)
+        (set! (layout-def.next-sub l)
+              (layout-def.subs b))
+        (set! (layout-def.subs b) l)
+        (let ([names (layout-def.names b)]
               [skip
-               (+ 1 (str-len (atom-str (sure c-atoms) (def.atom (sure b)))))])
+               (+ 1 (str-len (atom-str (sure c-atoms) (def.atom b))))])
           (for (i 0 (vec-count names))
             (let
-              ([theirs ((@ field) (map-get (lib.defs (sure (def.lib (sure b))))
+              ([theirs ((@ field) (map-get (lib.defs (sure (def.lib b)))
                                            (vec-i32 names i)
                                            0))]
                [said (atom-str (sure c-atoms) (vec-i32 names i))]
@@ -1562,7 +1562,7 @@
                                 (- (str-len said) skip))]
                [who (name-atom (dotted (form-name (sure c-forms) name) field
                                        0))])
-              (vec-push-i32! (layout-def.names (sure l)) who)
+              (vec-push-i32! (layout-def.names l) who)
               (lib-define! who
                            (field-new who line (field.offset theirs)
                                       (field.load theirs)
@@ -1571,8 +1571,8 @@
                                       (field.gives theirs)
                                       (field.count theirs))
                            line))))
-        (set! at (layout-def.size (sure-is layout-def b)))
-        (set! most (layout-def.align (sure-is layout-def b)))
+        (set! at (layout-def.size b))
+        (set! most (layout-def.align b))
         (set! fields (form-cdr fields))))
     (any-names! ((@? any-row) takes))
     (layout-in-hand! (i32 l))
@@ -1621,7 +1621,7 @@
                                      "more than memory has room for: this "
                                      "is " (int (i32 n)))))
                (set! at (* to (/u (+ at (- to 1)) to)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
                                            (i32 n))
                             line)
@@ -1631,7 +1631,7 @@
             [(place-named type)
              (let ([t (at-kept (place-named type))])
                (set! at (* 4 (/u (+ at 3) 4)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who
                             (field-new who line at op-i32.load op-i32.store
                                        t (i32 l) (at-of 0 0 4 t 0) -1)
@@ -1647,11 +1647,11 @@
                  (fail-at c-path line
                           "a record has no room for records of its own"))
                (set! at (* to (/u (+ at (- to 1)) to)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
                                            -1)
                             line)
-               (inc! at (layout-def.size (sure in)))
+               (inc! at (layout-def.size in))
                (set! most (max most to)))]
             [(= (form-kind type) kind-pair)
              (no-type type
@@ -1660,12 +1660,12 @@
              (let ([in (layout-named type)]
                    [to (layout-def.align (sure-is layout-def in))])
                (set! at (* to (/u (+ at (- to 1)) to)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who
                             (field-new who line at -1 -1 t-i32 (i32 l)
                                        (at-of (i32 in) 0 0 0 0) -1)
                             line)
-               (inc! at (layout-def.size (sure-is layout-def in)))
+               (inc! at (layout-def.size in))
                (set! most (max most to)))]
             [else
              (when (and (= (form-kind type) kind-symbol)
@@ -1678,7 +1678,7 @@
              (let ([word (kind-word type)]
                    [(size vt load store) (field-kind type word line)])
                (set! at (* size (/u (+ at (- size 1)) size)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
+               (vec-push-i32! (layout-def.names l) who)
                (lib-define! who
                             (field-new who line at load store vt (i32 l)
                                        (at-of 0 word size 0 0) -1)
@@ -1695,17 +1695,17 @@
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
     (any-names! none)
-    (set! (layout-def.size (sure l)) (* most (/u (+ at (- most 1)) most)))
-    (set! (layout-def.align (sure l)) most)
+    (set! (layout-def.size l) (* most (/u (+ at (- most 1)) most)))
+    (set! (layout-def.align l) most)
     (let ([was ((@? def)
                 (map-get (lib.defs (sure c-lib)) (form-atom name) 0))])
-      (lib-define! (form-atom name) (sure l) line)
+      (lib-define! (form-atom name) l line)
       (when-some (was was)
         (let ([now (lib-ref c-lib (form-atom name))]
-              [names (layout-def.names (sure l))])
+              [names (layout-def.names l)])
           (when (= now l)
             (forget-derived! was names)
-            (when-is (was layout-def was) (sum-taken! was (sure l))))
+            (when-is (was layout-def was) (sum-taken! was l)))
           ;; in a session a field that is as it was stays, and so may
           ;; the layout: each field is of the layout that is kept
           (for (i 0 (vec-count names))
@@ -1854,28 +1854,28 @@
           ;; every kind's numbers, in a row
           [all (vec-of c-who i32)])
       (unless (and (is? layout-def family)
-                   (not (layout-promised? (sure-is layout-def family)))
-                   (= (layout-def.takes (sure-is layout-def family)) 0))
+                   (not (layout-promised? family))
+                   (= (layout-def.takes family) 0))
         (fail-at c-path line (string-of (str said) " is not a layout")))
-      (unless (= (def.lib (sure family)) (sure c-lib))
+      (unless (= (def.lib family) (sure c-lib))
         (fail-at c-path line
                  (string-of (str said) " is a layout of "
-                            (str (lib-label (def.lib (sure family))))
+                            (str (lib-label (def.lib family)))
                             ", and what it is one of is said there")))
       (when c-session-defs
         (use! (i32 family))
-        (set! was (sum-parted! (sure-is layout-def family))))
-      (when (layout-def.sum (sure-is layout-def family))
+        (set! was (sum-parted! family)))
+      (when (layout-def.sum family)
         (fail-at c-path line
                  (string-of (str said) " has a sum-layout already")))
-      (when (layout-def.family (sure-is layout-def family))
+      (when (layout-def.family family)
         (fail-at c-path line
                  (string-of (str said) " is one of "
                             (str (atom-str (sure c-atoms)
                                            (def.atom
                                             (sure
                                              (layout-def.family
-                                              (sure-is layout-def family))))))
+                                              family)))))
                             "'s layouts, and no family of its own")))
       (let ([k (form-cdr rest)])
         (while k
@@ -1890,8 +1890,8 @@
                            1)]
                 [numbers (mem-alloc c-who (max 4 (shl count 2)))])
             (unless (and (is? layout-def kind)
-                         (not (layout-promised? (sure-is layout-def kind)))
-                         (= (layout-def.takes (sure-is layout-def kind)) 0))
+                         (not (layout-promised? kind))
+                         (= (layout-def.takes kind) 0))
               (fail-at c-path line
                        (string-of (str named) " is not a layout")))
             (use! (i32 kind))
@@ -1899,17 +1899,17 @@
               (fail-at c-path line
                        (string-of (str said) " is the family, and none of "
                                   "its own kinds")))
-            (when (layout-def.family (sure-is layout-def kind))
+            (when (layout-def.family kind)
               (fail-at c-path line
                        (string-of (str named) " is one of "
                                   (str (atom-str
                                         (sure c-atoms)
                                         (def.atom
                                          (sure (layout-def.family
-                                                (sure-is layout-def kind))))))
+                                                kind)))))
                                   "'s layouts already: a layout is of one "
                                   "sum-layout")))
-            (when (layout-def.sum (sure-is layout-def kind))
+            (when (layout-def.sum kind)
               (fail-at c-path line
                        (string-of (str named) " is a family, and no kind "
                                   "of another")))
@@ -1921,7 +1921,7 @@
                     (set! ks (form-cdr ks))))
                 (i32.store ((@ i32) numbers) (kind-key key line)))
             (let ([row (vec-push! (sum-def.kinds s))])
-              (set! (sum-kind.kind row) (sure-is layout-def kind))
+              (set! (sum-kind.kind row) kind)
               (set! (sum-kind.count row) count)
               (set! (sum-kind.numbers row) ((@ i32) numbers)))
             (for (i 0 count)
@@ -1949,7 +1949,7 @@
                                   " is of two kinds")))))
         ;; what begins as the family does is one of its kinds: the
         ;; first that was defined and is none is said
-        (let ([sub (layout-def.subs (sure-is layout-def family))]
+        (let ([sub (layout-def.subs family)]
               [lacks (@? layout-def) none])
           (while-some (at sub (layout-def.next-sub at))
             (let ([found 0])
@@ -1979,26 +1979,26 @@
               [result
                (form-cons (sure c-forms) (form-symbol (sure c-forms) w-->)
                           (form-cons (sure c-forms)
-                                     (form-symbol (sure c-forms) w-i32)
+                                     (form-symbol c-forms w-i32)
                                      body line)
                           line)])
           (define-func!
             (form-cons (sure c-forms) (form-symbol (sure c-forms) w-func)
                        (form-cons (sure c-forms)
-                                  (form-symbol (sure c-forms) w-inline)
+                                  (form-symbol c-forms w-inline)
                                   (form-cons (sure c-forms) named result line)
                                   line)
                        line)
             line)
           (set! (sum-def.teller s) (i32 (lib-ref c-lib teller))))
-        (set! (layout-def.sum (sure-is layout-def family)) s)
+        (set! (layout-def.sum family) s)
         (for (i 0 m)
           (set! (layout-def.family (sum-kind.kind (vec-at kinds i)))
-                (sure-is layout-def family)))
+                family))
         (when-some (was was)
           (unless (same-sum? was s)
-            (sum-changed! (sure-is layout-def family) was)
-            (sum-changed! (sure-is layout-def family) s)))))))
+            (sum-changed! family was)
+            (sum-changed! family s)))))))
 
 ;; Returns what a field's type names, or none. The layout is made of it:
 ;; a session makes the layout again when that is given again.
@@ -2015,8 +2015,8 @@
     [(= (form-kind type) kind-symbol)
      (let ([d (field-names (sure type))])
        (if (and (is? alias-def d)
-                (at-type? (alias-def.type (sure-is alias-def d))))
-           (alias-def.type (sure-is alias-def d))
+                (at-type? (alias-def.type d)))
+           (alias-def.type d)
            0))]
     [else 0]))
 
@@ -2082,13 +2082,13 @@
                                      (str+ ": is the library that defines "
                                            "it imported?")))))))
     (unless
-      (one-of (def.kind (sure d)) def-fn def-global def-tag def-table
+      (one-of (def.kind d) def-fn def-global def-tag def-table
               def-memory)
       (fail-at c-path line
                (string-of "the export \"" (str name) "\" names nothing "
                           "that the host can be given: a function, a "
                           "global, a table, a memory or a tag")))
-    (when (and (= (def.kind (sure d)) def-fn) (fn.anys (sure-is fn d)))
+    (when (and (= (def.kind d) def-fn) (fn.anys (sure-is fn d)))
       (fail-at c-path line
                (string-of
                 (str (atom-str (sure c-atoms) (fn.atom (sure-is fn d))))
@@ -2269,11 +2269,11 @@
              (string-of (str (short-form form)) " is not a definition"
                         (str (meant (form-car form) wants-definition
                                     none)))))
-       (macro-in! (sure m) 200)
+       (macro-in! m 200)
        (let ([depth (form-in! (i32 form))]
              [was written-by-macro]
              [form (form-plain (sure c-forms)
-                               (macro-expand (sure-is macro-def m) form))])
+                               (macro-expand m form))])
          (set! written-by-macro (form-cons (sure c-forms) form was line))
          (define-form! form line)
          (set! written-by-macro was)
@@ -2322,7 +2322,7 @@
     (vec-push-i32! (sure lib-folders) (i32 (text->str none out)))))
 
 (func (folder-count) -> i32
-  (if lib-folders (vec-count (sure lib-folders)) 0))
+  (if lib-folders (vec-count lib-folders) 0))
 
 ;; Returns where the file that a library's name says is in a folder:
 ;; the kth that the compiler was told of, or the working one at -1.
@@ -2454,8 +2454,8 @@
                (string-of (str (lib-label from)) " doesn't export "
                           (str (form-said name)))))
     (vec-push-i32! listed (form-atom name))
-    (when (one-of (def.kind (sure d)) def-layout def-struct)
-      (let ([names (if (= (def.kind (sure d)) def-layout)
+    (when (one-of (def.kind d) def-layout def-struct)
+      (let ([names (if (= (def.kind d) def-layout)
                        (layout-def.names (sure-is layout-def d))
                        (structdef.names (sure-is structdef d)))])
         (for (i 0 (vec-count names))
@@ -2521,15 +2521,15 @@
                (else none))])
     (cond
       [(not whole)
-       (when (and old (!= old d) (!= (def.lib (sure old)) l)
+       (when (and old (!= old d) (!= (def.lib old) l)
                   (not (map-has? (lib.listed l) atom)))
          (map-remove! (lib.scope l) atom))
        (map-remove! (lib.both l) atom)
        0]
       [(map-has? (lib.both l) atom) 1]
       [(map-has? (lib.own l) atom) (not (hook? d))]
-      [(or (= old none) (= old d) (= (def.lib (sure old)) l)
-           (lent? l atom (sure old)))
+      [(or (= old none) (= old d) (= (def.lib old) l)
+           (lent? l atom old))
        0]
       [else
        (unless (map-has? (lib.listed l) atom)
@@ -2549,14 +2549,14 @@
         [d (if-some (g given) (then (open-now g)) (else none))])
     (cond
       ;; what a session has on loan, and imports, is its own from then on
-      [(and (= old d) (or (= old none) (not (lent? (sure l) atom (sure old)))))
+      [(and (= old d) (or (= old none) (not (lent? (sure l) atom old))))
        (nop)]
-      [(and old (!= old d) (not (and (lent? (sure l) atom (sure old))
-                                     (unlend! (sure l) (sure old)))))
+      [(and old (!= old d) (not (and (lent? (sure l) atom old)
+                                     (unlend! l old))))
        (fail-at c-path line
                 (string-of (str (atom-str (sure c-atoms) atom))
                            " comes from both "
-                           (str (lib-label (def.lib (sure old)))) " and "
+                           (str (lib-label (def.lib old))) " and "
                            (str (lib-label (def.lib (sure d))))))]
       [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
 
@@ -2592,7 +2592,7 @@
             [old (lib-ref l (prefixed prefix (map-key-at table i)))])
         (when (and (wanted? kind listed atom)
                    old (!= old ((@? def) (map-value-at table i)))
-                   (not (lent? l (prefixed prefix atom) (sure old)))
+                   (not (lent? l (prefixed prefix atom) old))
                    (or (< clash 0)
                        (name<? atom (map-key-at table clash))))
           (set! clash i)))
@@ -2637,7 +2637,7 @@
                      (not (gives-way? l atom d whole)))
             (vec-push-i32! names i)
             (let ([old (lib-ref l atom)])
-              (when (and old (!= old d) (not (lent? l atom (sure old)))
+              (when (and old (!= old d) (not (lent? l atom old))
                          (or (< clash 0)
                              (name<? atom (map-key-at table clash))))
                 (set! clash i)))))
@@ -2772,8 +2772,8 @@
                           ", which it neither defines nor imports"
                           (str (meant name wants-any none)))))
     (map-put! (lib.exports l) (form-atom name) (i32 d))
-    (when (one-of (def.kind (sure d)) def-layout def-struct)
-      (let ([names (if (= (def.kind (sure d)) def-layout)
+    (when (one-of (def.kind d) def-layout def-struct)
+      (let ([names (if (= (def.kind d) def-layout)
                        (layout-def.names (sure-is layout-def d))
                        (structdef.names (sure-is structdef d)))])
         (for (i 0 (vec-count names))
@@ -2835,7 +2835,7 @@
     (let ([name (form-car (form-cdr header))]
           [clauses (form-cdr (form-cdr header))]
           [named (library-path name)])
-      (unless (and named (in-a-folder? (sure named) path))
+      (unless (and named (in-a-folder? named path))
         (fail-at path line (elsewhere-text name named path)))
       (let ([l (lib-new (i32 name) path
                         (= (form-atom (form-car header)) w-module))])
@@ -2880,7 +2880,7 @@
         ;; a layout that a field named a place of, and nothing defined
         ;; but a definition that a mistake left out
         (let ([p (promised-layout 0 1)])
-          (while (and p (refused? (def.atom (sure p))))
+          (while (and p (refused? (def.atom p)))
             (set! p (promised-layout 0 1)))
           (when-some (p p)
             (fail-at path (def.line p)
@@ -2920,7 +2920,7 @@
       (fail-at c-path line
                (string-of (str (form-said name)) " names no library")))
     (for (k -1 (folder-count))
-      (let ([path (in-folder k (sure named))])
+      (let ([path (in-folder k named)])
         (when-some (l (open-of (lib-session c-lib) path 1))
           (unless (lib.ready l)
             (fail-at c-path line
@@ -2939,8 +2939,8 @@
               (return l))))
         (let ([source (file-string c-who path)])
           (when source
-            (return (load-source! path (sure source)))))))
-    (fail-at c-path line (no-library name (sure named)))))
+            (return (load-source! path source))))))
+    (fail-at c-path line (no-library name named))))
 
 ;; Returns where the file of the library or the module that a name
 ;; names is, and its text: the first there is of the folders, the
@@ -2951,10 +2951,10 @@
       (fail-at c-path line
                (string-of (str (form-said name)) " names no library")))
     (for (k -1 (folder-count))
-      (let ([path (in-folder k (sure named))])
+      (let ([path (in-folder k named)])
         (when-some (source (file-string c-who path))
           (return (values path source)))))
-    (fail-at c-path line (no-library name (sure named)))))
+    (fail-at c-path line (no-library name named))))
 
 ;; Loads schwa's own macros, the ones that are written in schwa, and
 ;; gives their names to every library.
@@ -2962,7 +2962,7 @@
   (let
     ([name (form-cons (sure c-forms) (form-symbol-named (sure c-forms) "meta")
                       (form-cons (sure c-forms)
-                                 (form-symbol-named (sure c-forms) "prelude")
+                                 (form-symbol-named c-forms "prelude")
                                  none 0)
                       0)]
      [exports (lib.exports (load-library! name 0))]
@@ -3054,10 +3054,37 @@
       (when (>= (vec-count (sure said)) (* said-most 2))
         (throw stopped)))))
 
+;; Whether a function that was being written out where it is called has
+;; a mistake by itself, which is said then, of it: the caller's mistake
+;; is that one. It is not asked of one that was expanded already, nor of
+;; one for any type, which has no types by itself.
+(func (said-alone! [f (@ fn)]) -> i32
+  (when (or (fn.expanded f) (only-written-out? f)) (return 0))
+  ;; what was being expanded, which is asked for if it is the caller's
+  (let ([forms (sure cur-forms)]
+        [n (vec-count cur-forms)]
+        [were ((@ i32) (mem-alloc c-who (max 4 (shl n 2))))])
+    (for (i 0 n)
+      (set! (^ (+ were i)) (vec-i32 forms i)))
+    (try
+      (expand-fn! f)
+      (catch (for-another) (nop))
+      (catch (mistake message path line)
+        (said! ((@? form) (fn.body f)) f (* (def.seq f) 2) message path line)
+        (return 1)))
+    (vec-shorten! (sure cur-forms) 0)
+    (for (i 0 n)
+      (vec-push-i32! (sure cur-forms) (^ (+ were i))))
+    0))
+
 ;; The same, of a function that was being expanded: the innermost there
 ;; was, or else `f`, or none; and puts the expander at rest.
 (func (said-in-fn! [f (@? fn)] [message (@ str)] [path (@? str)]
                    [line i32])
+  (when-some (w (writing-out))
+    (when (said-alone! w)
+      (ex-rest!)
+      (return)))
   (let ([g (if cur-fn cur-fn f)])
     (if-some (g g)
       (then (said! ((@? form) (fn.body g)) g (* (def.seq g) 2) message
@@ -3152,7 +3179,7 @@
 (func (mistakes-text [message (@? str)] [path (@? str)] [line i32])
   -> (@ str)
   (let ([out (text-of none)]
-        [kept (if said (vec-count (sure said)) 0)])
+        [kept (if said (vec-count said) 0)])
     (for (i 2 kept 2)
       (let ([j i]
             [at (vec-i32 (sure said) i)]
@@ -3183,7 +3210,7 @@
     (when (= source none)
       (fail (string-of (str path) " can't be read")))
     (compiler-begin! who)
-    (load-source! path (sure source))))
+    (load-source! path source)))
 
 (func (build-file [who (@? arena)] [path (@ str)]) -> (@ wasm-module)
   (let ([top (file-loaded! who path)])
@@ -3241,9 +3268,9 @@
         (while (>= i 0)
           (let ([d ((@ def) (map-value-at defs i))])
             (when (and (= (def.kind d) def-fn) (fn.body (sure-is fn d))
-                       (= (fn.expanded (sure-is fn d)) 0)
-                       (= (fn.module (sure-is fn d)) none)
-                       (= (fn.gpu (sure-is fn d)) 0))
+                       (= (fn.expanded d) 0)
+                       (= (fn.module d) none)
+                       (= (fn.gpu d) 0))
               (vec-push-i32! rest (i32 d))))
           (set! i (map-next defs (+ i 1))))))
     ;; in the order they were defined, so that the first mistake said

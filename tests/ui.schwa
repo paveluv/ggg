@@ -260,7 +260,7 @@
 (test words
   (theme!)
   (set! field (text-of none))
-  (text-is! (sure field) "one two three")
+  (text-is! field "one two three")
   (ui-focus! 20)
   (draw-field)
   (key! key-home 0)
@@ -284,7 +284,7 @@
 (test german
   (theme!)
   (set! field (text-of none))
-  (text-is! (sure field) "„Grüße aus Köln“ – fertig")
+  (text-is! field "„Grüße aus Köln“ – fertig")
   (ui-focus! 20)
   (draw-field)
   (key! key-home 0)
@@ -323,7 +323,7 @@
 (test tags
   (theme!)
   (set! tags (text-of none))
-  (text-is! (sure tags) "red")
+  (text-is! tags "red")
   (ui-focus! (ui-id 30 1))
   (draw-tags)
   (let ([(bytes n) (str-span "blue,")])

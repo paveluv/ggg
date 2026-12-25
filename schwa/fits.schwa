@@ -28,7 +28,7 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
-          (schwa shade) (schwa expand))
+          (schwa shade) (schwa expand) (schwa write))
   (export fit-of fit-shading-of fit-both fit-shader fit-cpu fit-neither
           fit-says!))
 
@@ -92,7 +92,7 @@
        (let ([m (memory-of i)])
          (cond
            [(= m none) (cause! causes cause-own-memory 0)]
-           [(memdef.gpu (sure m))
+           [(memdef.gpu m)
             (cause! causes cause-shader-memory (i32 m))
             (unless (shader-writes? i) (cause! causes cause-instr op))]
            [else (cause! causes cause-memory (i32 m))]))]
@@ -252,8 +252,8 @@
         [more 0]
         [instrs 0])
     (when (= causes none) (return))
-    (for (k 0 (vec-count (sure causes)))
-      (let ([c (vec-at (sure causes) k)])
+    (for (k 0 (vec-count causes))
+      (let ([c (vec-at causes k)])
         (when (and (= (of-a-shader? (cause.kind c)) (!= shaders 0))
                    (!= (cause.kind c) cause-instr))
           (cond
@@ -269,8 +269,8 @@
       (text-str! out " more"))
     (set! more 0)
     (when (= shaders 0)
-      (for (k 0 (vec-count (sure causes)))
-        (let ([c (vec-at (sure causes) k)])
+      (for (k 0 (vec-count causes))
+        (let ([c (vec-at causes k)])
           (when (= (cause.kind c) cause-instr)
             (cond
               [(< instrs 3)

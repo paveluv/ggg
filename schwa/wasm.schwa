@@ -194,7 +194,7 @@
 ;;; one that reads a variable may be a read of a let's variable that
 ;;; borrowed that one: then `other` is what the borrower is known by,
 ;;; less than 0, and the first such has in `count` how many read it,
-;;; and in `b` when the borrower was last set (expand.schwa,
+;;; and in `b` when the borrower was last set (write.schwa,
 ;;; number-read). Nothing reads those of an instruction of either shape
 ;;; afterwards.
 ;;;
@@ -209,9 +209,12 @@
   [args (@? instr)] [body (@? instr)]
   [other i32] [count i32]
   [a i64] [b i64]
-  [type i32])                           ; of a vector that it leaves, the
+  [type i32]                            ; of a vector that it leaves, the
                                         ; lanes that the compiler knows
                                         ; it by: a type of schwa's, or 0
+  [goals i32])                          ; what the judge is asked of the
+                                        ; value that it leaves, while it is
+                                        ; core (core.schwa)
 
 (func (instr-new [who (@? arena)] [op i32]) -> (@ instr)
   (let ([i (mem-new who instr)])

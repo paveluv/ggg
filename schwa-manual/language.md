@@ -114,7 +114,7 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
   where the first is, or a layout defined before, which reads as the
   place of the record in it: `(layout seg [a pt] [b pt])`, `(pt.y (seg.b
   p))`; or a name that `(alias paint i64)` gives to one of these. A
-  number written out that doesn't fit a narrow field is refused.
+  number that is known not to fit a narrow field is refused.
 - **Hooks.** A library below declares `hook`; one library above gives
   `impl`, with the hook's types said again: one that says others is
   refused. The hooks of an app and of a program are below.
@@ -184,12 +184,14 @@ not. There are no implicit conversions between variables: `(f32 n)`,
   it. `(i32 (/ 7 2))` is 3, as `(i32 x)` of a float is, and as `/` of
   two `i32`s is as the code runs: toward 0.
 - A number from 2^31 up fits an `i32` as its bits, a mask or a color.
-  An operator that takes a sign (`< <= > >= / rem shr min max`) refuses
-  it beside an `i32`, where it would be a negative number: `<u`, `/u`,
-  `rem-u`, `shr-u`, `min-u`, `max-u` take it. Those refuse a negative
-  number only beside another number written out, `(<u -1 5)`. Beside a
-  variable it is taken as its bits: `(<u a -1)` builds.
-- A shift by a literal count is by fewer than the bits there are.
+  An `i32` has no sign of its own, and an operator that takes one (`< <=
+  > >= / rem shr min max`) sees a negative number there: `(< x
+  3000000000)` builds, and compares with -1294967296. `<u`, `/u`,
+  `rem-u`, `shr-u`, `min-u`, `max-u` take no sign. Of two numbers that
+  are both written out there is no `i32` yet, and `(<u -1 5)` is refused.
+- A shift by a count that is known is by fewer than the bits there are,
+  and a division by what is known to be 0 is refused, `(/ x k)` where
+  `k` is 0 as well ([places.md](places.md#what-the-compiler-knows)).
 - `mod` and `%` of other languages are `rem`, which is for whole
   numbers. For floats there is `fmod` in `(ggg math)`.
 - A value that nothing takes is refused among several forms, and `drop`
@@ -300,15 +302,17 @@ So is an operator of two constants of a type, `(+ (i32 2) (i32 3))` or
 `(* (f32x4 1.0 2.0 3.0 4.0) (f32x4 0.5))`: it is the constant that its
 instruction would leave, an f32's as an f32 does, a vector's lane by
 lane (`+ - * /` of lanes of 32 or 64 bits, and the operators on bits).
-Not where the instruction would trap, `(/ (i32 1) (i32 0))`, nor where
-a NaN is in it: those are left to the engine. And a number given to an
+Not where the instruction would trap, as the least `i32` by -1 does, nor
+where a NaN is in it: those are left to the engine. And a number given to an
 inline function is such a constant in its body, up to where the body
 sets that parameter: `(smooth x 0.25 0.75)` has `(- high low)` as 0.5,
-and an `if` or `case` of the parameter is the branch that it takes.
-Not where the module must know a number (`unroll`, `static-assert`, a
-case's keys): an inline function's body is checked alone too, where
-it is given none. Nor what a call leaves: `(+ (f 2) 1)` is an add
-though `f` returns its parameter.
+and an `if` or `case` of the parameter is the branch that it takes. This
+is for the code alone: an inline function's types and its mistakes are
+found once, with nothing known of its calls, and a mistake is said of
+the function and not of who calls it. So the module can't have such a
+number where it must know one (`unroll`, `static-assert`, a case's keys).
+Nor is what a call leaves such a constant: `(+ (f 2) 1)` is an add though
+`f` returns its parameter.
 
 ```scheme
 (static-assert (= (size-of rec) 32) "a record is 32 bytes")

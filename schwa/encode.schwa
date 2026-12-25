@@ -14,7 +14,7 @@
 ;;; In a tree that the compiler made, what an instruction names is not
 ;;; a number yet. A definition is named by its record, whose first word
 ;;; is its number in the module. A block is named by a record too, a
-;;; label (expand.schwa), whose first word the encoder sets as it comes
+;;; label (core.schwa), whose first word the encoder sets as it comes
 ;;; to the block, to how many blocks are around it there: a jump is
 ;;; written as how many blocks out from itself its block is. A block
 ;;; with no label is no block in the bytes, but its body: nothing can

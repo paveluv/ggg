@@ -1,0 +1,18 @@
+; tests/naming.txt - the programs of tests/mistakes.schwa that are refused
+; as they are written, and taken once a value in them is given a name
+; where it stands (tests/naming.mjs).
+
+; These stay. A number that is written out has no type of its own, and a
+; let gives it one.
+and with no (i32 ...), it is no whole number
+an f32 of a let, where an f64 is meant
+an f32 of a let, in what is worked out with an f64
+an f32 of a let, given for an f64
+an f32 of a let, set to an f64
+an i32 of a let, for a variable that is an i64
+a place moved by a number with a fraction
+
+; This one is to go. A walk with a step sets the variable that it is
+; given, and so does one thing with a variable and another with its
+; value.
+a walk with a step, of a variable of the module's

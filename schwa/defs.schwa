@@ -14,7 +14,8 @@
 (library (schwa defs)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa words) (schwa sweep))
+          (schwa fail) (schwa forms) (schwa wasm) (schwa words)
+          (schwa sweep))
   (export defs-roots! defs-texts! defs-lists!
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref
@@ -31,7 +32,8 @@
    nth-layout nth-word plain-type
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
-   layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
+   layout-begins? layout-up? layout-join at-up? sum-def sum-kind sum-new!
+   kind-of-sum
    any-row types-row at-any at-applied at-like at-args at-var thing-name
    any-names any-names! any-named? any-env any-env! any-bound
    any-bound-of any-missed any-missed! subst-any any-in? names-any?
@@ -60,7 +62,6 @@
    shade-for shade-for! shade-reach shade-sees? shade-body vec-has?
    layout-in-hand layout-in-hand!
    promise-layout! promised-layout layout-promised? promised-since!
-   held-range held-note! held-of
    base-lib
    ;; the table of functions
    c-table-fns fn-slot! table-used table-used! value-taken!
@@ -84,7 +85,8 @@
    libs-end! lib-ended! lib-new words-out!
    range-old! valued valued! c-string-given c-string-for c-string-places
    given-soon always-named slots-ended! slots-count! ended-fn data-old!
-   memory-keep! memory-back! konst-placed!
+   memory-keep! memory-back! memory-placed-now memory-back-to!
+   konst-placed!
    memory-kept memory-kept-now memory-kept!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
@@ -93,7 +95,7 @@
    def-accessor def-aside def-memory
    fn fn-new fn-local answers-for runs-on?
    konst konst-new konst-ready konst-buffer konst-data konst-form
-   konst-busy
+   konst-made konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
@@ -744,8 +746,8 @@
         (let ([out (text-of c-who)]
               [d ((@? def) (ref-def t))])
           (cond
-            [(and d (not (nonnull? t)) (!= (def.kind (sure d)) def-sigref))
-             (text-str! out (atom-str (sure c-atoms) (def.atom (sure d))))]
+            [(and d (not (nonnull? t)) (!= (def.kind d) def-sigref))
+             (text-str! out (atom-str (sure c-atoms) (def.atom d)))]
             [else
              (text-str! out (if (nonnull? t) "(ref " "(ref null "))
              (text-str! out
@@ -849,7 +851,6 @@
   (set! any-names none)
   (set! any-env none)
   (set! c-promised (vec-of who i32))
-  (set! c-held (vec-of who (@ held-range)))
   (set! c-sigrefs (vec-of who i32))
   (set! shared-pages 0)
   (set! interruptible 0)
@@ -1214,10 +1215,10 @@
   [param-sets i32]                      ; the same count for each
                                         ; parameter, a word each, of the
                                         ; code as it was last made
-  [may-set i32]                         ; which of its parameters its
-                                        ; body may set, a bit each, as
-  [asked i32]                           ; it was found when `c-seq` was
-                                        ; this (params-set)
+  [core i32]                            ; what its body means, between the
+                                        ; two parts of the compiler
+                                        ; (core.schwa), of one that is
+                                        ; written out: a list, or 0
   [refs (vec i32)]                      ; the definitions it names
   [anys i32]                            ; the types that it is written
                                         ; for any of, the names of its
@@ -1242,10 +1243,6 @@
   [type i32]                            ; its type's number in the module
   [attended i32]                        ; it looks for the host's
                                         ; attention as it is come into
-  [told i32]                            ; the parameters that its body
-                                        ; was found to set as a call was
-                                        ; written out, a bit each
-                                        ; (written-out)
   ;; in a session
   [hooked i32]                          ; it was declared a hook, filled
                                         ; or not
@@ -1291,9 +1288,11 @@
 ;; A constant: a number or a string that is known as the module is
 ;; built. One that is an address in the memory that is laid out, or is
 ;; made of one, waits until that memory is placed: a buffer of `size`
-;; bytes, data of `size` bytes at `form`, or a form to work out then.
-;; While it is worked out it is busy.
-(consts 0 konst-ready konst-buffer konst-data konst-form konst-busy)
+;; bytes, data of `size` bytes at `form`, or a form to work out then. A
+;; form that is an address is made first, which places nothing: `core` is
+;; the instruction that leaves it. While it is worked out it is busy.
+(consts 0 konst-ready konst-buffer konst-data konst-form konst-made
+        konst-busy)
 
 (def-record konst
   [state i32]
@@ -1310,8 +1309,9 @@
                                         ; says what it is once it is
                                         ; ready: a buffer, data, or a
                                         ; number or a string
-  [held (@? held-range)]                ; of a place, the buffer or data
-                                        ; that it was made of
+  [core (@? instr)]                     ; of an address that is made of
+                                        ; others, the instruction that
+                                        ; leaves it (core.schwa)
   [type i32])                           ; of a place that code has it
                                         ; for, the place's type: a
                                         ; buffer or data that says what
@@ -1562,13 +1562,11 @@
 ;;; function that doesn't build there. What it had placed is then taken
 ;;; back, and is placed again when something else asks for it.
 
-;; How much was laid out, how many pieces of data were placed, and how
-;; many buffers and data were noted, when it was last all kept; the
-;; constants that a statement gave a value, and how many of those had
-;; theirs by then.
+;; How much was laid out, and how many pieces of data were placed, when
+;; it was last all kept; the constants that a statement gave a value, and
+;; how many of those had theirs by then.
 (var kept-top i64 16)
 (var kept-segments i32 0)
-(var kept-held i32 0)
 (var c-placed (@? (vec i32)) none)
 (var kept-placed i32 0)
 
@@ -1581,20 +1579,19 @@
 (func (memory-keep!)
   (set! kept-top static-top)
   (set! kept-segments (vec-count (sure c-segments)))
-  (set! kept-held (vec-count (sure c-held)))
   (set! kept-placed (vec-count (sure c-placed)))
   (set! kept-retaken (vec-count (sure retaken))))
 
 ;; What is kept, noted: what is kept after may have to be taken back
-;; too, if what it was kept for is refused.
-(layout memory-kept [top i64] [segments i32] [held i32] [placed i32]
+;; too, if what it was kept for is refused. Or what is placed, noted, by
+;; whoever takes back what comes after.
+(layout memory-kept [top i64] [segments i32] [placed i32]
   [retaken i32])
 
 (func (memory-kept-now) -> (@ memory-kept)
   (let ([k (mem-new c-who memory-kept)])
     (set! (memory-kept.top k) kept-top)
     (set! (memory-kept.segments k) kept-segments)
-    (set! (memory-kept.held k) kept-held)
     (set! (memory-kept.placed k) kept-placed)
     (set! (memory-kept.retaken k) kept-retaken)
     k))
@@ -1603,43 +1600,66 @@
 (func (memory-kept! [k (@ memory-kept)])
   (set! kept-top (memory-kept.top k))
   (set! kept-segments (memory-kept.segments k))
-  (set! kept-held (memory-kept.held k))
   (set! kept-placed (memory-kept.placed k))
   (set! kept-retaken (memory-kept.retaken k)))
 
-;; Takes back what was placed since: the constants wait as they did.
+;; Returns what is placed now, kept or not.
+(func (memory-placed-now) -> (@ memory-kept)
+  (let ([k (mem-new c-who memory-kept)])
+    (set! (memory-kept.top k) static-top)
+    (set! (memory-kept.segments k) (vec-count (sure c-segments)))
+    (set! (memory-kept.placed k) (vec-count (sure c-placed)))
+    (set! (memory-kept.retaken k) (vec-count (sure retaken)))
+    k))
+
+;; Takes back what was placed since the last that is kept.
 (func (memory-back!)
-  (for (i kept-placed (vec-count (sure c-placed)))
+  (memory-back-to! (memory-kept-now))
+  (vec-shorten! (sure c-placed) 0)
+  (set! kept-placed 0)
+  (vec-shorten! (sure retaken) 0)
+  (set! kept-retaken 0))
+
+;; Takes back what was placed since `to` was: the constants wait as they
+;; did.
+(func (memory-back-to! [to (@ memory-kept)])
+  (for (i (memory-kept.placed to) (vec-count (sure c-placed)))
     (let ([k ((@ konst) (vec-i32 (sure c-placed) i))])
       ;; one that is worked out of a form was made in the hope that it
       ;; needn't wait
       (set! (konst.state k)
-            (if (= (konst.born k) konst-ready) konst-form (konst.born k)))))
-  (vec-shorten! (sure c-placed) 0)
-  (set! kept-placed 0)
+            (cond [(!= (konst.born k) konst-ready) (konst.born k)]
+                  [(konst.core k) konst-made]
+                  [else konst-form]))))
+  (vec-shorten! (sure c-placed) (memory-kept.placed to))
+  ;; most often it was nothing
+  (when (and (= static-top (memory-kept.top to))
+             (= (vec-count (sure c-segments)) (memory-kept.segments to))
+             (= (vec-count (sure retaken)) (memory-kept.retaken to)))
+    (return))
   (for (i 0 (vec-count (sure c-string-places)))
-    (when (>= (i64-u (vec-i32 (sure c-string-places) i)) kept-top)
+    (when (>= (i64-u (vec-i32 (sure c-string-places) i))
+              (memory-kept.top to))
       (set! (vec-i32 (sure c-string-places) i) 0)))
-  (for (i kept-segments (vec-count (sure c-segments)))
+  (for (i (memory-kept.segments to) (vec-count (sure c-segments)))
     (let ([s (segment.string (vec-at (sure c-segments) i))])
       (when (>= s 0)
         (set! (vec-i32 (sure c-string-given) s) 0)
-        (for (k kept-retaken (vec-count (sure retaken)))
+        (for (k (memory-kept.retaken to) (vec-count (sure retaken)))
           (when (= (range.at (vec-at (sure retaken) k))
                    (vec-i32 (sure c-string-places) s))
             (set! (vec-i32 (sure c-string-places) s) 0))))))
-  (vec-shorten! (sure c-segments) kept-segments)
-  (vec-shorten! (sure c-held) kept-held)
-  (set! static-top kept-top)
+  (vec-shorten! (sure c-segments) (memory-kept.segments to))
+  (set! static-top (memory-kept.top to))
   (when (> static-limit 0)
     (for (i (- (vec-count (sure pads)) 1) -1 -1)
-      (when (>= (i64 (range.at (vec-at (sure pads) i))) kept-top)
+      (when (>= (i64 (range.at (vec-at (sure pads) i)))
+                (memory-kept.top to))
         (range-out! (sure pads) i)))
-    (for (i kept-retaken (vec-count (sure retaken)))
+    (for (i (memory-kept.retaken to) (vec-count (sure retaken)))
       (let ([r (vec-at (sure retaken) i)])
         (range-free! (range.at r) (range.size r))))
-    (vec-shorten! (sure retaken) 0)
-    (set! kept-retaken 0)))
+    (vec-shorten! (sure retaken) (memory-kept.retaken to))))
 
 ;; A field of a layout, as the operator that reads it and is a place:
 ;; how far into the record it is; the instructions that read and write
@@ -1674,42 +1694,6 @@
 
 (func (layout-in-hand! [l i32])
   (set! layout-in-hand l))
-
-;; The buffers and the data that say what they hold, once each is
-;; placed: where it begins, how many bytes it is, the type of a place
-;; of what it holds, and its name. A place that is written out, of one
-;; of them, is held to being within it. Each is kept where it was made,
-;; so that a place that is known as the module is built can say which
-;; it was made of (node.held), where two lie side by side.
-(layout held-range [start i32] [bytes i32] [type i32] [atom i32])
-
-(var c-held (@? (vec (@ held-range))) none) ; a vector of them
-
-;; Notes one, and returns it.
-(func (held-note! [start i32] [bytes i32] [type i32] [atom i32])
-  -> (@ held-range)
-  (let ([r (mem-new c-who held-range)])
-    (set! (held-range.start r) start)
-    (set! (held-range.bytes r) bytes)
-    (set! (held-range.type r) type)
-    (set! (held-range.atom r) atom)
-    (vec-add! (sure c-held) r)
-    r))
-
-;; Returns the buffer or data of things of a place's type that an
-;; address is in, or failing that the one that it is just past the
-;; last of; or 0.
-(func (held-of [address i32] [type i32]) -> (@? held-range)
-  (let ([past (@? held-range) none])
-    (for (i 0 (vec-count (sure c-held)))
-      (let ([r (vec-ref (sure c-held) i)]
-            [end (+ (held-range.start r) (held-range.bytes r))])
-        (when (same-at? (held-range.type r) type)
-          (when (and (>=u address (held-range.start r)) (<u address end))
-            (return r))
-          (when (and (= address end) (= past none))
-            (set! past r)))))
-    past))
 
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
@@ -1773,7 +1757,7 @@
 (func (promised-since! [seq i32])
   (for (i 0 (vec-count (sure c-promised)))
     (let ([l ((@? layout-def) (vec-i32 (sure c-promised) i))])
-      (when (and l (> (def.seq (sure l)) seq))
+      (when (and l (> (def.seq l) seq))
         (set! (vec-i32 (sure c-promised) i) 0)))))
 
 ;; Whether a layout is promised still, and has no fields.
@@ -1789,7 +1773,7 @@
     (when (= l none)
       (set! l (layout-new atom cur-line))
       (vec-push-i32! (sure c-promised) (i32 l)))
-    (sure l)))
+    l))
 
 ;; A family's sum: the function that tells, which is the family's
 ;; expression of a place of it, and the kinds in the order written,
@@ -1826,8 +1810,8 @@
   (cond
     [(= k none) 0]
     [(= k f) 1]
-    [else (or (layout-up? (layout-def.base (sure k)) f)
-              (layout-up? (layout-def.family (sure k)) f))]))
+    [else (or (layout-up? (layout-def.base k) f)
+              (layout-up? (layout-def.family k) f))]))
 
 ;; The nearest layout that a place of a k and a place of an f both go
 ;; up to, or none: of two kinds of a family, the family.
@@ -1837,10 +1821,10 @@
     [(= k none) none]
     [(layout-up? f k) k]
     [else
-     (let ([by-base (layout-join (layout-def.base (sure k)) f)])
+     (let ([by-base (layout-join (layout-def.base k) f)])
        (if by-base
            by-base
-           (layout-join (layout-def.family (sure k)) f)))]))
+           (layout-join (layout-def.family k) f)))]))
 
 ;; The type of a place that places of types a and b both go up to,
 ;; which can't be none; or 0.
@@ -2216,7 +2200,7 @@
   (set! shared-pages pages))
 
 ;; Whether the module's code looks, wherever it may go round, at the
-;; word that the host raises to have its attention (expand.schwa).
+;; word that the host raises to have its attention (write.schwa).
 ;; The languages that a module's shaders are written in, for the hosts
 ;; that the module is built for: a bit for each, and 0 for none, and
 ;; then no shader is written. A host says its GPU's language by the
@@ -2329,7 +2313,7 @@
   (set! shaders were))
 
 (func (shader-count) -> i32
-  (if shaders (vec-count (sure shaders)) 0))
+  (if shaders (vec-count shaders) 0))
 
 (func (shader-at [k i32]) -> (i32 i32 i32 i32)
   (let ([s (vec-at (sure shaders) k)])
@@ -2535,7 +2519,7 @@
 ;; Returns the library whose own code is being read.
 (func (base-lib) -> (@? lib)
   (cond [code-lib code-lib]
-        [cur-fn (fn.body-lib (sure cur-fn))]
+        [cur-fn (fn.body-lib cur-fn)]
         [else c-lib]))
 
 ;; Says a mistake in the function being expanded, or in the definition
@@ -2583,7 +2567,7 @@
     (while (and base (vec-i32 forms (- base 1)))
       (dec! base))
     (when cur-fn
-      (text-str! out (atom-str (sure c-atoms) (fn.atom (sure cur-fn))))
+      (text-str! out (atom-str (sure c-atoms) (fn.atom cur-fn)))
       (text-str! out ": "))
     (text-str! out message)
     ;; in which form, and in which around that
@@ -2593,7 +2577,7 @@
       (short-form! out ((@? form) (vec-i32 forms i))))
     ;; the line is the innermost form's that is the definition's own,
     ;; which a long function's mistake is found by
-    (let ([line (if cur-fn (fn.line (sure cur-fn)) cur-line)]
+    (let ([line (if cur-fn (fn.line cur-fn) cur-line)]
           [first line])
       (for (i (- (if (< own-forms 0) depth (min own-forms depth)) 1)
               (- base 1) -1)
@@ -2602,9 +2586,9 @@
                      (> (form-line form) first))
             (set! line (form-line form)))))
       (if cur-fn
-          (fail-at (def-path (sure cur-fn)) line
+          (fail-at (def-path cur-fn) line
                    (text->str c-who out))
-          (fail-at (if code-lib (lib.path (sure code-lib)) c-path) line
+          (fail-at (if code-lib (lib.path code-lib) c-path) line
                    (text->str c-who out))))))
 
 ;;; ---------------------------------------------------------------- names
@@ -2672,8 +2656,8 @@
 ;; imported follows the library as it is defined again.
 (func (open-now [d (@ def)]) -> (@? def)
   (let ([l (def.lib d)])
-    (if (and l (or (lib.owner (sure l)) (lib.again (sure l))))
-        ((@? def) (map-get (lib.defs (sure l)) (def.atom d) 0))
+    (if (and l (or (lib.owner l) (lib.again l)))
+        ((@? def) (map-get (lib.defs l) (def.atom d) 0))
         d)))
 
 ;; Whether a library's definitions are defined again as a session goes:
@@ -2813,7 +2797,7 @@
             ;; once, though it was made of more than one
             (when (and (>= (def.built x) 0) (made-of? x d))
               (unless unlent (return 0))
-              (let ([u (vec-push! (sure unlent))])
+              (let ([u (vec-push! unlent)])
                 (set! (unlent-def.def u) x)
                 (set! (unlent-def.lost u) none)
                 (set! (unlent-def.built u) (def.built x))
@@ -3006,7 +2990,7 @@
 ;; Notes that what is being built looked a definition up.
 (func (use! [d i32])
   (when cur-uses
-    (for (i 0 (vec-count (sure cur-uses)))
+    (for (i 0 (vec-count cur-uses))
       (when (= (vec-i32 (sure cur-uses) i) d) (return)))
     (vec-push-i32! (sure cur-uses) d)))
 
@@ -3122,7 +3106,7 @@
                        ;; a statement defines a name once, as a file
                        ;; does, but for a unit that is built again
                        (and (= c-rerun 0) (not implementing)
-                            (made-now? (sure old)))))
+                            (made-now? old))))
       (fail-at c-path line (string-of (str name) " is defined twice")))
     ;; a name that a session defines has one meaning in all the
     ;; sessions below it, whichever of them has it first: the hook's,
@@ -3142,8 +3126,8 @@
         (fail-at c-path line (below-said name below))))
     (when c-session-defs
       ;; a unit that is built again leaves a name that is another's now
-      (when (and c-rerun old (!= (def.unit (sure old)) c-rerun)
-                 (not (declared-by? (sure old) c-rerun)))
+      (when (and c-rerun old (!= (def.unit old) c-rerun)
+                 (not (declared-by? old c-rerun)))
         (return))
       (case (if old (same-def? (i32 old) (i32 d)) 0)
         ;; as it was: the old one stays, and is as new as this one
@@ -3257,17 +3241,14 @@
   (for (i 0 (atoms-count t))
     (sweep-text! (i32 (atom-str t i)))))
 
-;; The types that there are, and the buffers and data that say what they
-;; hold, are listed to be found: one that nothing else has is taken out.
+;; The types that there are are listed to be found: one that nothing else
+;; has is taken out.
 ;; That is said last of a sweep, when it is known what stays.
 (func (defs-lists!)
   (forget-unkept! (sure c-nths))
   (forget-unkept! (sure c-rows))
   (forget-unkept! (sure c-severals))
-  (forget-unkept! (sure c-sigrefs))
-  (let ([held ((@ (vec i32)) (i32 (sure c-held)))])
-    (forget-unkept! held)
-    (set! kept-held (vec-count held))))
+  (forget-unkept! (sure c-sigrefs)))
 
 (func (forget-unkept! [v (@ (vec i32))])
   (let ([kept 0])

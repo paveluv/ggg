@@ -273,7 +273,7 @@
      ...)
   '(data names i32 "a" "b")
   '(named cat dog)
-  '(func (f) -> i32 (= name-of-cat name-of-dog)))
+  '(func (f) -> i32 (= (i32 name-of-cat) (i32 name-of-dog))))
 (check-user "a joined name is defined" "not defined" '((ggg math))
   '(macro (count-of which) count-<which>)
   '(func (f) -> i32 (count-of a)))
@@ -448,14 +448,13 @@
   '(func (f) -> i32 (<u -1 5)))
 (check-user "and so does a shift without a sign" "shr-u: a negative" '()
   '(func (f) -> i32 (shr-u -1 28)))
-(check-user "a number past 2^31 is refused where a sign is taken"
-  "<: 3000000000 is a negative number as an i32, and < takes its sign: \
-   <u takes none"
+(check-user "a number past 2^31 is the i32 of the same bits"
+  #f
   '()
   '(func (f [x i32]) -> i32 (< x 3000000000)))
-(check-user "by rem, which names rem-u" "rem-u takes none" '()
+(check-user "by rem as well" #f '()
   '(func (f [x i32]) -> i32 (rem x #xfffffff0)))
-(check-user "by max, which names max-u" "max-u takes none" '()
+(check-user "and by max" #f '()
   '(func (f [x i32]) -> i32 (max x #xffffffff)))
 (check-user "and taken where none is: as bits, and by an i64" #f '()
   '(func (f [x i32]) -> i32
@@ -1478,9 +1477,9 @@
   '(struct spot [x f32])
   '(struct other [x f32])
   '(var kept (ref spot) (struct.new other 1.0)))
-;;; A form that tests a variable and names what it found gives the
-;;; variable one name more, of a narrower type: what sets the variable by
-;;; an older name must be right for that one too.
+;;; A form that tests a variable and names what it found gives a name of
+;;; its own to the value that was tested: what sets the variable since
+;;; changes nothing of it.
 
 (define (check-names what words . body)
   (check-user what words '()
@@ -1494,19 +1493,15 @@
 
 (check-names "a variable is set by its older name" #f
   '(set! x a))
-(check-names "but to what its newest name can be"
-  "x is z here, an (@ fn): what sets it must be one, and this is an \
-   (@ gvar). To set it, test a copy, (let ([copy y]) ...)"
+(check-names "and to what its newest name can't be" #f
   '(set! x b))
-(check-names "by a local.tee too" "x is z here"
+(check-names "by a local.tee too" #f
   '(drop (local.tee x b)))
-(check-names "and where several are set" "x is z here"
+(check-names "and where several are set" #f
   '(set! (values x a) (values b a)))
-(check-names "and by a jump back to a loop in the form" "x is z here"
+(check-names "and by a jump back to a loop in the form" #f
   '(loop again (br again x b)))
-(check-names "a name that a let hides is not in what is said"
-  "x is an (@ fn) here: what sets it must be one, and this is an (@ gvar). \
-   To set it, test a copy, (let ([copy x]) ...)"
+(check-names "and where a let hides both names" #f
   '(let ([z 1] [y 2]) (set! x b)))
 (check-names "by the new name it is said as of any variable"
   "z wants (@ fn), has (@ gvar)"
@@ -1582,9 +1577,8 @@
   '(struct spot [x f32])
   '(var kept (ref null spot) (fast 1.0)))
 
-;;; A number that a call gives is known in the body of a function that is
-;;; written out up to where the body sets the parameter, by whatever
-;;; name: what comes after is made of no number, and refused for none.
+;;; A function is held to what it says by itself, and not to the number
+;;; that a call gives it, whether its body sets the parameter or not.
 (define (check-set what words . body)
   (check-user what words '()
     '(layout fn [params i32])
@@ -1592,10 +1586,9 @@
     '(macro (itself x) x)
     `(func inline (g [i i32] [x f32]) -> i32 ,@body)
     '(func (f) -> i32 (g 4 9.0))))
-(check-set "a number is known, and is no place"
-  "this is the place after the last of fns"
+(check-set "what a call gives is no place that is written out" #f
   '(fn.params (+ fns i)))
-(check-set "but once it is set by a macro" #f
+(check-set "nor where it is set by a macro" #f
   '(set! (itself i) 0)
   '(fn.params (+ fns i)))
 (check-set "a branch that a number took is not the only one after it" #f
@@ -1656,14 +1649,18 @@
 (check-user "of an i64 by up to 63" "shr-u: i64 has 64 bits" '()
   '(func (f [x i64]) -> i64 (shr-u (shl x 63) 64)))
 (check-user "a string is not compared by =" "(str=? a b) is whether" '()
+  '(func (f [s (@ str)]) -> i32 (= s "one")))
+(check-user "nor with a number" "a number is neither" '()
   '(func (f [s i32]) -> i32 (= s "one")))
-(check-user "but two that are known are one string if they hold the same"
-  #f '()
+(check-user "nor are two that are known" "(str=? a b) is whether" '()
+  '(const one "one")
+  '(func (f) -> i32 (= one "one")))
+(check-user "their addresses are" #f '()
   '(const one "one")
   '(func (f [s (@ str)]) -> i32
-     (+ (= one "one") (i32.eq (i32 s) (i32 one)))))
+     (+ (= (i32 one) (i32 "one")) (= (i32 s) (i32 one)))))
 (check-user "nor by !=" "!=: a string is its address" '()
-  '(func (f [s i32]) -> i32 (!= "one" s)))
+  '(func (f [s (@ str)]) -> i32 (!= "one" s)))
 
 ;;; An operand takes the type of the one before it, where it is a choice
 ;;; between numbers written out.

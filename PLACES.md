@@ -478,9 +478,8 @@ On the branch `places`, each step a commit that the suite passes.
       loop, `(br top i v)` works `v` out by the names there and sets
       the `i` from before the loop. It was 34 bytes, and no type
       hangs on it.
-  - **What is left**, and why no form stands there, is in
-    `WISHLIST.md`, "A place asked where no form that names it
-    stands".
+  - **What was left**, where no form stands, needs no `sure` since
+    2026-12-24: the compiler in schwa sees the test (SAFETY.md).
 - **The ninth ring**, strings (10), is whole: a string is a place of
   `str` in all that is strict, the stack, the compiler, the apps and
   the games, 36 files. `(layout str [length i32])` is the prelude's;
@@ -548,9 +547,8 @@ On the branch `places`, each step a commit that the suite passes.
     (some-or found (fail ...))]` reads better and is two bytes more
     a site, the variable that the form keeps what it found in beside
     the let's own; `[path (sure found)]` after the guard is four. So
-    the guards are as they were, with `(sure path)` at the reads:
-    `WISHLIST.md`, "A place asked where no form that names it
-    stands".
+    the guards are as they were, with `(sure path)` at the reads,
+    which went on 2026-12-24.
   - **How it was done.** As the eighth ring: the script that has
     Chez's compiler say every function's first refusal, a refusal of
     a call's operand naming the operand; a second that types what
@@ -1607,20 +1605,25 @@ does today:
 macros of the prelude, made of `if-some`. None of them costs anything
 as the code runs: the test is the one that is written today. `sure` is
 for where the writer knows, and is found by looking for the word; the
-cast, `((@ T) p)`, makes no `(@ T)` of a `(@? T)`.
+cast, `((@ T) p)`, makes no `(@ T)` of a `(@? T)` that may be none.
 
-**The name is the variable, where the place is one.** `(when-some (r
-run) ...)` copies nothing: `r` is `run` in the body, and `run` is an
-`(@ T)` there by its own name too. So what either is set to there is
-a place and not none, and what sets one sets the other. Of a place
-that is anything else, a field or a call, the name is a new variable,
-set by the instruction that leaves the place for the test.
+**The name is a variable of its own**, since 2026-12-24, with the place
+that was tested: `run` may be set in the body of `(when-some (r run)
+...)`, and `r` is what it was. The two share one variable of the
+function's where nothing could tell them apart, so the form copies
+nothing there. Before that the name *was* the variable, and whatever set
+one had to be right for both. Of a place that is anything else, a field
+or a call, the name is set by the instruction that leaves the place for
+the test.
+
+**A test needs no form.** After `(unless run (return))`, `run` is taken
+where an `(@ T)` is wanted: the compiler in schwa follows what is known
+of each value (SAFETY.md, and schwa-manual/places.md).
 
 **A walk says its step in its head.** `(while-some (a args (node.next
 a)) ...)` is a list's walk, as a `for` says its own step: `a` is
-`args`, as `when-some`'s name is a variable's, an `(@ node)` in the
-body that nothing there sets to none; and the step, which may be none,
-is what `args` is set to on the way back to the test. It is the loop
+what `args` was at the test, an `(@ node)`; and the step, which may be
+none, is what `args` is set to on the way back to the test. It is the loop
 written by hand with `while` and `sure`, to the byte. With no step,
 `(while-some (a (next-arg)) ...)`, the place is read each time round
 and the name is a variable of its own: for a place that is no
@@ -1632,10 +1635,7 @@ Under the step is one thing of the compiler's own: **a jump back to a
 loop sets a variable on its way**, `(br top args (node.next a))`. The
 variable is the one that the name is where the loop begins, one of
 the function's from before it; and the value is of the type that the
-variable had there, whatever a form between has found it to be. That
-is why nothing is followed to keep it sound: the jump leaves every
-form that found the variable to be more, and comes to where it is
-tested again. `set!` there takes no `(@? node)`, and stays so.
+variable had there.
 
 Found by measuring, as the first strict library was begun: the four
 were macros that copied the place twice, to a variable of their own
@@ -1647,7 +1647,7 @@ one instruction more sets the name. (`while` is the same loop since
 
 **What is so by construction**: a parameter, a result and a variable
 of `(@ T)` are never none, in code that has no `sure` and makes no
-place of a number.
+place of a number, and that the compiler in schwa has built.
 
 **What is not: a field.** Memory begins as zeros, and what an
 allocator hands out is whatever was there. A field `[what (@ def)]`
@@ -1658,7 +1658,8 @@ every field. The want is in WISHLIST.md, "A record made with every
 field".
 
 **Another memory has no none.** In a shader's memory, and in another
-of WebAssembly's, 0 is the first thing there: there is no `(@? T m)`.
+of WebAssembly's, 0 is the first thing there: there is no `(@? T m)`,
+and a place there that is asked whether it is one always is.
 A record that may have no bird says so otherwise, as it does today,
 with a number that is no bird's.
 
@@ -1827,7 +1828,11 @@ prelude's, which both read. That compiler
 writes no shader, but it reads a shader's functions, and holds them to
 the same rules. `tests/mistakes.schwa` gains the mistakes of a place,
 and holds the two to the same words; the suite already builds every
-module with both and compares the bytes.
+module with both and compares the bytes. Since 2026-12-24 there is one
+difference: what hangs on what is known of a value, as whether a place
+that may be none is one here, is judged by the compiler in schwa alone.
+The one that Chez runs builds such a file, and tests/judged.txt lists the
+mistakes that only the first finds.
 
 The compiler that Chez runs wrote a form with an `@` in it as Chez
 does, `(\x40; shot)`, where the other writes `(@ shot)`; and so any

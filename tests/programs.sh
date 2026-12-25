@@ -103,10 +103,14 @@
 #   every file of a folder is checked (tests/tools.mjs);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
-#   has, in the same words, with the line that the mistake is on; and so
-#   are files whose headers are mistaken (tests/fixtures/headers.schwa,
-#   tests/headers.mjs), which must be said as tests/fixtures/headers.txt
-#   has them;
+#   has, in the same words, with the line that the mistake is on, but
+#   for those whose mistake is found by what each way through a function
+#   shows, which the compiler in schwa alone follows (tests/judged.mjs);
+#   and so are files whose headers are mistaken
+#   (tests/fixtures/headers.schwa, tests/headers.mjs), which must be
+#   said as tests/fixtures/headers.txt has them. A value of such a
+#   program that is given a name where it stands is to change no answer
+#   (tests/naming.mjs);
 # - a module that is interruptible (tests/stops.schwa) is stopped in
 #   every kind of code that goes round, made to wait, and left to
 #   finish (tests/stops.mjs); a stop where it comes, and a stack that
@@ -501,6 +505,8 @@ computes() {
   shift
   rm -f out/compute.bin
   said="$("$@" out/compute.bin 2>&1)" && status=0 || status=$?
+  # what Dawn says of the graphics card's limits is none of the program's
+  said="$(echo "$said" | grep -v "^Warning: max")"
   if [ "$status" != 0 ] || [ "$said" != "steps: 0 cells are wrong
 past its end: 0 0
 by the module: 2 3 1 groups, 48 cells
@@ -1010,19 +1016,15 @@ sh tests/swept.sh
 # say of each, in the same words and with the line that it is on
 node tests/mistakes.mjs
 scheme --script tests/mistakes.ss
-if ! cmp -s out/mistakes.txt out/mistakes-chez.txt; then
-  echo "FAIL the compilers say otherwise of a mistake:"
-  diff out/mistakes.txt out/mistakes-chez.txt | head -6 | cut -c1-200
-  exit 1
-fi
+node tests/judged.mjs
 fold -s -w 80 out/mistakes.txt | sed 's/ *$//' > out/mistakes-folded.txt
 if ! cmp -s out/mistakes-folded.txt tests/mistakes.txt; then
   echo "FAIL a mistake is said otherwise than tests/mistakes.txt has it:"
   diff out/mistakes-folded.txt tests/mistakes.txt | head -6 | cut -c1-200
   exit 1
 fi
-echo "of $(cat out/mistakes/count) programs, with a mistake each or none, \
-both compilers say the same: the mistake, and its line"
+# and a value that is given a name where it stands changes no answer
+node tests/naming.mjs
 
 # a name that is exposed twice, or as the module's memory, is no module
 # that an engine takes: both compilers refuse it, in the same words

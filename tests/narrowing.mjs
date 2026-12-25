@@ -4,13 +4,11 @@
 //
 //   node tests/narrowing.mjs [compiler.wasm] [how many] [the first]
 //
-// if-some, if-is and case-is test a variable and name what they found.
-// The name is the same variable, with a narrower type, and the variable
-// keeps its older names. A set by an older name must be right for the
-// narrower type too, or the narrow name says what is no longer so
-// (schwa/expand.schwa, fits-names!). One case each doesn't show where
-// that goes wrong: a set can be in a loop, in a try, in a macro's walk,
-// in a function that is written out, or on a jump back.
+// if-some, if-is and case-is test a place and name what they found. The
+// name is a variable of its own, with a narrower type: what sets the
+// variable that was tested changes nothing of it. One case each doesn't
+// show where that goes wrong: a set can be in a loop, in a try, in a
+// macro's walk, in a function that is written out, or on a jump back.
 //
 // So each program here has a family of three kinds of record, whose
 // numbers never change once they are written, and functions that name
@@ -25,19 +23,33 @@
 // another such function is given. That call names types of its own, and
 // what the function leaves with is still held to what it returns.
 //
-// This file works out by itself which functions are wrong: those with a
-// set that is not right for every name of its variable, those with a
-// variable that is always a place and is given none to begin as, and
-// those that leave with a place of another type than they return. The
-// compiler must build all the others, and must refuse each wrong one,
-// and say why.
+// This file works out by itself which functions are wrong: those that
+// set a variable to what its type can't be, those with a variable that
+// is always a place and is given none to begin as, and those that leave
+// with a place of another type than they return. The compiler must
+// build all the others, and must refuse each wrong one, and say why. A
+// wrong set alone may be let be where the compiler knows that it is
+// never come to: the program says if it is.
+//
+// Other functions ask: at a line they take a variable for a kind, or
+// for a place that is there, which its type alone doesn't say. The
+// compiler in schwa takes that where every way that leads to the line
+// shows it (schwa/judge.schwa), and refuses it elsewhere. This file
+// can't tell which, but it can tell if the compiler is wrong: what was
+// refused is left out, and in what was taken each such variable must
+// hold what it was taken for, however the program goes.
+//
+// What was refused is then claimed, by sure or by sure-is. A claim that
+// is known to be false is refused as well: so at each line whose claim
+// is, the variable must never hold what was claimed.
 //
 // The programs are the same each time: they are drawn from a count.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { nodeInstance } from '../host/node/node.mjs';
 
 const compiler = process.argv[2] ?? 'out/schwac.wasm';
-const programs = Number(process.argv[3] ?? 24);
+const programs = Number(process.argv[3] ?? 48);
 const begin = Number(process.argv[4] ?? 1);
 
 let failed = 0;
@@ -144,6 +156,9 @@ const prologue = `
 (expose "some-0" some-0)
 (expose "any-0" any-0)
 (expose "any-1" any-1)
+(expose "some-1" some-1)
+(expose "some-2" some-2)
+(expose "some-3" some-3)
 (func (house-at [i i32]) -> (@ house) (+ houses i))
 (expose "house-at" house-at)
 (func (first-bad) -> i32 bad)
@@ -177,6 +192,10 @@ const prologue = `
   (when (and (= bad 0) (or (not (<u (- kind 1) 3))
                            (and as (!= kind as))))
     (set! bad site)))
+
+;; What a variable is set to that it can't be: no program that is built
+;; may come here, unless it was known that none does.
+(macro (wrongly value) (begin (when (= bad 0) (set! bad -1)) value))
 
 ;; A read of a variable, which this file works out to be of kind as, too.
 (macro (look p as site)
@@ -217,54 +236,42 @@ function written(seed) {
   // variable with nothing to begin as, and 4 what a function leaves with
   let lax = false;
   let wrong = 0;
+  // whether a function may ask for what only a test before shows
+  let asking = false;
   const helpers = [];
 
-  // The names in scope, the nearest last: each has the variable that it
-  // is a name of, and its type.
+  // The names in scope, the nearest last: each has a number of its own,
+  // its type, and the number of the variable that was tested, if a test
+  // gave it.
   const look = (scope, name) => scope.findLast((b) => b.name === name);
   // the names that can be seen, each once; null is a macro's
   const seen = (scope) =>
     [...new Set(scope.map((b) => b.name))].filter((n) => n)
       .map((n) => look(scope, n));
-  const bound = (scope, name, type, id = ++fresh) =>
-    [...scope, { name, type, id }];
-  const narrowed = (scope, b, name, type) =>
-    bound(bound(scope, b.name, type, b.id), name, type, b.id);
+  const bound = (scope, name, type, of) =>
+    [...scope, { name, type, id: ++fresh, of }];
+  const narrowed = (scope, b, name, type) => bound(scope, name, type, b.id);
   const named = () => r.chance(0.35) ? r.one(['x', 'y', 'z', 'w', 'v'])
                                      : `n${++fresh}`;
-  // one of some names, a variable of several names before others: where
-  // a type is narrower by another name is what goes wrong
+  // one of some names, a variable that was tested before others: it may
+  // be the same as the name that the test gave
   const oneOf = (list, scope) => {
-    const more = list.filter((b) => seen(scope).some((o) =>
-      o.id === b.id && o !== b && !fits(b.type, o.type)));
-    const two = list.filter((b) =>
-      seen(scope).some((o) => o.id === b.id && o !== b));
-    if (more.length && r.chance(0.5)) return r.one(more);
-    return two.length && r.chance(0.5) ? r.one(two) : r.one(list);
+    const of = list.filter((b) => scope.some((o) => o.of === b.id));
+    return of.length && r.chance(0.6) ? r.one(of) : r.one(list);
   };
 
-  // What a set of variable b must fit, of the names in scope where the
-  // set leads.
-  const facts = (scope, b) =>
-    scope.filter((o) => o.id === b.id).map((o) => o.type);
-
-  // A value that variable b is set to, in `scope`; `at` is the names in
-  // scope where the set leads.
-  function valueFor(b, scope, at, d) {
-    const all = facts(at, b);
-    const least = all.find((t) => fits(t, b.type) &&
-                                  all.every((o) => fits(t, o)));
-    const type = least && !(lax && r.chance(0.5)) ? least : b.type;
-    const e = expr(type, scope, d);
-    if (!all.every((t) => fits(e.type, t))) wrong |= 1;
-    return e;
+  // A value that variable b is set to, in `scope`.
+  function valueFor(b, scope, d) {
+    if (lax && r.chance(0.04) && (b.type.kind || !b.type.maybe)) {
+      wrong |= 1;
+      const type = b.type.maybe || (b.type.kind && r.chance(0.5))
+        ? `any-${1 + b.type.kind % 3}` : `some-${b.type.kind}`;
+      return { text: `(wrongly (${type}))`, type: b.type };
+    }
+    return expr(b.type, scope, d);
   }
-  // The variables that can be set: where a wrong set may not be written,
-  // those that some type is right for.
-  const settable = (scope, at = scope) => seen(at).filter((b) =>
-    b.type !== 'house' &&
-    (lax || facts(at, b).some((t) =>
-      fits(t, b.type) && facts(at, b).every((o) => fits(t, o)))));
+  // The variables that can be set.
+  const settable = (scope) => seen(scope).filter((b) => b.type !== 'house');
 
   // An expression that leaves a place that fits `want`: its text, and
   // the type that the compiler gives it.
@@ -296,7 +303,7 @@ function written(seed) {
         const vs = settable(scope).filter((b) => fits(b.type, want));
         if (!vs.length) return made(type);
         const b = oneOf(vs, scope);
-        const e = valueFor(b, scope, scope, d - 1);
+        const e = valueFor(b, scope, d - 1);
         return { text: `(local.tee ${b.name} ${e.text})`, type: b.type };
       }
       case 3: {
@@ -427,6 +434,10 @@ function written(seed) {
 
   // A test that is no place.
   function test(scope, d) {
+    if (asking && r.chance(0.35)) {
+      const [a, b] = [test(scope, d - 1), test(scope, d - 1)];
+      return r.one([`(not ${a})`, `(and ${a} ${b})`, `(or ${a} ${b})`]);
+    }
     const vs = seen(scope).filter((b) => b.type.kind === 0);
     if (vs.length && r.chance(0.25)) {
       return `(is? ${layouts[1 + r.below(3)]} ${r.one(vs).name})`;
@@ -569,6 +580,19 @@ function written(seed) {
     return `(look-in ${field} ${b.name} ${as} ${site})`;
   }
 
+  // Takes a variable for what its type doesn't say: for a place, for one
+  // of a kind, or for both. Each is a line of its own, and says at its
+  // end how that is claimed.
+  function ask(scope) {
+    const b = r.one(settable(scope)
+      .filter((o) => o.type.maybe || o.type.kind === 0));
+    if (!b) return '(nop)';
+    const kind = b.type.kind || (b.type.maybe ? r.below(4) : 1 + r.below(3));
+    const claim = kind === b.type.kind ? 'sure' : `sure-is ${layouts[kind]}`;
+    return `\n(let ([asked ${said(typeOf(kind, 0))} ${b.name}]) ` +
+           `(look asked ${kind} ${++site})) ; ${claim} ${b.name}\n`;
+  }
+
   // Statements: some that do something, and reads after them.
   function stmts(scope, d) {
     const row = [];
@@ -589,6 +613,10 @@ function written(seed) {
   }
 
   function stmt(scope, d) {
+    if (asking && r.chance(0.3)) return ask(scope);
+    if (asking && d > 0 && r.chance(0.12)) {
+      return `(when ${test(scope, d)} (return)) ${ask(scope)}`;
+    }
     const k = r.next();
     if (d <= 0 || k < 0.10) return read(scope);
     if (k < 0.20) return deep(scope, d);
@@ -597,7 +625,7 @@ function written(seed) {
       if (!vs.length) return read(scope);
       const b = oneOf(vs, scope);
       if (b.type.maybe && r.chance(0.15)) return `(set! ${b.name} none)`;
-      const e = valueFor(b, scope, scope, d - 1);
+      const e = valueFor(b, scope, d - 1);
       // by a macro that stands for it, too
       return r.one([() => `(set! ${b.name} ${e.text})`,
                     () => `(set! ${b.name} ${e.text})`,
@@ -609,10 +637,10 @@ function written(seed) {
       const vs = settable(scope);
       if (!vs.length) return read(scope);
       const a = oneOf(vs, scope), b = oneOf(vs, scope);
-      const e = valueFor(a, scope, scope, d - 1);
+      const e = valueFor(a, scope, d - 1);
       const field = r.chance(0.4);
       const o = field ? expr(typeOf(0, 1), scope, d - 1)
-                      : valueFor(b, scope, scope, d - 1);
+                      : valueFor(b, scope, d - 1);
       return `(set! (values ${a.name} ${field ? '(^ cell)' : b.name}) ` +
              `(values ${e.text} ${o.text}))`;
     }
@@ -640,8 +668,8 @@ function written(seed) {
       const b = oneOf(vs, scope), name = named();
       if (b.type.maybe && r.chance(0.5)) {
         const it = `it${++fresh}`;
-        const to = narrowed(narrowed(scope, b, it, typeOf(0, 0)),
-                            { name: it, id: b.id }, name, typeOf(1, 0));
+        const to = narrowed(narrowed(scope, b, it, typeOf(0, 0)), b, name,
+                            typeOf(1, 0));
         // `it` is the macro's: nothing here can say it
         return `(when-fn-is (${name} ${b.name}) ` +
                `${stmts(hidden(to, it), d - 1)})`;
@@ -687,9 +715,9 @@ function written(seed) {
     return hs.length ? call(r.one(hs), scope, d).text : read(scope);
   }
 
-  // What goes wrong most: a variable of two names or three, the last the
-  // narrowest, set by an older one with reads before and after, and all
-  // of that in a loop, a try, a let or none.
+  // What goes wrong most: a variable that was tested, and what that gave
+  // tested again, set while the names are still read, with all of that
+  // in a loop, a try, a let or none.
   function deep(scope, d) {
     const vs = seen(scope).filter((b) => b.type.kind === 0);
     if (!vs.length) return read(scope);
@@ -702,7 +730,6 @@ function written(seed) {
       scope = narrowed(scope, b, name, typeOf(0, 0));
       from = look(scope, name);
     } else {
-      // another name of the same type is another variable
       const name = `n${++fresh}`;
       heads.push(`let ([${name} ${b.name}])`);
       scope = bound(scope, name, b.type);
@@ -713,17 +740,18 @@ function written(seed) {
     heads.push(`if-is (${name} ${layouts[kind]} ${from.name})`);
     scope = narrowed(scope, from, name, typeOf(kind, 0));
     const body = () => {
-      const older = settable(scope).filter((o) => o.id === from.id);
+      const older = settable(scope).filter((o) =>
+        [from.id, b.id].includes(o.id));
       const o = older.length ? oneOf(older, scope) : null;
       const label = around.findLast((l) => l.loop &&
         o && look(l.scope, o.name)?.id === o.id);
       let set = read(scope);
       if (label && r.chance(0.5)) {
         const at = look(label.scope, o.name);
-        const e = valueFor(at, scope, label.scope, d - 1);
+        const e = valueFor(at, scope, d - 1);
         set = `(when (coin) (br ${label.name} ${o.name} ${e.text}))`;
       } else if (o) {
-        const e = valueFor(o, scope, scope, d - 1);
+        const e = valueFor(o, scope, d - 1);
         set = r.chance(0.7) ? `(set! ${o.name} ${e.text})`
           : `(drop (local.tee ${o.name} ${e.text}))`;
       }
@@ -747,8 +775,7 @@ function written(seed) {
                              : `(${head} (then ${text}))`, inner);
   }
 
-  // The same names, but for one that nothing here can say. It is a name
-  // of its variable still, which a set must be right for.
+  // The same names, but for one that nothing here can say.
   function hidden(scope, name) {
     return scope.map((b) => b.name === name ? { ...b, name: null } : b);
   }
@@ -762,7 +789,7 @@ function written(seed) {
       const b = oneOf(vs, label.scope);
       more = b.type.maybe && r.chance(0.2)
         ? ` ${b.name} none`
-        : ` ${b.name} ${valueFor(b, scope, label.scope, d - 1).text}`;
+        : ` ${b.name} ${valueFor(b, scope, d - 1).text}`;
     }
     return `(when (coin) (br ${label.name}${more}))`;
   }
@@ -793,7 +820,7 @@ function written(seed) {
     const is = b.type.kind === 0 && (!b.type.maybe || r.chance(0.4));
     const type = typeOf(is ? kind : b.type.kind, 0);
     const to = narrowed(scope, b, name, type);
-    const step = valueFor(b, to, scope, d - 1);
+    const step = valueFor(b, to, d - 1);
     return `(${is ? 'while-is' : 'while-some'} (${name}` +
            `${is ? ` ${layouts[kind]}` : ''} ${b.name} ${step.text}) ` +
            `(burn!) ${stmts(to, d - 1)})`;
@@ -884,7 +911,16 @@ function written(seed) {
                  text: `${forAny(any, inline, bad)}\n(func (${name} ` +
                        `[x (@? def)] [y (@ def)] [z (@ fn)])\n${turns})` });
   }
-  return { helpers: out.join('\n'), mains };
+  lax = false;
+  asking = true;
+  const asks = [];
+  for (let k = 0; k < 14; k++) {
+    const params = [typeOf(0, 1), typeOf(0, 0), typeOf(r.below(4), 1)];
+    const name = `a${k}`;
+    asks.push({ name, text: func({ name, params, type: null }, false, 3),
+                third: params[2].kind });
+  }
+  return { helpers: out.join('\n'), mains, asks };
 }
 
 // Puts a program in lines that a message can name.
@@ -894,18 +930,39 @@ function placed(name, forms, mains) {
       `${m.text}\n(expose "${m.name}" ${m.name})\n`).join('');
 }
 
-// Builds a file, and returns what the compiler said, or null. It takes
-// a small part of a second: one that goes on for a minute never ends.
+// Builds a file, and returns what the compiler said, or null. It is
+// built here, and not by a process of its own, which takes longer.
+const module = await WebAssembly.compile(readFileSync(compiler));
+const libraries = new Map();
 function build(path) {
-  const ran = spawnSync(process.execPath,
-                        ['tools/run.mjs', compiler, path,
-                         path.replace(/\.schwa$/, '.wasm')],
-                        { encoding: 'utf8', timeout: 60000 });
-  if (ran.error) return `the compiler doesn't end: ${ran.error.code}`;
-  return ran.status === 0 ? null : (ran.stdout + ran.stderr).trim();
+  let made;
+  const bytes = (at, n) => new Uint8Array(made.memory.buffer, at, n);
+  const string = (at) => new TextDecoder().decode(bytes(at + 4,
+    new Uint32Array(made.memory.buffer, at, 1)[0]).slice());
+  const read = (name) => {
+    if (name === path) return readFileSync(name);
+    if (!libraries.has(name)) libraries.set(name, readFileSync(name));
+    return libraries.get(name);
+  };
+  const lines = [];
+  made = nodeInstance(module, [path, path.replace(/\.schwa$/, '.wasm')],
+                      undefined, {
+    host: { log: (at) => { lines.push(string(at)); } },
+    file: {
+      size: (at) => read(string(at)).length,
+      read(at, to, n) {
+        const from = read(string(at)).subarray(0, n);
+        bytes(to, from.length).set(from);
+        return from.length;
+      },
+      put: (h, at, n) => n,
+    },
+  });
+  return made.main() === 0 ? null : lines.join('\n').trim();
 }
 
-const count = { right: 0, wrong: 0, reads: 0, chez: 0 };
+const count = { right: 0, wrong: 0, reads: 0, chez: 0, never: 0,
+                asked: 0, taken: 0, untrue: 0 };
 
 // Calls the functions of a file that is built, with records drawn for
 // each call, and says of each the first read whose record is not what
@@ -918,7 +975,9 @@ function run(path, mains, seed) {
     for (let turn = 1; turn <= 12; turn++) {
       e['begin!'](turn * 7919 + seed);
       const given = [e['some-0'](), e['any-0'](),
-                     m.house ? e['house-at'](turn & 1) : e['any-1']()];
+                     m.house ? e['house-at'](turn & 1)
+                       : e[m.third === undefined ? 'any-1'
+                                                 : `some-${m.third}`]()];
       try {
         e[m.name](...given);
       } catch (x) {
@@ -939,9 +998,45 @@ function run(path, mains, seed) {
   count.reads += e['how-many']();
 }
 
+// Builds a file of lines until all of it is taken: each line that is
+// refused is put anew by `instead`. It must be one that may be, and be
+// refused for that.
+function taken_of(path, lines, may, why, instead) {
+  for (;;) {
+    writeFileSync(path, lines.join('\n'));
+    const text = build(path);
+    if (!text) return;
+    const at = [...text.matchAll(/^\S+\.schwa:(\d+): (.*)$/gm)];
+    const others = at.filter(([, line, what]) =>
+      !may(line - 1) || !why.test(what));
+    if (!at.length || others.length) {
+      fail(`${path} is refused, and not for what it asks:\n` +
+           (others[0]?.[0] ?? text.split('\n').slice(0, 4).join('\n')));
+      return;
+    }
+    for (const i of new Set(at.map(([, line]) => line - 1))) {
+      lines[i] = instead(i);
+    }
+  }
+}
+
+// Every eighth program is built by the compiler that Chez runs, too.
+function byChez(path) {
+  const ran = spawnSync('scheme', ['--script', 'meta/build.ss', path,
+                                   'narrowing-chez'], { encoding: 'utf8' });
+  if (ran.status !== 0) {
+    fail(`the Chez compiler doesn't build ${path}:\n` +
+         (ran.stdout + ran.stderr).trim());
+  } else if (!readFileSync('out/narrowing-chez.wasm').equals(
+               readFileSync(path.replace(/\.schwa$/, '.wasm')))) {
+    fail(`the compilers build ${path} differently`);
+  }
+  count.chez++;
+}
+
 mkdirSync('out/narrowing', { recursive: true });
 for (let seed = begin; seed < begin + programs; seed++) {
-  const { helpers, mains } = written(seed);
+  const { helpers, mains, asks } = written(seed);
   const right = mains.filter((m) => !m.wrong);
   const wrong = mains.filter((m) => m.wrong);
   const path = `out/narrowing/r${seed}.schwa`;
@@ -954,48 +1049,91 @@ for (let seed = begin; seed < begin + programs; seed++) {
          refused.split('\n').slice(0, 4).join('\n'));
     continue;
   }
+  run(path, right, seed);
+
   // every wrong one is refused, each by its own words
+  const let_be = [];
   if (wrong.length) {
     const bad = `out/narrowing/w${seed}.schwa`;
     writeFileSync(bad, placed(`w${seed}`, helpers, wrong));
-    const text = build(bad);
-    if (!text) run(bad, wrong, seed);
+    const text = build(bad) ?? '';
     for (const m of wrong) {
-      const said = (text ?? '').split('\n').find((line) =>
+      const said = text.split('\n').find((line) =>
         line.includes(`: ${m.for ?? m.name}: `)) ?? '';
-      const set = / is (\S+ here, an \(@ \w+\)|an \(@ \w+\) here): what /;
+      const set = / (wants|is) .*\(@\??\s\w+\).*, (has|and is given) /;
       const unset = / can't be none, and is given no first value/;
       const left = / return wants |: second returns .*this function returns /;
+      if (!said && m.wrong === 1) { let_be.push(m); continue; }
       if (!(m.wrong & 1 && set.test(said)) &&
           !(m.wrong & 2 && unset.test(said)) &&
           !(m.wrong & 4 && left.test(said))) {
-        fail(`${bad}: ${m.name} sets a variable to what one of its names ` +
-             'can\'t be, or gives it nothing to begin as, or leaves with ' +
-             'another type than it returns, and is not refused for it: ' +
-             `${said || 'nothing is said'}`);
+        fail(`${bad}: ${m.name} sets a variable to what its type can't be, ` +
+             'or gives it nothing to begin as, or leaves with another type ' +
+             `than it returns, and is not refused for it: ${
+               said || 'nothing is said'}`);
         break;
       }
     }
   }
-  run(path, right, seed);
+  // but where a wrong set is let be, it must be one that is never come to
+  if (let_be.length) {
+    const never = `out/narrowing/n${seed}.schwa`;
+    writeFileSync(never, placed(`n${seed}`, helpers, let_be));
+    const text = build(never);
+    if (text) fail(`${never}: ${text.split('\n')[0]}`);
+    else run(never, let_be, seed);
+    count.never += let_be.length;
+  }
+
+  // what is asked and refused is left out, a line each, until all of it
+  // is taken; what is refused must be a line that asks
+  const asked = `out/narrowing/a${seed}.schwa`;
+  const lines = placed(`a${seed}`, helpers, asks).split('\n');
+  const asks_at = (i) => lines[i]?.startsWith('(let ([asked ');
+  count.asked += lines.filter((_, i) => asks_at(i)).length;
+  const claims = new Map();
+  taken_of(asked, lines, asks_at, /./, (i) => {
+    claims.set(i, lines[i].split(' ; ')[1]);
+    return '(nop)';
+  });
+  count.taken += lines.filter((_, i) => asks_at(i)).length;
+  run(asked, asks, seed);
+
+  // and each that was refused is claimed, on a way that leads nowhere
+  // else, for what is claimed is believed from there on
+  const claimed = `out/narrowing/c${seed}.schwa`;
+  for (const [i, claim] of claims) {
+    lines[i] = `(when (coin) (drop (${claim})) (return))`;
+  }
+  lines[0] = lines[0].replace(`a${seed})`, `c${seed})`);
+  const untrue = new Set();
+  taken_of(claimed, lines, (i) => claims.has(i),
+           /: this is \w+, whenever it is come to/, (i) => {
+    untrue.add(i);
+    const [, kind, name] = claims.get(i).match(/^sure(?:-is (\w+))? (\S+)$/);
+    return `(when ${kind ? `(is? ${kind} ${name})` : name} (set! bad ${i}))`;
+  });
+  for (const i of claims.keys()) if (!untrue.has(i)) lines[i] = '(nop)';
+  writeFileSync(claimed, lines.join('\n'));
+  const text = build(claimed);
+  if (text) fail(`${claimed}: ${text.split('\n')[0]}`);
+  else run(claimed, asks, seed);
+  count.untrue += untrue.size;
   if (seed % 8 === 0 && compiler === 'out/schwac.wasm') {
-    const ran = spawnSync('scheme', ['--script', 'meta/build.ss', path,
-                                     'narrowing-chez'], { encoding: 'utf8' });
-    if (ran.status !== 0) {
-      fail(`the Chez compiler doesn't build ${path}:\n` +
-           (ran.stdout + ran.stderr).trim());
-    } else if (!readFileSync('out/narrowing-chez.wasm').equals(
-                 readFileSync(`out/narrowing/r${seed}.wasm`))) {
-      fail(`the compilers build ${path} differently`);
-    }
-    count.chez++;
+    byChez(path);
+    byChez(asked);
   }
 }
 if (failed) process.exit(1);
 console.log(`of ${count.right + count.wrong} functions written at random, ` +
-            `${count.wrong} set a variable to what one of its names can't ` +
-            'be, or begin one that is always a place as none, or leave ' +
-            'with another type than they return, and are refused; in the ' +
-            `others ${count.reads} reads find ` +
-            `the record that the type says, and ${count.chez} of ` +
-            `${programs} programs are the same bytes by both compilers`);
+            `${count.wrong} set a variable to what its type can't be, or ` +
+            'begin one that is always a place as none, or leave with ' +
+            'another type than they return, and are refused, but for ' +
+            `${count.never} where that is never come to. And of ` +
+            `${count.asked} times that a variable is taken for what only ` +
+            `the code before it can show, ${count.taken} are taken; of ` +
+            `the others ${count.untrue} are known to be false, and are; ` +
+            'in all ' +
+            `that is taken, ${count.reads} reads find the record that the ` +
+            `type says. ${count.chez} programs are the same bytes by both ` +
+            'compilers');

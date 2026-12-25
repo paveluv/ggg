@@ -1,0 +1,597 @@
+;;; schwa/core.schwa — a function's code between the two parts of the
+;;; compiler: what it means, before what it is written as.
+;;;
+;;; Elaborate (expand.schwa) makes core of a function's forms. Its macros
+;;; are written out in it, every name is a definition or a variable, and
+;;; every value has its type. A function has one core, whoever calls it.
+;;; A function for any type has one for each set of types, and a shader's
+;;; is apart from the module's, since (shading?) is known in it.
+;;;
+;;; Write (write.schwa) makes the function's instructions of it. It
+;;; decides what depends on where the code stands: which calls are
+;;; written out, which numbers are known there, which variables need a
+;;; place of their own, and where strings and buffers are in memory. It
+;;; refuses nothing that a program says.
+;;;
+;;; Core is rows of instructions, as a function's code is (wasm.schwa).
+;;; An instruction that both have says the same in both, but for three
+;;; things. local.get, local.set and local.tee name a variable of the
+;;; core's, by its place among them, the parameters first. br and the
+;;; others that jump name a label, and return leaves the function whose
+;;; core it is in. And some have marks, which Write takes away:
+;;;
+;;;   an operator of schwa's   a says how two numbers are worked out by
+;;;                            it, a fold-..., and 1 more; b is their
+;;;                            type. So Write can work it out too, where
+;;;                            it finds both known
+;;;   a compare, count 1       both of its operands are kept, in the
+;;;                            variable `other` and the next (check)
+;;;   i32.add, count 1 or 2    a place of a buffer's thing by a count:
+;;;                            the buffer is the first operand, or the
+;;;                            second. What goes to memory there can go
+;;;                            by the count alone, the buffer's address
+;;;                            being in its offset
+;;;   i32.add, count 3         a record in a record: the second operand
+;;;                            is how far in it is
+;;;   a load or a store,       the address may be one of those two, or a
+;;;   count 1                  parameter that is a record in a record
+;;;   i8x16.shuffle, count 1   of one operand, both of its vectors, of
+;;;                            type `other`
+;;;   call_indirect and        what is called is the first operand, as it
+;;;   call_ref, count 1        is written first, and not the last. `other`
+;;;                            is what a variable for it is called
+;;;   block, count 1           it is there only if something leaves by it
+;;;
+;;; The rest is what core alone has:
+
+(library (schwa core)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec)
+          (schwa fail) (schwa float) (schwa forms) (schwa instrs)
+          (schwa wasm) (schwa defs))
+  (export core-group core-dead core-string core-konst core-function
+          core-pick core-abs core-let core-bind core-take core-if core-case
+          core-call core-tail core-try
+          core core-var case-row try-row try-clause core-new
+          instr-with op-on int-op float-op block-word jump? row-join
+          binding label label-new word word-of at-memdef layout-of
+          field-layout in-hand kind-at
+          fold-add fold-sub fold-mul fold-div fold-divu fold-rem fold-remu
+          fold-min fold-max fold-minu fold-maxu fold-copysign
+          fold-eq fold-ne fold-lt fold-le fold-gt fold-ge
+          fold-ltu fold-leu fold-gtu fold-geu
+          fold-and fold-or fold-xor fold-shl fold-shr fold-shru fold-not
+          number? soft? fold-bits fold-typed fold-marked! fold-marked? distance
+          goal goal-is goal-asked goal-answer goal-claim goal-need
+          goal-moved goal-there goal-below goal-divides goal-fits
+          goal-missed? goal-short! goal-hung! short-of short-held short-far
+          buffer-at memory-end))
+
+(consts op-count
+  core-group                            ; `body` is one operand, of type
+                                        ; `a`: a row, which is a block
+                                        ; if it is written as more than
+                                        ; one instruction
+  core-dead                             ; ends a row that never comes to
+                                        ; its end: unreachable, unless
+                                        ; what is written last jumps away
+  core-string                           ; the address of a string, `a`
+  core-konst                            ; the address that a constant is,
+                                        ; `b`, and `a` bytes more; or `a`
+                                        ; alone, an address that is known
+                                        ; wherever memory is laid out.
+                                        ; `count` is 1 of an i64
+  core-function                         ; the value of a function, `a`
+  core-pick                             ; the least or the most of whole
+                                        ; numbers of type `b`, two or
+                                        ; more: `a` is the fold-... of it
+  core-abs                              ; a whole number of type `b`
+                                        ; without its sign
+  core-let                              ; `body` is a row that begins by
+                                        ; binding variables, which are in
+                                        ; scope to its end
+  core-bind                             ; variable `a` is the operand, or
+                                        ; with none it begins as 0
+  core-take                             ; the values that the row has left
+                                        ; are the variables at `other`,
+                                        ; `count` of them, a word each; -1
+                                        ; is one that is dropped
+  core-if                               ; as an if is, whose test may be
+                                        ; known as it is written: it is
+                                        ; then the branch that it takes
+  core-case                             ; `other` is its case-row; the
+                                        ; operand is its index
+  core-call                             ; a call of function `a` that is
+                                        ; written out, unless it is in
+                                        ; what is written out of it, or in
+                                        ; its own code: there it is a call,
+                                        ; but that `other` is 1 where the
+                                        ; call itself asks to be written
+                                        ; out. `b` is the function's core,
+                                        ; or 0 of one that was being made.
+                                        ; `count` is 0 where each operand
+                                        ; is one instruction, 1 where one
+                                        ; has several values, and 2 where
+                                        ; each of those is an instruction's
+  core-tail                             ; `body` is a call, which is the
+                                        ; last thing that the function does
+  core-try)                             ; `other` is its try-row, and
+                                        ; `body` what is tried
+
+;; A variable of a function's core: what it is called, its type, whether
+;; anything sets it after it is bound, and where it is a name for what
+;; another variable had, that one and 1, where the two share one
+;; (write.schwa, shares?).
+(layout core-var [name (@ str)] [type i32] [set i32] [like i32])
+
+;; A function's core. `row` is its code; the types are the function's
+;; own, or of one for any type those that a call gives it.
+(layout core
+  [next (@? core)]                      ; another of the function's
+  [fn (@ fn)]
+  [around (@? core)]                    ; the one that was being made when
+                                        ; this was begun, until it is made
+  [env (@? any-bound)]                  ; what the names of its types
+                                        ; stand for, of one for any type
+  [shading i32]                         ; it is a shader's
+  [interrupts i32]                      ; (interruptible?) was so in it
+  [when i32]                            ; it is of the definitions that
+                                        ; there were by then (c-seq)
+  [row (@? instr)]
+  [vars (vec core-var)]                 ; the parameters first
+  [types (@ i32)] [result i32]          ; its parameters', and its own
+  [sets i32]                            ; which of its parameters it sets,
+                                        ; a bit each, of the first 32
+  [again i32]                           ; it calls itself last, and goes
+                                        ; round where it is written out
+  [stops i32]                           ; a function that it calls and that
+                                        ; the host can stop, or -1 of one
+                                        ; that is a value; or 0
+  [loops i32]                           ; it has a loop
+  [each i32]                            ; it returns several, and each of
+                                        ; them is what one instruction
+                                        ; leaves; -1 while it is made, if a
+                                        ; return leaves it
+  [uses (@? (vec i32))])                ; the definitions that it was made
+                                        ; of, in a session
+
+(func (core-new [f (@ fn)]) -> (@ core)
+  (let ([c (mem-new c-who core)])
+    (memory.fill c 0 (size-of core))
+    (set! (core.fn c) f)
+    (vec-init! (core.vars c) c-who (size-of core-var))
+    c))
+
+;; A case: `n` clauses, whose keys are in a row, and where each clause's
+;; end there; the clauses' rows, and else's, and whether each of them
+;; never comes to its end.
+(layout case-row
+  [n i32] [has-else i32]
+  [keys (@ (vec i32))] [ends (@ i32)]
+  [bodies (@ (@? instr))] [nevers (@ i32)])
+
+;; A try's clauses, `count` of them at `clauses`. A clause has its tag,
+;; or none of catch_all; its row, which begins by taking the values that
+;; came with the exception; and the variable that the exception itself is
+;; kept in for a (rethrow), or -1.
+(layout try-clause
+  [tag (@? tagdef)] [row (@? instr)] [never i32] [caught i32])
+(layout try-row
+  [count i32] [clauses (@ try-clause)] [never i32])
+
+;; The memory that a place is in, if not the module's own, and the
+;; layout that it is a record of, if of one.
+(macro (at-memdef t) ((@? memdef) (at-memory t)))
+(macro (layout-of t) ((@? layout-def) (nth-layout t)))
+;; The layout that a field is of, and the one that is being defined.
+(macro (field-layout f) ((@ layout-def) (field.layout f)))
+(macro (in-hand) ((@? layout-def) layout-in-hand))
+;; The layout that a vector of them has at an index.
+(macro (kind-at kinds i) ((@ layout-def) (vec-i32 kinds i)))
+
+;; An instruction with one number after it.
+(func (instr-with [op i32] [a i64]) -> (@ instr)
+  (let ([i (instr-new c-who op)])
+    (set! (instr.a i) a)
+    i))
+
+;; Gives an instruction its operands: one instruction each, in a row.
+(macro op-on
+  [(op-on op) (instr-new c-who op)]
+  [(op-on op x)
+   (let ([i (instr-new c-who op)])
+     (set! (instr.args i) x)
+     i)]
+  [(op-on op x y)
+   (let ([i (instr-new c-who op)]
+         [first x])
+     (set! (instr.next first) y)
+     (set! (instr.args i) first)
+     i)])
+
+;; (int-op t name) is the instruction of a type's that only the whole
+;; numbers have, and (float-op t name) one that only the floats have.
+(macro (int-op t name)
+  (if (= t t-i32) op-i32.<name> op-i64.<name>))
+
+(macro (float-op t name)
+  (if (= t t-f32) op-f32.<name> op-f64.<name>))
+
+;; Whether an instruction leaves by going elsewhere, so that what
+;; follows it is never reached.
+(func (jump? [i (@ instr)]) -> i32
+  (one-of (instr.op i) op-return op-br op-br_table op-unreachable
+          op-return_call op-return_call_indirect op-throw op-throw_ref))
+
+;; Returns what a block of a type is written with: that it has no
+;; value, or a value's type. A block of several values is written with
+;; the number of a type of the module's, which isn't known until the
+;; module is linked: until then it holds the type itself, above the low
+;; 32 bits.
+(func (block-word [t i32]) -> i64
+  (cond
+    [(or (and (value-type? t) (<u t #x100)) (counts? t))
+     (i64 (wasm-of t))]
+    ;; several, or a reference whose type says what it is to
+    [(valued? t) (shl (i64-u t) 32)]
+    [else type-none]))
+
+;; Returns two rows as one.
+(func (row-join [first (@? instr)] [last (@? instr)] [more (@? instr)]
+                [more-last (@? instr)])
+  -> ((@? instr) (@? instr))
+  (cond
+    [(= first none) (values more more-last)]
+    [(= more none) (values first last)]
+    [else
+     (set! (instr.next (sure last)) more)
+     (values first more-last)]))
+
+;; A variable in scope: the form that names it, its number among the
+;; core's, and its type. The ones in scope are a list, the nearest
+;; first.
+(layout binding
+  [next (@? binding)] [name (@? form)] [local i32] [type i32]
+  [said (@? form)]                      ; of a let's that says no type,
+                                        ; its [name value]; or none
+  [begun (@? instr)])                   ; what the branch begins with that
+                                        ; it is given to, until that is
+                                        ; made (named-in)
+
+;; A block around the form being expanded, which a jump can name. Its
+;; first word is the encoder's (encode.schwa): where the block is among
+;; the blocks around it, once the code is written.
+(layout label
+  [level i32]
+  [next (@? label)]                     ; the block around it
+  [key (@? form)]                       ; the form that names it, or
+                                        ; none
+  [loop i32]                            ; whether a jump to it goes back
+                                        ; to its start
+  [hint i32]                            ; the type that its place wants
+  [type i32]                            ; what a jump to it carries:
+                                        ; t-void, or a type; 0 while
+                                        ; nothing jumps to it
+  [vars (@? binding)]                   ; the variables where it begins
+  [jumped i32])                         ; whether a jump names it
+
+(func (label-new [key (@? form)] [loop i32] [hint i32]) -> (@ label)
+  (let ([l (mem-new c-who label)])
+    (set! (label.level l) 0)
+    (set! (label.next l) none)
+    (set! (label.key l) key)
+    (set! (label.loop l) loop)
+    (set! (label.hint l) hint)
+    (set! (label.type l) (if loop t-void 0))
+    (set! (label.vars l) none)
+    (set! (label.jumped l) 0)
+    l))
+
+;; What a row has at an index: a row of words, or of places. And of a
+;; row of words that is kept as a number, as a type's row of types is.
+(macro (word words i) (^ (+ words i)))
+(macro (word-of row i) (^ (+ ((@ i32) row) i)))
+
+(consts 0 fold-add fold-sub fold-mul fold-div fold-divu fold-rem fold-remu
+        fold-min fold-max fold-minu fold-maxu fold-copysign
+        fold-eq fold-ne fold-lt fold-le fold-gt fold-ge
+        fold-ltu fold-leu fold-gtu fold-geu
+        fold-and fold-or fold-xor fold-shl fold-shr fold-shru fold-not)
+
+;; What an operator, `how`, leaves of whole numbers of `bits` bits, x and
+;; y with their sign, as its instruction would: 0 in `ok` where that
+;; would trap.
+(func (fold-bits [how i32] [bits i64] [x i64] [y i64]) -> (i32 i64)
+  (let ([ux (if (= bits 32) (bit-and x #xffffffff) x)]
+        [uy (if (= bits 32) (bit-and y #xffffffff) y)]
+        [by (bit-and y (- bits 1))])
+    (when (and (one-of how fold-div fold-divu fold-rem fold-remu)
+               (or (= y 0)
+                   (and (= how fold-div) (= y -1)
+                        (= x (shl -1 (- bits 1))))))
+      (return (values 0 (i64 0))))
+    (values 1
+            (case how
+              [(fold-add) (+ x y)]
+              [(fold-sub) (- x y)]
+              [(fold-mul) (* x y)]
+              [(fold-div) (/ x y)]
+              [(fold-divu) (/u ux uy)]
+              [(fold-rem) (rem x y)]
+              [(fold-remu) (rem-u ux uy)]
+              [(fold-and) (bit-and x y)]
+              [(fold-or) (bit-or x y)]
+              [(fold-xor) (bit-xor x y)]
+              [(fold-shl) (shl x by)]
+              [(fold-shr) (shr x by)]
+              [(fold-shru) (shr-u ux by)]
+              [(fold-eq) (i64 (= x y))]
+              [(fold-ne) (i64 (!= x y))]
+              [(fold-lt) (i64 (< x y))]
+              [(fold-le) (i64 (<= x y))]
+              [(fold-gt) (i64 (> x y))]
+              [(fold-ge) (i64 (>= x y))]
+              [(fold-ltu) (i64 (<u ux uy))]
+              [(fold-leu) (i64 (<=u ux uy))]
+              [(fold-gtu) (i64 (>u ux uy))]
+              [(fold-geu) (i64 (>=u ux uy))]
+              [(fold-min) (min x y)]
+              [(fold-max) (max x y)]
+              [(fold-minu) (if (<u ux uy) x y)]
+              [else (if (>u ux uy) x y)]))))
+
+;; The number that a constant of a float leaves, as an f64: an f32's is
+;; that exactly.
+(func (real-of [i (@ instr)]) -> f64
+  (if (= (instr.op i) op-f32.const)
+      (f64 (f32.reinterpret_i32 (i32 (instr.a i))))
+      (f64.reinterpret_i64 (instr.a i))))
+
+;; The constant of type t that an operator, `how`, leaves of two, a and
+;; b, as its instruction would; or none. An f32's is worked out as an
+;; f64 and then made an f32, which for + - * / is what the f32's own
+;; instruction gives. A vector's, lane by lane, is of + - * / of lanes
+;; of 32 or 64 bits, and of the operators on bits.
+(func (fold-typed [how i32] [t i32] [a (@ instr)] [b (@ instr)]) -> (@? instr)
+  (case t
+    [(t-i32 t-i64)
+     (let ([(ok v) (fold-bits how (if (= t t-i32) 32 64) (instr.a a)
+                              (instr.a b))])
+       (cond
+         [(not ok) none]
+         [(and (>= how fold-eq) (<= how fold-geu))
+          (instr-with op-i32.const v)]
+         [(= t t-i32) (instr-with op-i32.const (i64 (i32 v)))]
+         [else (instr-with op-i64.const v)]))]
+    [(t-f32 t-f64)
+     (let ([x (real-of a)]
+           [y (real-of b)]
+           [r f64 0.0])
+       (when (or (!= x x) (!= y y)) (return none))
+       (case how
+         [(fold-add) (set! r (+ x y))]
+         [(fold-sub) (set! r (- x y))]
+         [(fold-mul) (set! r (* x y))]
+         [(fold-div) (set! r (/ x y))]
+         [(fold-min) (set! r (min x y))]
+         [(fold-max) (set! r (max x y))]
+         [(fold-copysign) (set! r (copysign x y))]
+         [(fold-eq) (return (instr-with op-i32.const (i64 (= x y))))]
+         [(fold-ne) (return (instr-with op-i32.const (i64 (!= x y))))]
+         [(fold-lt) (return (instr-with op-i32.const (i64 (< x y))))]
+         [(fold-le) (return (instr-with op-i32.const (i64 (<= x y))))]
+         [(fold-gt) (return (instr-with op-i32.const (i64 (> x y))))]
+         [(fold-ge) (return (instr-with op-i32.const (i64 (>= x y))))]
+         [else (return none)])
+       (cond
+         [(!= r r) none]
+         [(= t t-f32)
+          (instr-with op-f32.const (i64-u (i32.reinterpret_f32 (f32 r))))]
+         [else (instr-with op-f64.const (i64.reinterpret_f64 r))]))]
+    [else
+     ;; a's lanes, b's, and what they leave
+     (let ([bytes ((@ u8) (mem-alloc c-who 48))]
+           [size (lane-bytes t)]
+           [lane (lane-type t)]
+           [op (case (lane-type t)
+                 [(t-f32) op-f32.const]
+                 [(t-f64) op-f64.const]
+                 [(t-i64) op-i64.const]
+                 [else op-i32.const])]
+           [i (instr-new c-who op-v128.const)])
+       (i64.store ((@ i64) bytes) (instr.a a))
+       (i64.store offset=8 ((@ i64) bytes) (instr.b a))
+       (i64.store offset=16 ((@ i64) bytes) (instr.a b))
+       (i64.store offset=24 ((@ i64) bytes) (instr.b b))
+       (cond
+         [(one-of how fold-and fold-or fold-xor)
+          (for (at 0 16 8)
+            (let ([p ((@ i64) (+ bytes at))]
+                  [x (i64.load p)]
+                  [y (i64.load offset=16 p)])
+              (i64.store offset=32 p (case how
+                                       [(fold-and) (bit-and x y)]
+                                       [(fold-or) (bit-or x y)]
+                                       [else (bit-xor x y)]))))]
+         [(and (one-of how fold-add fold-sub fold-mul fold-div)
+               (one-of size 4 8))
+          (for (at 0 16 size)
+            (let ([p (+ bytes at)]
+                  [x (instr-with op (if (= size 4)
+                                        (i64 (i32.load ((@ i32) p)))
+                                        (i64.load ((@ i64) p))))]
+                  [y (instr-with op (if (= size 4)
+                                        (i64 (i32.load offset=16 ((@ i32) p)))
+                                        (i64.load offset=16 ((@ i64) p))))])
+              (if-some (r (fold-typed how lane x y))
+                (then (if (= size 4)
+                          (i32.store offset=32 ((@ i32) p) (i32 (instr.a r)))
+                          (i64.store offset=32 ((@ i64) p) (instr.a r))))
+                (else (return none)))))]
+         [else (return none)])
+       (set! (instr.a i) (i64.load offset=32 ((@ i64) bytes)))
+       (set! (instr.b i) (i64.load offset=40 ((@ i64) bytes)))
+       (set! (instr.type i) t)
+       i)]))
+
+;; Whether an instruction is a number or a vector of a type, written out.
+(func (number? [i (@ instr)]) -> i32
+  (and (one-of (instr.op i) op-i32.const op-i64.const op-f32.const
+               op-f64.const op-v128.const)
+       (= (instr.next i) none)))
+
+;; Whether an instruction of core may be written as none or as several.
+(func (soft? [i (@ instr)]) -> i32
+  (or (one-of (instr.op i) core-dead core-pick core-abs core-let core-bind
+              core-take core-if core-case core-call core-tail op-call_ref
+              op-call_indirect)
+      (and (= (instr.op i) op-block) (= (instr.count i) 1))))
+
+;; How far into a record something is, as what is added to the record's
+;; address: a number that says so, by its `b`, for the record is all in
+;; memory, and so is its address (write.schwa, part-borrows?).
+(func (distance [far i64]) -> (@ instr)
+  (let ([i (instr-with op-i32.const far)])
+    (set! (instr.b i) 1)
+    i))
+
+;; Says in an operator's instruction how it is worked out, and of what
+;; type; and whether one says so. No other instruction without a number
+;; after it has anything there.
+(func (fold-marked! [i (@ instr)] [how i32] [t i32])
+  (set! (instr.a i) (i64 (+ how 1)))
+  (set! (instr.b i) (i64 t)))
+
+(func (fold-marked? [i (@ instr)]) -> i32
+  (and (!= (instr.a i) 0) (< (instr.op i) op-count)
+       (= (instr-shape (instr.op i)) shape-none)))
+
+;;; ---------------------------------------------------------------- goals
+;;; What an operation needs to be so is its goal. The judge
+;;; (judge.schwa) goes through a function's core and finds which goals
+;;; are met. Elaborate numbers a function's goals as it makes them. Of
+;;; one that isn't met the judge says the number, and the function is
+;;; elaborated again as far as that goal: there everything that a mistake
+;;; says is at hand, and a function without one pays nothing for it.
+;;;
+;;; What a value's type has to promise, and what is claimed of it, hangs
+;;; on the instruction that leaves the value. So does what is known of a
+;;; value as it is made: what its own type says, where it is taken as one
+;;; of a type that promises less, and what a test asked of it.
+;;;
+;;; What a load, a store, a move, a shift or a division needs is known by
+;;; what the instruction is. Its goals' number is in the instruction
+;;; itself (`other`).
+
+(layout goal
+  [next (@? goal)]
+  [what i32]
+  [type i32] [had i32]
+  [nth i32]                             ; its number among the function's,
+                                        ; or 0: it is no goal
+  [found i32])                          ; of a claim, what the judge found
+                                        ; wherever it came to it: 1 that
+                                        ; it is known to be so, and 2 that
+                                        ; once it wasn't
+
+(consts 0
+  goal-is                               ; the value is a `type`
+  goal-asked                            ; is? is asked of it
+  goal-answer                           ; and this is the answer, whether
+                                        ; it is of the kind of `type`
+  goal-claim                            ; so says whoever wrote it (sure)
+  goal-need                             ; it has to be a `type`, and its
+                                        ; own type says only `had`
+  goal-moved                            ; a place that was moved is in its
+                                        ; buffer, or just past the last
+  goal-there                            ; `had` bytes from it are in its
+                                        ; buffer
+  goal-below                            ; it is from 0 to below `had`
+  goal-divides                          ; it isn't 0
+  goal-fits)                            ; it fits `had` bits, with a sign
+                                        ; or without
+
+;; Which goal isn't met, and what it is about: the buffer that a place is
+;; in and how far, or with none the number that it is.
+(var short-of i32 0)
+(var short-held (@? konst) none)
+(var short-far i64 0)
+
+(func (goal-short! [what i32] [k (@? konst)] [far i64])
+  (set! short-of what)
+  (set! short-held k)
+  (set! short-far far))
+
+;; Whether what a goal asks is so of a value: 1 if it is, 0 if it isn't,
+;; and -1 if that isn't known. The value is `far` bytes into a buffer,
+;; `held`, or if `known` the number that `far` is.
+(func (goal-so [what i32] [type i32] [had i64] [held (@? konst)]
+               [known i32] [far i64])
+  -> i32
+  (case what
+    [(goal-moved goal-there)
+     (let ([size (cond
+                   [held (i64-u (konst.size held))]
+                   [(and known (at-type? type) (at-memdef type)
+                         (memdef.count (sure (at-memdef type))))
+                    (memory-end (sure (at-memdef type)) type)]
+                   [else (return -1)])]
+           [had (cond
+                  [(= what goal-moved) 0]
+                  [(and (= held none) (at-words? type))
+                   (max 1 (shr-u had 2))]
+                  [else (max 1 had)])])
+       (and (>= far 0) (<= (+ far had) size)))]
+    [else
+     (cond
+       [(not known) -1]
+       [(= what goal-below) (and (>= far 0) (< far had))]
+       [(= what goal-divides) (!= far 0)]
+       [else (and (>= far (shl -1 (- had 1))) (< far (shl 1 had)))])]))
+
+;; Notes that a goal isn't met, and returns whether it is so.
+(func (goal-missed? [what i32] [type i32] [had i64] [held (@? konst)]
+                    [known i32] [far i64])
+  -> i32
+  (when (goal-so what type had held known far) (return 0))
+  (goal-short! what held far)
+  1)
+
+;; Hangs a goal, or what is known, on an instruction.
+(func (goal-hung! [i (@ instr)] [what i32] [type i32] [had i32] [nth i32])
+  (let ([g (mem-new c-who goal)])
+    (set! (goal.next g) none)
+    (set! (goal.what g) what)
+    (set! (goal.type g) type)
+    (set! (goal.had g) had)
+    (set! (goal.nth g) nth)
+    (set! (goal.found g) 0)
+    (if-some (first ((@? goal) (instr.goals i)))
+      (then
+       (let ([last first])
+         (while-some (next (goal.next last)) (set! last next))
+         (set! (goal.next last) g)))
+      (else (set! (instr.goals i) (i32 g))))))
+
+;; The buffer or the data that an address is in, or none, and how many
+;; bytes from its first it is. A constant may be made of another.
+(func (buffer-at [at (@? instr)]) -> ((@? konst) i64)
+  (let ([on i64 0])
+    (while-some (i at)
+      (when (!= (instr.op i) core-konst) (return (values none 0)))
+      (let ([k ((@? konst) (i32 (instr.b i)))])
+        (set! on (+ on (instr.a i)))
+        (set! at none)
+        (when-some (k k)
+          (when (one-of (konst.born k) konst-buffer konst-data)
+            (return (values k on)))
+          (set! at (konst.core k)))))
+    (values none on)))
+
+;; Returns the number that is just past the last thing of a memory
+;; which says how many it holds, as a place of type t there is kept:
+;; a word's number, or a byte's.
+(func (memory-end [m (@ memdef)] [t i32]) -> i64
+  (let ([holds (memdef.holds m)]
+        [bytes (* (i64-u (memdef.count m)) (i64-u (at-size holds)))])
+    (if (at-words? t) (shr-u bytes 2) bytes)))

@@ -1277,7 +1277,7 @@
   (text-is! (sure notes) "Notes of many lines.\nType, choose, cut, paste.")
   (text-is! (sure tags) "ggg\nschwa\nwidgets")
   (set! greeting (text-of none))
-  (text-is! (sure greeting) "Grüße aus Köln")
+  (text-is! greeting "Grüße aus Köln")
   (set! day (date-today))
   (set! due (+ (date-today) 14))
   (say! "Nothing done yet")

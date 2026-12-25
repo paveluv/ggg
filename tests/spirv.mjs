@@ -76,7 +76,7 @@ made = build('tests/shade.schwa', 'out/spirv-test/no.wasm', 'wgsl+glsl');
 if (made.status === 0
     || !made.said.includes('schwac knows no glsl: a module is built for '
                            + 'wasm, wgsl, spirv, msl, and with places, '
-                           + 'names, checks or keep')) {
+                           + 'sures, names, checks or keep')) {
   fail(`a language that is not written is refused by name: ${made.said}`);
 }
 

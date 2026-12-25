@@ -1663,19 +1663,19 @@
              (text-str! all ") { return; }\n"))
            (text-str! all "  s.f_0(int(at.x), int(at.y)")
            (when (= ways 3) (text-str! all ", int(at.z)"))
-           (when (takes-a-run? (sure first))
+           (when (takes-a-run? first)
              (text-str! all (str+ ", float4(given[0], given[1], given[2], "
                                   "given[3])")))
            (text-str! all ");\n}\n"))]
         [else
          (text-str! all "\nstruct Pixel {\n")
-         (carried! all (sure second) options types handed)
+         (carried! all second options types handed)
          (text-str! all "};\n")
          ;; and a corner gives that, with how far inside each plane it
          ;; is, and how big its point is
          (when (or clips points)
            (text-str! all "struct Placed {\n")
-           (carried! all (sure second) options types handed)
+           (carried! all second options types handed)
            (when points (text-str! all "  float size [[point_size]];\n"))
            (when clips
              (write-parts all "  float inside [[clip_distance]] ["
@@ -1684,11 +1684,11 @@
          ;; what a corner is read from the draw's buffers
          (when (> (fn.params (sure first)) 2)
            (text-str! all "struct Corner {\n")
-           (for (k 2 (fn.params (sure first)))
+           (for (k 2 (fn.params first))
              (write-parts all "  "
                           (str (msl-type
                                 (i32.load ((@ i32)
-                                           (+ (fn.param-types (sure first))
+                                           (+ (fn.param-types first)
                                               (shl k 2))))))
                           " a" (int k) " [[attribute(" (int (- k 2))
                           ")]];\n"))
@@ -1697,7 +1697,7 @@
                       (str (if (or clips points) "Placed" "Pixel"))
                       " vs(uint corner [[vertex_id]], "
                       "uint which [[instance_id]]")
-         (when (> (fn.params (sure first)) 2)
+         (when (> (fn.params first) 2)
            (text-str! all ", Corner from [[stage_in]]"))
          (text-bytes! all (text-start given-takes) (text-size given-takes))
          (text-bytes! all (text-start takes) (text-size takes))
@@ -1705,7 +1705,7 @@
          (text-bytes! all (text-start keeps) (text-size keeps))
          (text-bytes! all (text-start given-keeps) (text-size given-keeps))
          (text-str! all "  const auto r = s.f_0(int(corner), int(which)")
-         (for (k 2 (fn.params (sure first)))
+         (for (k 2 (fn.params first))
            (write-parts all ", from.a" (int k)))
          (write-parts all ");\n  "
                       (str (if (or clips points) "Placed" "Pixel"))
@@ -1720,7 +1720,7 @@
               (write-parts all "  to.inside[" (int (- k handed)) "] = r.v"
                            (int k) ";\n"))])
          (text-str! all "  return to;\n}\n")
-         (let ([(colors color-types) (results-of (sure second))])
+         (let ([(colors color-types) (results-of second)])
            ;; what is given of a pixel: a color for each thing drawn
            ;; on, and then its depth and its samples
            (when (> colors 1)

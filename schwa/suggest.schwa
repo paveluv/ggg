@@ -453,9 +453,9 @@
                                 (str (fields-text layout)))))))
             (return ""))))
       (if (and (is? layout-def d)
-               (vec-count (layout-def.names (sure-is layout-def d))))
+               (vec-count (layout-def.names d)))
           (string-of ": " (str of) " has "
-                     (str (fields-text (sure-is layout-def d))))
+                     (str (fields-text d)))
           ""))))
 
 (func (saying [before (@ str)] [name i32] [after (@ str)]) -> (@ str)
@@ -528,7 +528,7 @@
     (none-found!)
     (for (a 0 (atoms-count atoms))
       (let ([d (lib-ref l a)]
-            [by (if (and d (= (def.atom (sure d)) atom))
+            [by (if (and d (= (def.atom d) atom))
                     4
                     (nearness name (atom-str atoms a) a))])
         (when (and by (>= by nearest) (!= a atom)

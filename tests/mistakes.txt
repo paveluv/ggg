@@ -15,17 +15,11 @@ line 7: f: 2.5 is not a whole number, for an i32
 line 3: shr-u: a negative number has no value without a sign
   in (shr-u -1 28)
 > a compare with a sign of a number past 2^31
-line 3: f: <: 3000000000 is a negative number as an i32, and < takes its sign:
-<u takes none
-  in (< x 3000000000)
+taken
 > rem of one
-line 3: f: rem: 4294967280 is a negative number as an i32, and rem takes its
-sign: rem-u takes none
-  in (rem x 4294967280)
+taken
 > max of one
-line 3: f: max: 4294967295 is a negative number as an i32, and max takes its
-sign: max-u takes none
-  in (max x 4294967295)
+taken
 > and what takes no sign takes it
 taken
 > (i32 x) of a float written out drops its fraction
@@ -56,9 +50,8 @@ line 4: f: -40000 doesn't fit rec.m, a field of 16 bits
 > and what fits, with a sign or without
 taken
 > a string compared by =
-line 3: f: =: a string is its address, and = would compare two addresses:
-(str=? a b) is whether they hold the same, (= (i32 a) (i32 b)) whether they are
-one string
+line 3: f: =: a place is compared with a place of its type, or with none: a
+number is neither
   in (= s "one")
 > two strings that are known, and one by its address
 taken
@@ -298,11 +291,9 @@ line 3: f: i32.store: (@? i32) may be none: it is compared by = and !=, and a
 test makes (@ i32) of it
   in (i32.store p 1)
 > a place that can't be none as a test
-line 4: f: if: (@ shot) is always a place, and is no test
-  in (if s 1 0)
+taken
 > a place that can't be none to not
-line 4: f: not: (@ shot) is always a place, and is no test
-  in (not s)
+taken
 > a place compared with a number
 line 4: f: =: a place is compared with a place of its type, or with none: a
 number is neither
@@ -417,9 +408,7 @@ taken
 line 3: f: none is no place, and no number: i32 is wanted
   in (i32 none)
 > a place that can't be none tested for one
-line 6: f: if-some: (@ shot) is always a place, and is no test
-  in (if-some (t s) (then (set! n (shot.on t))))
-  in (when-some (t s) (set! n (shot.on t)))
+taken
 > a place or a place of another thing
 line 6: f: if: its branches are (@ shot) and (@ foe)
   in (if-some (it s) (then it) (else e))
@@ -464,14 +453,9 @@ line 4: f: if-some takes a place that may be none, and is given i32
 line 5: f: it is (if-some (name place) branch), or with a branch more
   in (if-some s (then 1) (else 0))
 > the variable that is tested set to none where it is a place
-line 6: f: none is no place, and (@ shot) is always one
-  in (set! s none)
-  in (if-some (t s) (then (set! s none) (shot.on t)) (else 0))
+taken
 > and set there to what may be none
-line 8: f: s wants (@ shot), has (@? shot): a test found s to be a place here,
-and (while-some (x s step) ...) goes on until there is none
-  in (set! s (find 1))
-  in (if-some (t s) (then (set! s (find 1)) (set! n (shot.on t))))
+taken
 > the name of a place in the branch where it is none
 line 5: f: t is not defined
   in (shot.on t)
@@ -496,11 +480,7 @@ taken
 > a walk with its step in its head is taken
 taken
 > the variable of a walk set in its body to what may be none
-line 8: f: n wants (@ node), has (@? node): a test found n to be a place here,
-and (while-some (x n step) ...) goes on until there is none
-  in (set! n (node.next at))
-  in (block continue (set! sum (+ sum (node.value at))) (set! n (node.next at))
-(begin))
+taken
 > a walk's step that is no place of the walk's
 line 7: f: n wants (@? node), has (@ shot)
   in (br top n s)
@@ -517,14 +497,9 @@ at))) (begin)) (br top first (node.next at))))
 > a walk of a kind with its step in its head is taken
 taken
 > the variable of a walk of a kind set to another in its body
-line 11: f: l wants (@ pair), has (@? form)
-  in (set! l (pair.cdr p))
-  in (block continue (set! l (pair.cdr p)) (set! n (+ n 1)) (begin))
+taken
 > a jump back to a loop inside the form that found the place
-line 9: f: n wants (@ node), has (@? node): a test found n to be a place here,
-and (while-some (x n step) ...) goes on until there is none
-  in (br top n (node.next at))
-  in (if (< sum 9) (then (br top n (node.next at))))
+taken
 > a jump back to a loop that carries a value
 line 4: f: br: to a loop it is (br loop v value), v from before it
   in (br top 1)
@@ -598,7 +573,7 @@ line 5: f: shot.on: this is the place after the last of shots, which holds 8,
 and nothing is there
   in (shot.on (+ shots 8))
 > what the place after data's last holds
-line 4: f: held: this is the place after the last of primes, which holds 4, and
+line 4: f: ^: this is the place after the last of primes, which holds 4, and
 nothing is there
   in (^ (+ primes 4))
 > a constant that is a place past the end of its buffer
@@ -796,10 +771,42 @@ line 3: (func) has no (name [parameter type] ...)
 taken
 > nor is it a place that is known as the module is built
 taken
+> a mistake in an inline function is its own, wherever it is called
+line 7: wrong: nowhere is not defined
+  in (nowhere n)
+  in (+ y (nowhere n))
+> also in a branch that the call would leave out
+line 7: sided: nowhere is not defined
+  in (nowhere n)
+  in (if (= n 1) 5 (nowhere n))
+> and what is wrong with a call alone is the caller's
+line 3: f: 1.5 is not a whole number, for an i32
+  in (doubled 1.5)
+> the branches of an if have one type, whichever a call picks
+line 4: either: 1.5 is not a whole number, for an i64
+  in (if n 1.5 (i64 2))
+  in (let ((y (if n 1.5 (i64 2)))) (i32 y))
+> no address picks what is built
+line 4: f: nowhere is not defined
+  in (nowhere 1)
+  in (if (= (i32 room) 16) 5 (nowhere 1))
+> nor is one a case's key
+line 4: f: a case's key is made of an address, which is known only once the
+module's memory is laid out
+  in (case n (((i32 room)) 1) (else 2))
+> nor how often a form is written out
+line 6: f: where unroll begins is made of an address, which is known only once
+the module's memory is laid out
+  in (unroll (i from (+ from 3)) (inc! n i))
+  in (let ((n 0)) (unroll (i from (+ from 3)) (inc! n i)) n)
+> but whether a place is none is known, and which of a buffer's is first
+taken
 > and what a call leaves is no place that is known then
 taken
 > nor what a let leaves, whose variable is another's name
-taken
+line 6: f: bird.kind: this is the place after the last of birds, which holds 4,
+and nothing is there
+  in (bird.kind (+ (let ((z y)) ((@ bird) birds)) 4))
 > what a layout of types and a function for any do is taken
 taken
 > a row of shots read as foes
@@ -911,76 +918,33 @@ line 9: f: gvar.type is of a record of gvar, and is given (@ fn)
   in (gvar.type g)
   in (case-is x ((g fn) (gvar.type g)) ((v gvar) 0))
 > a variable set by an older name to what its new name can't be
-line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (if-is (z fn y) (then (set! x b) (fn.params z)) (else -1))
+taken
 > and set so by a local.tee
-line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (local.tee x b)
-  in (def.kind (local.tee x b))
+taken
 > and set among several, to a place of the family
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-def). To set it, test a copy, (let ([copy y]) ...)
-  in (set! (values x n) (two y))
-  in (if-is (z fn y) (then (set! (values x n) (two y)) (set! n (fn.params z))))
+taken
 > and in a case-is, further down a loop than the name is read
-line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (loop again (set! n (+ n (fn.params z))) (set! x b) (when (< n 9) (br
-again)))
+taken
 > and by a jump back to a loop that begins where it has the name
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (br again x b)
-  in (if n (then (br again x b)))
+taken
 > and by a walk inside, whose own name for it is of another kind
-line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (br top x b)
-  in (if-is (v gvar x) (then (inc! n) (br top x b)))
+taken
 > and in what a try tries
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (try (set! x b) (throw gone) (catch_all (set! n (fn.params z))))
+taken
 > and in a function that is written out, by its parameter's name
-line 10: g: p is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! p b)
-  in (if-is (z fn y) (then (set! p b) (fn.params z)) (else -1))
+taken
 > and by a macro that is given the older name
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (if-is (z fn y) (then (set! x b) (set! n (fn.params z))))
+taken
 > and where the new name is _, and the one before it is narrower too
-line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (if-is (_ fn y) (then (set! x b) (fn.params y)) (else -1))
+taken
 > and where every name that it was found by is _
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (if-is (_ fn _) (then (set! x b) (fn.params _)) (else -1))
+taken
 > and where a let hides the new name for a while
-line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (let ((z 1)) (set! x b))
+taken
 > and where one hides every name that it was found by
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (let ((z 1) (y 2)) (set! x b))
+taken
 > and where it was tested twice, and each name found another kind
-line 9: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (if-is (z gvar x) (then (set! x b)))
+taken
 > several set at once, one of them to another kind
 line 10: f: x is (@ fn), and is given (@ def)
   in (set! (values x n) (two x))
@@ -991,58 +955,34 @@ taken
 taken
 > a field and a variable of the module's are read once, and may be set
 taken
-> a set that is the last thing done is refused as any other is
-line 10: stripped: f is q here, an (@ quote): what sets it must be one, and
-this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f (quote.of q))
-  in (if-is (q quote at) (then (set! f (quote.of q))))
+> and by a set that is the last thing done
+taken
 > and one that a jump back to a loop follows
-line 11: value-of: f is q here, an (@ quote): what sets it must be one, and
-this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f (quote.of q))
-  in (case-is at ((q quote) (set! f (quote.of q)) (br again)) ((n num) (return
-(num.value n))))
-> a copy that is tested is taken, and a jump that sets the variable
+taken
+> and of a copy that is tested, and by a jump
 taken
 > a walk of a kind, whose variable is set to another by its older name
-line 10: bare: f is q here, an (@ quote): what sets it must be one, and this is
-an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f other)
-  in (if (= (quote.of q) odd) (then (set! f other)))
-> which a copy that walks is free of, as the message says
 taken
-> where a macro wrote the new name, the message has the tested one
-line 11: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (if-is (it fn y) (then (set! x b)))
-> and neither where a macro wrote both
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (if-is (it fn some) (then (set! x b)))
-> but all of them where the variable is the macro's own
-line 12: f: from is it here, an (@ fn): what sets it must be one, and this is
-an (@ gvar). To set it, test a copy, (let ([copy some]) ...)
-  in (set! from b)
-  in (if-is (it fn some) (then (set! from b)))
+> and of a copy that walks
+taken
+> and where a macro wrote the new name
+taken
+> and where a macro wrote both
+taken
+> and where the variable is the macro's own
+taken
 > a parameter set by the name that a form gave it, and given no variable
 taken
 > and one set by a macro that stands for it
 taken
 > and after such a set nothing is made of the number that was given
 taken
-> but before it the number is known, and is no place there
-line 13: f: def.kind: this is the place after the last of fns, which holds 4,
-and nothing is there
-  in (def.kind (+ fns i))
-  in (let ((kind (def.kind (+ fns i)))) (set! (itself i) 0) (+ kind i))
+> nor before it: a function is held to what it says by itself
+taken
 > a jump back that what the call gives leaves out is no mistake
 taken
-> but a loop with no jump back is one, in a function written out too
-line 4: turns: a loop that nothing jumps back to runs once, as a block does:
-(while test ...) and (forever ...) repeat
-  in (loop again (inc! n))
+> nor is a loop with no jump back, in a function written out too
+taken
 > a variable that is always a place, and is given nothing to begin as
 line 8: f: w can't be none, and is given no first value: give it one, or say
 (@? fn), which begins as none
@@ -1206,7 +1146,11 @@ line 3: (sub nothing) is not (sub layout)
 > a layout that takes types and begins as another
 line 4: a layout that takes types begins as no other does
 > a string that is written out is a place of str
-taken
+line 5: f: =: a string is its address, and = would compare two addresses:
+(str=? a b) is whether they hold the same, (= (i32 a) (i32 b)) whether they are
+one string
+  in (= "abc" "abc")
+  in (+ (str-len s) (str-byte "abc" 1) (= "abc" "abc") (i32 "abc"))
 > a string where a number is wanted
 line 5: f: g wants i32, has (@ str)
   in (g "abc")
@@ -1227,8 +1171,7 @@ line 4: f: =: a string is its address, and = would compare two addresses:
 one string
   in (= s "abc")
 > a string that is written out as a test
-line 4: f: if: (@ str) is always a place, and is no test
-  in (if "abc" 1 2)
+taken
 > a module's variable that says a number and is a string
 line 3: name wants i32, has (@ str)
 > a number in a string's field
@@ -1250,7 +1193,7 @@ number's digits
 > a string in data of places of something else
 line 4: data wants (@ shot), has (@ str)
 > the place after the last of data of strings
-line 4: f: held: this is the place after the last of names, which holds 2, and
+line 4: f: ^: this is the place after the last of names, which holds 2, and
 nothing is there
   in (^ (+ names 2))
   in (str.length (^ (+ names 2)))
@@ -1458,9 +1401,8 @@ line 3: f: if: its branches are i32 and (@? str): (or a b) is 1 or 0, and
 (some-or a b) is the place a, or b where a is none
   in (if c (or a b) b)
 > a list gone along by a name that a test gave
-line 5: f: g wants (@ grace), has (@? grace): a test found next to be a place
-here, and g is that variable, and (while-some (g next step) ...) goes on until
-there is none
+line 5: f: g wants (@ grace), has (@? grace): g is never none, and (while-some
+(g first step) ...) goes on until there is none
   in (set! g (grace.next g))
   in (if-some (g next) (then (set! g (grace.next g)) 1) (else 0))
 > strings joined that the code works out
@@ -1829,13 +1771,9 @@ meta/prelude.schwa say its words
 > but a word that means something only inside a form may be a name
 taken
 > a loop that nothing jumps back to, which runs once
-line 4: f: a loop that nothing jumps back to runs once, as a block does: (while
-test ...) and (forever ...) repeat
-  in (loop again (set! n (+ n 1)))
+taken
 > and one with no name, which nothing can jump back to
-line 4: f: a loop that nothing jumps back to runs once, as a block does: (while
-test ...) and (forever ...) repeat
-  in (loop (set! n (+ n 1)))
+taken
 > a walk of a list from a call is taken
 taken
 > an import with a prefix, and none said
@@ -1884,11 +1822,7 @@ takes any
 > a library that is uninterruptible: its loop isn't written out elsewhere
 line 5: f: map-next is written out and has a loop, which can be stopped: (ggg
 map) is uninterruptible
-  in (loop continue (if (<u i (map.room m)) (then (when (!= (map-slot.key
-(map-slot-at m i)) map-none) (return i)) (inc! i) (br continue))))
-  in (block break (loop continue (if (<u i (map.room m)) (then (when (!=
-(map-slot.key (map-slot-at m i)) map-none) (return i)) (inc! i) (br
-continue)))))
+  in (inline map-next m 0)
 > a check in a function that a test calls, whose result it would be
 line 5: count-of: check stands in a (test name form ...), and ends it: a
 function that a test calls returns a truth, and the test checks that
@@ -1898,10 +1832,9 @@ line 5: peak: check stands in a (test name form ...), and ends it: a function
 that a test calls returns a truth, and the test checks that
   in (check (= n 4))
 > and in one that is written out in the test
-line 3: test:written-out: check stands in a (test name form ...), and ends it:
-a function that a test calls returns a truth, and the test checks that
+line 5: three?: check stands in a (test name form ...), and ends it: a function
+that a test calls returns a truth, and the test checks that
   in (check (= n 3))
-  in (three? 3)
 > and in one that gives nothing
 line 4: f: check stands in a (test name form ...), and ends it: a function that
 a test calls returns a truth, and the test checks that
@@ -1920,3 +1853,120 @@ number times that
 taken
 > what is no number has no name
 line 3: nan is not defined: schwa has (/ 0.0 0.0)
+> a place that a test shows is one is taken
+taken
+> and is moved, compared, and counted from, as any other
+taken
+> and in a loop, where nothing in it sets the variable, or a test does
+taken
+> and where two ways meet, if it is one by both
+taken
+> and a kind that a test shows
+taken
+> and a variable of the module's, until anything may set it
+taken
+> a mistake on a way that is never taken is none
+taken
+> a place in the branch where it is none
+line 4: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+  in (if p 0 (pt.x p))
+> a place after a test that both ways go on from
+line 7: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+> a place by a test that is true without it
+line 5: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+  in (if (or k p) (pt.x p) 0)
+> a place that was tested, and set since
+line 9: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+  in (return (pt.x p))
+> a place that is left for only by two tests
+line 6: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+> a place that a loop sets after it is read
+line 8: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+  in (+ n (pt.x p))
+> a place that a loop may have set to none
+line 9: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x last)
+  in (let ((last (@? pt) spots)) (for (i 0 n) (set! last (find i))) (pt.x last))
+> a place that is one by one way of two
+line 9: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)
+  in (let ((p (@? pt) none)) (if k (set! p spots) (use)) (pt.x p))
+> a kind in the branch where it isn't
+line 8: f: cat.lives is of a record of cat, and is given (@ thing)
+  in (cat.lives t)
+  in (if (is? cat t) 0 (cat.lives t))
+> a kind that nothing tested
+line 7: f: cat.lives is of a record of cat, and is given (@ thing)
+  in (cat.lives t)
+> a kind where another was found
+line 8: f: cat.lives is of a record of cat, and is given (@? thing)
+  in (cat.lives t)
+  in (if (is? dog t) (cat.lives t) 0)
+> a variable of the module's that a call may have set
+line 9: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x top)
+  in (return (pt.x top))
+> a field that was tested is read anew
+line 5: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x (pt.next p))
+  in (return (pt.x (pt.next p)))
+> a shift by a number that a variable holds
+line 4: f: shl: i32 has 32 bits, and this is by 40
+  in (shl 1 k)
+  in (let ((k 40)) (shl 1 k))
+> and a division by one
+line 4: f: /: by zero
+  in (/ 7 k)
+  in (let ((k 0)) (/ 7 k))
+> a place moved out of its buffer by a number that a variable holds
+line 6: f: +: this is past the end of spots, which holds 4
+  in (+ p k)
+  in (pt.x (+ p k))
+> and to its end, where nothing is
+line 6: f: pt.x: this is the place after the last of spots, which holds 4, and
+nothing is there
+  in (pt.x (+ p k))
+  in (let ((p spots) (k 4)) (pt.x (+ p k)))
+> a claim of what is known to be none
+line 5: f: sure: this is none, whenever it is come to
+  in (sure p)
+  in (pt.x (sure p))
+> and that one is of a kind, where it is known to be of another
+line 8: f: sure-is: this is fn, whenever it is come to
+  in (sure-is gvar x)
+  in (gvar.type (sure-is gvar x))
+> more bytes filled than the buffer has
+line 5: f: memory.fill: this is past the end of spots, which holds 4
+  in (memory.fill spots 0 n)
+  in (let ((n 40)) (memory.fill spots 0 n))
+> and more things copied than there are from there
+line 5: f: memory.copy: this is past the end of spots, which holds 4
+  in (memory.copy spots (+ spots 3) n)
+  in (let ((n 9)) (memory.copy spots (+ spots 3) n))
+> a place in a catch, which what was tried may have set
+line 12: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x q)
+  in (return (pt.x q))
+> a place that may be none, returned as one that can't be
+line 4: f: the function wants (@ pt), has (@? pt)
+> a place after a block that a jump left before the test
+line 8: f: pt.x: (@? pt) may be none: it is compared by = and !=, and a test
+makes (@ pt) of it
+  in (pt.x p)

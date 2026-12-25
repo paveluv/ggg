@@ -399,7 +399,7 @@
 (func (font-init! [f (@ font)] [family (@ str)] [px f32] [weight i32])
   (if (font-known? f)
       (begin
-        (when (and (= (font.family f) family) (= (font.px f) px)
+        (when (and (= (i32 (font.family f)) (i32 family)) (= (font.px f) px)
                    (= (font.weight f) weight))
           (return))
         (set! fonts-stale 1))

@@ -1014,7 +1014,7 @@ them). A function's body is WAT in folded form:
   says that the session is over, and bit 16 that a key which stops was
   pressed.
 
-  - The compiler puts the checks in (`schwa/expand.schwa`,
+  - The compiler puts the checks in (`schwa/write.schwa`,
     `schwa/link.schwa`), so you write the code as any other. A
     library is built either way, by the module that holds it. A module
     that doesn't say `(interruptible)` has none of it, so a game pays
@@ -2201,8 +2201,14 @@ also build itself, to the same bytes, and the tests check that it does.
   - `schwa/defs.schwa`: types, definitions and libraries;
   - `schwa/macro.schwa`: macros, each use written out as the form it
     stands for;
-  - `schwa/expand.schwa`: the expander, which makes a function's forms
-    into instructions and finds every form's type;
+  - `schwa/core.schwa`: core, the small language that a function is
+    turned into: every name resolved, every value with a type;
+  - `schwa/expand.schwa`: makes core of a function's forms, and finds
+    every form's type;
+  - `schwa/judge.schwa`: goes through core, works out what is known at
+    each point, and refuses what is wrong there. It changes nothing in
+    the code;
+  - `schwa/write.schwa`: makes a function's instructions of its core;
   - `schwa/build.schwa`: what reads a file's definitions and those of
     the libraries it imports;
   - `schwa/link.schwa`: the linker, which makes a module of what the
@@ -2313,10 +2319,17 @@ text (`./build wat fireflies`).
 
 What the two say of a mistake is held to one text,
 `tests/mistakes.txt`: the same words, and the line that the mistake is
-on, for each program of `tests/mistakes.schwa`. A mistake in a file's
-header is held the same way: `tests/headers.mjs` builds each file of
-`tests/fixtures/headers.schwa` with both, and what they say is held
-to `tests/fixtures/headers.txt`. schwac goes on after a mistake:
+on, for each program of `tests/mistakes.schwa`. There is one exception.
+Mistakes that hang on what is known of a value, such as reading a place
+that may be none there, are found by schwac alone
+(`schwa/judge.schwa`). The Chez compiler builds such a program, and
+`tests/judged.txt` lists them. `./build` has a new schwac build its own
+source right away, so a mistake of that kind in schwac is found too.
+
+A mistake in a file's header is held to one text the same way:
+`tests/headers.mjs` builds each file of `tests/fixtures/headers.schwa`
+with both, and what they say is held to `tests/fixtures/headers.txt`.
+schwac goes on after a mistake:
 it leaves out the definition that has it (of a function with a
 mistake in its body, the body), and builds the next. It says up to
 20 mistakes, in the order of the definitions, a library's before

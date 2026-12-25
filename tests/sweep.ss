@@ -26,7 +26,7 @@
 ;; Variables that are in no roots, and what is done with each instead.
 (define not-roots
   '(;; an entry of these is taken out if nothing else has it (defs-lists!)
-    c-nths c-rows c-severals c-sigrefs c-held
+    c-nths c-rows c-severals c-sigrefs
     ;; and of this one, which is not in the memory that is swept
     ;; (forget-written!)
     writtens
@@ -38,10 +38,19 @@
     ;; the files read for a suggestion, in an arena of their own, given
     ;; back as each answer begins, before a sweep (files-forget!)
     near-files near-who near-forms
+    ;; the judge's, in an arena of its own that is given back after each
+    ;; core, and begun anew for the next (judged)
+    own changes values-of var-stamps globals asked arounds set-vars
+    ;; set and read within the one mistake that it is said in
+    ;; (goal-short!)
+    short-held
+    ;; a compiler of files has these alone, if it is asked for them
+    ;; (sures-kept!)
+    claims needed needless
     ;; begun anew before anything reads them: for each function that is
     ;; trimmed (trim!) or asked about (params-set), and for each form
     ;; that is defined (definition-begins!)
-    just-set sets uses-seen written-by-macro))
+    just-set sets written-by-macro))
 
 (define (forms path)
   (call-with-input-file path

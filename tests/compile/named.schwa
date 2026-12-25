@@ -1,0 +1,226 @@
+;;; tests/compile/named.schwa — a name that a test gives and the
+;;; variable that was tested: where they have to be told apart, as the
+;;; variable is set while the name is still to be read, and where they
+;;; don't, by every way that code goes on. tests/named.mjs runs each
+;;; function against the same with every such name a copy.
+
+(module (tests compile named))
+
+(layout node [value i32] [next (@? node)])
+(buffer nodes node 9)
+(tag (gone))
+(func (note [n (@ node)]) -> i32 (node.value n))
+(func inline (sum2 [a (@ node)] [b i32]) -> i32 (+ (node.value a) b))
+(func inline (kept [a (@ node)]) -> i32
+  (let ([n 0]) (while (< n 3) (inc! n (node.value a))) n))
+(func inline (own [a (@ node)] [b (@ node)]) -> i32
+  (set! a b) (node.value a))
+
+;; A list of the nine, and where it begins.
+(func (fill!)
+  (for (i 0 9)
+    (let ([n (+ nodes i)])
+      (set! (node.value n) (+ 10 (* i i)))
+      (set! (node.next n) (if (< i 8) (+ nodes (+ i 1)) none)))))
+(func (first-node) -> i32 (i32 nodes))
+(expose "fill" fill!)
+(expose "first" first-node)
+
+;; read, then set
+(func (a1 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (let ([v (node.value n)]) (set! p q) (+ v (!= p none))))
+    (else 0)))
+;; set, then read
+(func (a2 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p) (then (set! p q) (+ (node.value n) (!= p none))) (else 0)))
+;; set in one branch, read in the other
+(func (a3 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (if k (begin (set! p q) (!= p none)) (node.value n)))
+    (else 0)))
+;; set in one branch, read after both
+(func (a4 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (if k (then (set! p q))) (+ (node.value n) (!= p none)))
+    (else 0)))
+;; set in one that returns, read after
+(func (a5 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (when k (set! p q) (return (!= p none))) (node.value n))
+    (else 0)))
+;; in a loop: read before the set, and come to again
+(func (a6 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (while (> k 0) (inc! s (node.value n)) (set! p q) (dec! k)))
+    (+ s (!= p none))))
+;; in a loop that is left after the set
+(func (a7 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (block out
+        (loop again
+          (inc! s (node.value n))
+          (when (> k 0) (set! p q) (br out))
+          (inc! k)
+          (br again))))
+    (+ s (!= p none))))
+;; set by the jump back alone, and read after the loop
+(func (f1 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (loop again
+        (inc! s (!= p none))
+        (dec! k)
+        (when (> k 0) (br again p q)))
+      (inc! s (node.value n)))
+    s))
+;; and read after a block that a later turn leaves the loop for
+(func (f2 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (block out
+        (loop again
+          (inc! s (!= p none))
+          (when (= k 1) (br out))
+          (dec! k)
+          (when (> k 0) (br again p q)))
+        (return s))
+      (inc! s (node.value n)))
+    s))
+;; the walk that steps
+(func (a8 [p (@? node)]) -> i32
+  (let ([s 0]) (while-some (n p (node.next n)) (inc! s (node.value n))) s))
+;; the walk by hand
+(func (a9 [p (@? node)]) -> i32
+  (let ([s 0])
+    (while p
+      (when-some (n p) (inc! s (node.value n)) (set! p (node.next n))))
+    s))
+;; thrown past
+(func (b1 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (try (begin (set! s (note n)) (set! p q) (when k (throw gone)))
+        (catch (gone) (inc! s (node.value n)))))
+    (+ s (!= p none))))
+(func (b2 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (let ([s 0])
+    (when-some (n p)
+      (try (begin (set! s (note n)) (when k (throw gone)))
+        (catch (gone) (set! p q)))
+      (when (= k 2) (inc! s (node.value n))))
+    (+ s (!= p none))))
+;; a name of a name
+(func (b3 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (if-some (m n)
+            (then (set! p q) (+ (node.value m) (!= p none)))
+            (else 1)))
+    (else 0)))
+(func (b4 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (let ([v (node.value n)])
+            (if-some (m n)
+              (then (set! p q) (+ v (node.value m) (!= p none)))
+              (else 1))))
+    (else 0)))
+;; the name is set
+(func (b5 [p (@? node)] [q (@ node)]) -> i32
+  (if-some (n p) (then (set! n q) (+ (node.value n) (!= p none))) (else 0)))
+;; and lets of it
+(func (b6 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (let ([m n]) (set! p q) (+ (node.value m) (!= p none))))
+    (else 0)))
+(func (b7 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (set! p q) (let ([m n]) (+ (node.value m) (!= p none))))
+    (else 0)))
+(func (b8 [p (@? node)] [q (@ node)]) -> i32
+  (if-some (n p)
+    (then (let ([m n]) (set! m q) (+ (node.value m) (node.value n))))
+    (else 0)))
+;; calls that are written out
+(func (c1 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p) (then (sum2 n (begin (set! p q) (!= p none)))) (else 0)))
+(func (c2 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p)
+    (then (let ([v (kept n)]) (set! p q) (+ v (!= p none))))
+    (else 0)))
+(func (c3 [p (@? node)] [q (@? node)]) -> i32
+  (if-some (n p) (then (set! p q) (+ (kept n) (!= p none))) (else 0)))
+(func (c4 [p (@? node)] [q (@ node)]) -> i32
+  (if-some (n p) (then (+ (own n q) (node.value n) (!= p none))) (else 0)))
+(func (c5 [p (@? node)]) -> i32
+  (if-some (n p) (then (+ (sum2 n 1) (sum2 n 2))) (else 0)))
+;; of a let's variable, and one that borrowed
+(func (d1 [p (@? node)] [q (@? node)]) -> i32
+  (let ([o p])
+    (if-some (n o)
+      (then (set! p q) (+ (node.value n) (!= p none)))
+      (else 0))))
+(func (d2 [p (@? node)] [q (@? node)]) -> i32
+  (let ([o p])
+    (if-some (n o)
+      (then (set! o q) (+ (node.value n) (!= p none) (!= o none)))
+      (else 0))))
+(func inline (stepped [o (@? node)] [q (@? node)]) -> i32
+  (if-some (n o) (then (set! o q) (+ (node.value n) (!= o none))) (else 0)))
+(func (d3 [p (@? node)] [q (@? node)]) -> i32 (+ (stepped p q) (!= p none)))
+(func inline (looked [o (@? node)]) -> i32
+  (if-some (n o) (then (node.value n)) (else 0)))
+(func (d4 [p (@? node)]) -> i32 (+ (looked p) (looked p)))
+;; both arms of a case
+(func (e1 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (case k
+            [(0) (set! p q)]
+            [(1) (return (node.value n))]
+            [else (nop)])
+          (+ (node.value n) (!= p none)))
+    (else 0)))
+(func (e2 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (case k
+            [(0) (set! p q) (return (!= p none))]
+            [(1 2 3 4 5) (return (node.value n))]
+            [else (nop)])
+          (node.value n))
+    (else 0)))
+(func (e3 [p (@? node)] [q (@? node)] [k i32]) -> i32
+  (if-some (n p)
+    (then (if (and k (begin (set! p q) (!= p none))) (node.value n) 3))
+    (else 0)))
+(expose "a1" a1)
+(expose "a2" a2)
+(expose "a3" a3)
+(expose "a4" a4)
+(expose "a5" a5)
+(expose "a6" a6)
+(expose "a7" a7)
+(expose "a8" a8)
+(expose "a9" a9)
+(expose "b1" b1)
+(expose "b2" b2)
+(expose "b3" b3)
+(expose "b4" b4)
+(expose "b5" b5)
+(expose "b6" b6)
+(expose "b7" b7)
+(expose "b8" b8)
+(expose "c1" c1)
+(expose "c2" c2)
+(expose "c3" c3)
+(expose "c4" c4)
+(expose "c5" c5)
+(expose "d1" d1)
+(expose "d2" d2)
+(expose "d3" d3)
+(expose "d4" d4)
+(expose "e1" e1)
+(expose "e2" e2)
+(expose "e3" e3)
+(expose "f1" f1)
+(expose "f2" f2)

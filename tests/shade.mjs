@@ -589,8 +589,10 @@ const cases = [
    placed('(i32.store (* (+ far x) 2) 1)')],
   ['it has no address', 'which has no addresses',
    placed('(i32.store far (i32 (+ far x)))')],
-  ['it is no test', '(@ i32 far) is always a place, and is no test',
-   placed('(when (+ far x) (i32.store far 1))')],
+  // a memory's first thing is at 0, and is a place as any other
+  ['one is always a place, as a test', null,
+   placed('(i32.store far (if (+ far x) 21 22))'),
+   'if (i32(1) != 0)'],
   ['nor a number to store', 'i32.store wants i32, has (@ i32 far)',
    placed('(i32.store far (+ far x))')],
   ['a place in one memory is none in another',
@@ -613,7 +615,7 @@ const cases = [
    'the place after the last of eight, which holds 8',
    placed('(i32.store (+ eight 8) 1)')],
   ['the last word of a vector is within what the memory holds',
-   'rules is 16 words, and the word 17 is none of them',
+   'this is past the end of rules, which holds 16',
    placed('(f32.store ((@ f32 far) far) '
           + '(lane (f32x4.load ((@ f32x4 rules) (+ rules 14))) 0))')],
   ['nth is a name like any other', null,

@@ -1803,7 +1803,7 @@
                              "CLICK TO FLY AGAIN" (rgb #xf4dc4c) words))]
       [paused
        (draw-text-centered mid (* 0.4 fh) "PAUSED" (rgb #xffffff) big)]
-      [(and boss (< (foe.age (sure boss)) 3.2)
+      [(and boss (< (foe.age boss) 3.2)
             (< (fmod clock 0.5) 0.3))
        (draw-text-centered mid (* 0.35 fh) "WARNING" (rgb #xe8563c) big)]
       [(> zone-shown 0.0)

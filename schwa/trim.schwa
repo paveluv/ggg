@@ -1,15 +1,15 @@
 ;;; schwa/trim.schwa — takes out of a function's code what it can do
 ;;; without.
 ;;;
-;;;   (trim! f)   changes the code of function f, which is expanded, and
+;;;   (trim! f)   changes the code of function f, which is written, and
 ;;;               notes which of its variables the code still reads
 ;;;
-;;; The expander writes the code a form at a time (expand.schwa), and
+;;; Write makes the code a form at a time (write.schwa), and
 ;;; knows nothing of the forms around the one in hand. Some of what it
 ;;; writes is waste where it stands. The linker has each function's code
-;;; trimmed once it is expanded, and before it numbers the variables. The
+;;; trimmed once it is written, and before it numbers the variables. The
 ;;; code of a shader never comes here: shade.schwa has the function
-;;; expanded again, and reads what the expander made.
+;;; written again, and reads what was made.
 ;;;
 ;;; What is done, with the bytes saved in brackets:
 ;;;
@@ -41,7 +41,8 @@
 (library (schwa trim)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec)
-          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
+          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand)
+          (schwa write))
   (export trim! read?))
 
 ;;; ---------------------------------------------------------------- the tree

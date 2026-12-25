@@ -17,7 +17,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
-          (schwa defs) (schwa macro) (schwa expand) (schwa shade)
+          (schwa defs) (schwa macro) (schwa core) (schwa expand)
+          (schwa write) (schwa shade)
           (schwa fits) (schwa trim))
   (export link-roots! link-over! link piece late? runs? sort-by-seq! calls?
           within-pages!
@@ -644,7 +645,7 @@
           ;; after it says which it is
           (let ([before 0])
             (when piece-defs
-              (for (i 0 (vec-count (sure piece-defs)))
+              (for (i 0 (vec-count piece-defs))
                 (let ([d ((@ def) (vec-i32 (sure piece-defs) i))])
                   (when (= d f) (set! i (vec-count (sure piece-defs))))
                   (when (and (!= d f) (= (def.atom d) (def.atom f))
@@ -919,7 +920,7 @@
     first))
 
 ;;; ---------------------------------------------------------------- rings
-;;; In a module that is interruptible (expand.schwa), a function that
+;;; In a module that is interruptible (write.schwa), a function that
 ;;; calls may come back round to looks for the host's attention as it is
 ;;; come into. Calls come back round in two ways. By name: the function
 ;;; is in a ring of functions that each name the next, or names itself;
@@ -1034,7 +1035,7 @@
             (set! asked (attend-entry! f))))))
     asked))
 
-;; A module that is interruptible (expand.schwa) says so in a section of
+;; A module that is interruptible (write.schwa) says so in a section of
 ;; its own, "interruptible": where the word is that is raised to have
 ;; its attention, a number as text. A host reads it before it makes an
 ;; instance: to know where to write, and to turn away a module that
@@ -1154,10 +1155,10 @@
            (let ([(theirs results)
                   (type-words (sigref.result (sure-is sigref d)))])
              (set! (wasm-type.kind t) #x60)
-             (set! (wasm-type.params t) (sigref.params (sure-is sigref d)))
+             (set! (wasm-type.params t) (sigref.params d))
              (set! (wasm-type.param-types t)
-                   (written-types (sigref.param-types (sure-is sigref d))
-                                  (sigref.params (sure-is sigref d))))
+                   (written-types (sigref.param-types d)
+                                  (sigref.params d)))
              (set! (wasm-type.count t) results)
              (set! (wasm-type.words t) (written-types theirs results)))])))))
 
@@ -1194,11 +1195,11 @@
             (text-str! said " is exposed to the host, and is shader-only: it ")
             ;; why is worked out here, where it is wanted
             (drop (fit-of (sure-is fn d)))
-            (fit-says! said (sure-is fn d) 1 "; ")
+            (fit-says! said d 1 "; ")
             (fail (text->str c-who said))))))
     (unless exposed
       (fail "nothing is exposed to the host: the module is empty"))
-    (when start-fn (reach! (sure start-fn)))
+    (when start-fn (reach! start-fn))
     ;; a function in the table is in the module, whoever took its value
     (while (< taken (vec-count (sure c-table-fns)))
       (reach! ((@ def) (vec-i32 (sure c-table-fns) taken)))
@@ -1315,7 +1316,7 @@
     ;; module holds: a global that nothing reaches may have named one
     (when ref-fns
       (set! declared
-            (mem-alloc c-who (max 4 (shl (vec-count (sure ref-fns)) 2))))
+            (mem-alloc c-who (max 4 (shl (vec-count ref-fns) 2))))
       (for (i 0 (vec-count (sure ref-fns)))
         (when (seen? (sure reached) ((@ def) (vec-i32 (sure ref-fns) i)))
           (i32.store ((@ i32) (+ declared (shl declared-count 2)))
@@ -1355,7 +1356,7 @@
         (set! (wasm-module.data-count m)
               (if (vec-count (sure joined)) (vec-count (sure joined)) -1))))
     (when (and start-fn (= shared-pages 0))
-      (set! (wasm-module.start m) (def.index (sure start-fn))))
+      (set! (wasm-module.start m) (def.index start-fn)))
     ;; a memory that the host gives, and makes of the size that a
     ;; section of the module's says; it is the first, as the module's
     ;; own must be, only if it too is given
@@ -1780,8 +1781,8 @@
             (if (instr.args at)
                 (let ([last (instr.args at)])
                   (while (instr.next (sure last))
-                    (set! last (instr.next (sure last))))
-                  (set! (instr.next (sure last)) place))
+                    (set! last (instr.next last)))
+                  (set! (instr.next last) place))
                 (set! (instr.args at) place))))))
     (bind-late! f (instr.args at))
     (case (instr-shape (instr.op at))
@@ -1860,8 +1861,8 @@
         [(shape-type-table)
          (when-some (b b) (note! b))
          (look-types! (sig.param-types (sure-is sig a))
-                      (sig.params (sure-is sig a)))
-         (look-type! (sig.result (sure-is sig a)))]
+                      (sig.params a))
+         (look-type! (sig.result a))]
         ;; a block's types, and the tags that a try_table catches
         [(shape-block shape-if shape-try)
          (look-type! (i32 (shr-u (instr.a at) 32)))
@@ -1901,7 +1902,7 @@
                  [(d tabledef) (tabledef.field d)]
                  [else (memdef.field (sure-is memdef d))])])
     (cond
-      [module (values (sure module) (sure field))]
+      [module (values module (sure field))]
       [(def.home d)
        (values (sure (def.home d)) (atom-str (sure c-atoms) (def.atom d)))]
       [else
@@ -1972,7 +1973,7 @@
       (let ([d ((@ def) (i32.load ((@ i32) (+ own (shl i 2)))))])
         (when (= (def.kind d) def-fn)
           (when (late? (sure-is fn d)) (drop (fn-slot! (sure-is fn d))))
-          (bind-late! (sure-is fn d) ((@? instr) (fn.code (sure-is fn d)))))))
+          (bind-late! d ((@? instr) (fn.code d))))))
     ;; so the session's table is to be as long as the places given out:
     ;; the piece fills and calls none past them
     (set! slots (+ 1 (vec-count (sure c-table-fns))))
@@ -2151,7 +2152,7 @@
       (set! (def.index ((@ def) (vec-i32 (sure reached-asides) i))) i))
     (when ref-fns
       (set! declared
-            (mem-alloc c-who (max 4 (shl (vec-count (sure ref-fns)) 2))))
+            (mem-alloc c-who (max 4 (shl (vec-count ref-fns) 2))))
       (for (i 0 (vec-count (sure ref-fns)))
         (when (seen? (sure reached) ((@ def) (vec-i32 (sure ref-fns) i)))
           (i32.store ((@ i32) (+ declared (shl declared-count 2)))

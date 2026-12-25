@@ -482,9 +482,10 @@ function number(vars, free, deep) {
             `within(${a[1]}, ${b[1]})`];
   }
   if (what === 19) {
-    // by what may be 0, now and then
+    // by what may be 0, now and then; which the compiler isn't to know,
+    // or it refuses that
     const [a, b, odd] = [sub(), sub(), below(4) ? 1 : 0];
-    return [`(/ (i32 ${a[0]}) (bit-or (i32 ${b[0]}) ${odd}))`,
+    return [`(/ (i32 ${a[0]}) (bit-or (unknown (i32 ${b[0]})) ${odd}))`,
             `divided(${a[1]}, ${b[1]} | ${odd})`];
   }
   // as a number: one that is 0 or 1, or where a bare number is in it,
@@ -704,6 +705,7 @@ const schwa = [`(module (out trimmed-drawn))
 (func (tick [x i32]) -> i32
   (set! ticks (+ (* ticks 31) (+ x 1)))
   x)
+(func (unknown [x i32]) -> i32 x)
 (func inline (within [x i32] [y i32]) -> i32
   (and (>= x 0) (< x y)))`];
 const script = [];

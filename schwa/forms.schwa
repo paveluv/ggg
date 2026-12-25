@@ -376,10 +376,10 @@
     ;; the two are walked together, so neither is named
     [(_ form-pair)
      (while (and (is? form-pair a) (is? form-pair b))
-       (unless (form-equal? (form-pair.car (sure-is form-pair a))
-                            (form-pair.car (sure-is form-pair b)))
+       (unless (form-equal? (form-pair.car a)
+                            (form-pair.car b))
          (return 0))
-       (set! a (form-pair.cdr (sure-is form-pair a)))
-       (set! b (form-pair.cdr (sure-is form-pair b))))
+       (set! a (form-pair.cdr a))
+       (set! b (form-pair.cdr b)))
      (form-equal? a b)]
     [else 0]))

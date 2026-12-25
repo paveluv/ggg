@@ -313,7 +313,11 @@
   (let ([w (node-wat n)])
     (or (and (= (length w) 3) (known? (cadr w)) (known? (caddr w))
              (let ([r (fold-typed how t (cadr w) (caddr w))])
-               (and r (make-node r (node-type n)))))
+               (and r
+                    (begin
+                      (known-of! r (bitwise-ior (known-of (cadr w))
+                                               (known-of (caddr w))))
+                      (make-node r (node-type n))))))
         n)))
 
 ;; Returns the instruction over a and b that their type calls for:
@@ -341,9 +345,6 @@
       [else
        (let ([name (if (int-type? t) int-op float-op)])
          (unless name (schwa-error "~a: not for ~a" who t))
-         (when (memq name '(div_s rem_s lt_s le_s gt_s ge_s shr_s))
-           (sign-fits! who a t)
-           (sign-fits! who b t))
          (let* ([ca (co a t who)]
                 [cb (co b t who)]
                 ;; a check's comparison keeps what it compares, and one
@@ -358,20 +359,6 @@
            (typed-node who t
                        (make-node `(,(sym t "." name) ,ca ,cb)
                                   (or result t)))))])))
-
-;; A number from 2^31 up fits an i32 as its bits, and those are a
-;; negative number to an operator that takes a sign: beside an i32 that
-;; is worked out it is refused there, where it would be taken as the
-;; number it isn't. The operator's like without a sign is named.
-(define (sign-fits! who n t)
-  (when (and (eq? t 'i32) (lit? n) (exact? (lit-value n))
-             (integer? (lit-value n)) (> (lit-value n) 2147483647))
-    (let* ([name (symbol->string who)]
-           [last (string-ref name (- (string-length name) 1))])
-      (schwa-error "~a: ~a is a negative number as an i32, and ~a takes \
-                    its sign: ~a~au takes none"
-                   who (lit-value n) who who
-                   (if (char-alphabetic? last) "-" "")))))
 
 (define (unary who fold int-op float-op x)
   (let ([t (common-type who (list x))])
@@ -457,15 +444,16 @@
          [wb (co b t who)])
     ;; of two constants, the one
     (if (and (known? wa) (known? wb))
-        (let ([bits (if (eq? t 'i32) 32 64)])
-          (make-node `(,(car wa)
-                       ,(fold-bits (cdr (assq compare
-                                              '((lt_s . min) (gt_s . max)
-                                                (lt_u . min-u)
-                                                (gt_u . max-u))))
-                                   bits (signed (cadr wa) bits)
-                                   (signed (cadr wb) bits)))
-                     t))
+        (let* ([bits (if (eq? t 'i32) 32 64)]
+               [r `(,(car wa)
+                    ,(fold-bits (cdr (assq compare
+                                           '((lt_s . min) (gt_s . max)
+                                             (lt_u . min-u)
+                                             (gt_u . max-u))))
+                                bits (signed (cadr wa) bits)
+                                (signed (cadr wb) bits)))])
+          (known-of! r (bitwise-ior (known-of wa) (known-of wb)))
+          (make-node r t))
         (let*-values ([(set-a a)
                        (once wa (and (simple? wa)
                                      (not (waits? wa *op-since*
@@ -492,9 +480,6 @@
                                            (lt_u . min_u) (gt_u . max_u))))))
                     #f (list a b))]
       [(int-type? t)
-       (when (memq compare '(lt_s gt_s))
-         (sign-fits! who a t)
-         (sign-fits! who b t))
        (int-pick who t compare a b)]
       [else (binary who fold #f float-op #f a b)])))
 
@@ -601,7 +586,13 @@
   (let ([t (common-type 'not (list x))])
     (cond
       [(eq? t 'lit) (make-node (truth (eqv? (lit-value x) 0)) 'lit)]
-      [(int-type? t) (make-node `(,(sym t ".eqz") ,(co x t 'not)) 'i32)]
+      [(int-type? t)
+       (let ([a (co x t 'not)])
+         (if (known? a)
+             (let ([r `(i32.const ,(truth (zero? (cadr a))))])
+               (known-of! r (known-of a))
+               (make-node r 'i32))
+             (make-node `(,(sym t ".eqz") ,a) 'i32)))]
       [else (schwa-error "not: not for ~a" t)])))
 
 ;; and and or work out only the operands they need, left to right. A
@@ -903,12 +894,17 @@
                    who (type-label t)))
     step))
 
+;; Whether a type is of a string's place, or of one that may be none.
+(define (string-at? t)
+  (and (place? t) (eq? (place-sure t) (str-type))))
+
 ;; An operator of which an operand is a place. What is made of places
-;; that are known as the module is built is known too.
+;; that are known as the module is built is known too. That a place which
+;; may be none is one here is for the compiler in schwa to say, whose
+;; judge follows what is known of it.
 (define (place-op who nodes)
   (define (place-node? n) (place? (node-type n)))
-  (define (maybe-node? n)
-    (and (place-node? n) (place-maybe? (node-type n))))
+  (define (one-type t) (if (place? t) (place-sure t) t))
   (let ([t (node-type (find place-node? nodes))]
         [a (car nodes)])
     (case who
@@ -922,15 +918,14 @@
                        no addresses: (- p ~a) is how many it is from the \
                        first"
                       (type-label t) (memdef-name (place-memory t))))
-       (as-address a)]
+       (address-of a #f)]
       [(+ -)
        (when (and (eq? who '-) (null? (cdr nodes))) (not-for-place who t))
        (fold-left
         (lambda (a b)
-          (let ([at (node-type a)]
-                [bt (node-type b)])
-            (when (maybe-node? a) (not-for-place who at))
-            (when (maybe-node? b) (not-for-place who bt))
+          ;; each is a place here, and so is what is made of it
+          (let ([at (one-type (node-type a))]
+                [bt (one-type (node-type b))])
             (cond
               [(and (place? at) (or (moves? b) (eq? bt (place-word at))))
                (let* ([by (things-bytes (wide-by (whole-count who b) at)
@@ -942,24 +937,24 @@
                      (within-held! who a (lit-value from) (lit-value to) at)
                      (with-held-origin place (held-origin a)))
                    (when (eq? who '+) (by-offset! place to from a #t))
-                   place))]
+                   (if (lit-is? by 0) (retyped a at) place)))]
               [(and (eq? who '+) (place? bt)
                     (or (moves? a) (eq? at (place-word bt))))
                (let* ([from (as-address b)]
-                      [to (add2 (things-bytes (wide-by (whole-count who a)
-                                                        bt)
-                                              (step-of who bt))
-                                from)])
+                      [by (things-bytes (wide-by (whole-count who a) bt)
+                                        (step-of who bt))]
+                      [to (add2 by from)])
                  (let ([place (as-place to bt)])
                    (when (and (lit? from) (lit? to))
                      (within-held! who b (lit-value from) (lit-value to) bt)
                      (with-held-origin place (held-origin b)))
                    (by-offset! place to from b #f)
-                   place))]
+                   (if (lit-is? by 0) (retyped b bt) place)))]
               [(and (eq? who '-) (place? at) (eq? at bt))
-               (let ([size (step-of who at)]
-                     [apart (binary '- - 'sub 'sub #f (as-address a)
-                                    (as-address b))])
+               (let* ([size (step-of who at)]
+                      [one (of-one? a b)]
+                      [apart (binary '- - 'sub 'sub #f (address-of a one)
+                                     (address-of b one))])
                  (cond
                    [(= size 1) apart]
                    [(power-of-two? size)
@@ -983,9 +978,13 @@
                            type, or with none: a number is neither"
                           who))
            (not-for-place who t))
-         (unless equal?
-           (when (maybe-node? a) (not-for-place who at))
-           (when (maybe-node? b) (not-for-place who bt)))
+         ;; two strings that hold the same are not one string
+         (when (and equal? (string-at? at) (string-at? bt))
+           (schwa-error "~a: a string is its address, and ~a would compare \
+                         two addresses: (str=? a b) is whether they hold the \
+                         same, (= (i32 a) (i32 b)) whether they are one \
+                         string"
+                        who who))
          ;; an address has no sign
          ((op-proc (lookup (case who
                              [(<) '<u]
@@ -993,6 +992,6 @@
                              [(>) '>u]
                              [(>=) '>=u]
                              [else who])))
-          (if (place? at) (as-address a) (unnone a))
-          (if (place? bt) (as-address b) (unnone b))))]
+          (address-of a (of-one? a b))
+          (address-of b (of-one? a b))))]
       [else (not-for-place who t)])))

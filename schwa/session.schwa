@@ -81,7 +81,8 @@
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa sweep) (schwa defs)
           (schwa swept) (schwa macro)
-          (schwa expand) (schwa build) (schwa suggest) (schwa link)
+          (schwa expand) (schwa write) (schwa build) (schwa suggest)
+          (schwa link)
           (schwa float) (schwa shade) (schwa fits))
   (export session-begin session-statement session-shading!
           session-child session-use session-end session-load session-in
@@ -165,8 +166,8 @@
       (let ([s ((@ lib) (vec-i32 (sure sessions) i))])
         (when (and (lib.session s)
                    (or (= l none) (= s l)
-                       (and below (lib-below? s (sure l))))
-                   (not (and but (own-body-over? s l (sure but)))))
+                       (and below (lib-below? s l)))
+                   (not (and but (own-body-over? s l but))))
           (when n (text-byte! (sure answers) 32))
           (text-int! (sure answers) (i64 i))
           (inc! n))))
@@ -239,9 +240,9 @@
             ;; called, which has no code of its own, and is in no piece
             (when (and (= (def.kind d) def-fn)
                        (= (fn.module (sure-is fn d)) none)
-                       (= (fn.empty (sure-is fn d)) 0)
-                       (= (fn.body-lib (sure-is fn d)) l)
-                       (not (only-written-out? (sure-is fn d))))
+                       (= (fn.empty d) 0)
+                       (= (fn.body-lib d) l)
+                       (not (only-written-out? d)))
               (vec-push-i32! fns (i32 d))))
           (set! i (map-next defs (+ i 1))))))
     (sort-by-seq! fns)
@@ -310,7 +311,7 @@
               (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
                 (when (and (= (fn.unusable f) none) (= (def.kind d) def-fn)
                            (fn.unusable (sure-is fn d))
-                           (or (= (fn.alone (sure-is fn d)) 0)
+                           (or (= (fn.alone d) 0)
                                (calls? ((@? instr) (fn.code f)) d)))
                   (set! (fn.unusable f)
                         (str-make c-who
@@ -321,7 +322,7 @@
                   (set! more 1))))))))
     ;; what else of it runs, in the order it was defined in
     (let ([defs (lib.defs (sure l))]
-          [i (map-next (lib.defs (sure l)) 0)])
+          [i (map-next (lib.defs l) 0)])
       (while (>= i 0)
         (let ([d ((@ def) (map-value-at defs i))])
           ;; all of it is as what it was made of is now
@@ -340,7 +341,7 @@
         (vec-push-i32! own (vec-i32 fns i))))
     (try
       (when (vec-count own)
-        (answer-piece! (lib-own-label (sure l)) (i32 (vec-at own 0))
+        (answer-piece! (lib-own-label l) (i32 (vec-at own 0))
                        (vec-count own) none 0 none))
       ;; what its globals begin as may have no room in memory: then it
       ;; has no piece, and none of its functions is in the session
@@ -405,8 +406,8 @@
 ;; where it is called has none, and no place.
 (func (built? [d (@ def)]) -> i32
   (and (= (def.kind d) def-fn) (= (fn.module (sure-is fn d)) none)
-       (= (fn.empty (sure-is fn d)) 0)
-       (not (only-written-out? (sure-is fn d)))))
+       (= (fn.empty d) 0)
+       (not (only-written-out? d))))
 
 ;; Refuses a function that names one the session doesn't have.
 (func (check-usable! [f (@ fn)])
@@ -759,13 +760,13 @@
                  (set! (fn.late (sure-is fn new)) 1))
                (cond
                  [(and (is? fn old)
-                       (takes-place? (sure-is fn new) (sure-is fn old)))
-                  (drop (fn-slot! (sure-is fn old)))
-                  (take-place! (sure-is fn new) (sure-is fn old))]
+                       (takes-place? (sure-is fn new) old))
+                  (drop (fn-slot! old))
+                  (take-place! (sure-is fn new) old)]
                  [else (drop (fn-slot! (sure-is fn new)))])]
-              [(and (is? fn old) (fn.slot (sure-is fn old))
-                    (takes-place? (sure-is fn new) (sure-is fn old)))
-               (take-place! (sure-is fn new) (sure-is fn old))]
+              [(and (is? fn old) (fn.slot old)
+                    (takes-place? (sure-is fn new) old))
+               (take-place! (sure-is fn new) old)]
               [else (nop)])))))
     (let ([p (mem-new c-who defined)])
       (set! (defined.unit p) u)
@@ -930,7 +931,7 @@
        (text-str! (sure answers) word)
        (text-str! (sure answers) name)
        (text-str! (sure answers) "\\n  ")
-       (fit-says! (sure answers) (sure-is fn f) shaders "\\n  ")])
+       (fit-says! (sure answers) f shaders "\\n  ")])
     (text-byte! (sure answers) 10)))
 
 ;; Begins what is said of a function that can't be had as it is: its
@@ -1007,7 +1008,8 @@
 ;;; when it is the same.
 
 (func (same-strings? [a (@? str)] [b (@? str)]) -> i32
-  (or (= a b) (and (!= a none) (!= b none) (str=? (sure a) (sure b)))))
+  (or (= (i32 a) (i32 b))
+      (and (!= a none) (!= b none) (str=? a b))))
 
 (func (same-words? [a i32] [b i32] [n i32]) -> i32
   (for (i 0 n)
@@ -1174,12 +1176,12 @@
        (cond
          [(not
            (and (same-call? (sure-is fn old) new)
-                (= (fn.inline (sure-is fn old)) (fn.inline new))))
+                (= (fn.inline old) (fn.inline new))))
           0]
-         [(and (same-words? (fn.param-names (sure-is fn old))
+         [(and (same-words? (fn.param-names old)
                             (fn.param-names new)
                             (fn.params new))
-               (form-equal? ((@? form) (fn.body (sure-is fn old)))
+               (form-equal? ((@? form) (fn.body old))
                             ((@? form) (fn.body new))))
           ;; written as it was, it is the old one, which is built again
           ;; if what it was made of has changed since; but where it is
@@ -1189,7 +1191,7 @@
             [(or (and (fn.hooked new) (not own-body)
                       ;; but for a hook that nothing has given a body,
                       ;; said again
-                      (not (and (fn.hook new) (fn.hook (sure-is fn old)))))
+                      (not (and (fn.hook new) (fn.hook old))))
                  (and c-rerun (stale? old)))
              3]
             [(stale? old) 4]
@@ -1199,91 +1201,91 @@
       [(new field)
        (and (= (field.offset (sure-is field old))
                (field.offset new))
-            (= (field.load (sure-is field old))
+            (= (field.load old)
                (field.load new))
-            (= (field.store (sure-is field old))
+            (= (field.store old)
                (field.store new))
-            (= (field.type (sure-is field old))
+            (= (field.type old)
                (field.type new))
             ;; several of a thing, which are read by a place of one
-            (= (field.gives (sure-is field old))
+            (= (field.gives old)
                (field.gives new))
-            (= (field.count (sure-is field old))
+            (= (field.count old)
                (field.count new)))]
       [(new layout-def)
        (and (= (layout-def.size (sure-is layout-def old))
                (layout-def.size new))
-            (= (layout-def.align (sure-is layout-def old))
+            (= (layout-def.align old)
                (layout-def.align new))
-            (= (layout-def.base (sure-is layout-def old))
+            (= (layout-def.base old)
                (layout-def.base new))
             (not (names-itself? new))
-            (same-vec? (layout-def.names (sure-is layout-def old))
+            (same-vec? (layout-def.names old)
                        (layout-def.names new)))]
       [(new macro-def) (form-equal? (macro-def.rules (sure-is macro-def old))
                                     (macro-def.rules new))]
       [(new gvar)
        (and (= (gvar.type (sure-is gvar old)) (gvar.type new))
-            (= (gvar.mutable (sure-is gvar old))
+            (= (gvar.mutable old)
                (gvar.mutable new))
-            (same-strings? (gvar.module (sure-is gvar old))
+            (same-strings? (gvar.module old)
                            (gvar.module new))
-            (same-strings? (gvar.field (sure-is gvar old))
+            (same-strings? (gvar.field old)
                            (gvar.field new))
-            (same-first? (sure-is gvar old) new))]
+            (same-first? old new))]
       [(new sig)
        (and (= (sig.params (sure-is sig old)) (sig.params new))
-            (same-types? ((@ i32) (sig.param-types (sure-is sig old)))
+            (same-types? ((@ i32) (sig.param-types old))
                          ((@ i32) (sig.param-types new))
-                         (sig.params (sure-is sig old)))
-            (= (sig.result (sure-is sig old)) (sig.result new)))]
+                         (sig.params old))
+            (= (sig.result old) (sig.result new)))]
       [(new tagdef)
        (and (= (tagdef.params (sure-is tagdef old))
                (tagdef.params new))
-            (same-types? ((@ i32) (tagdef.param-types (sure-is tagdef old)))
+            (same-types? ((@ i32) (tagdef.param-types old))
                          ((@ i32) (tagdef.param-types new))
-                         (tagdef.params (sure-is tagdef old)))
-            (same-strings? (tagdef.module (sure-is tagdef old))
+                         (tagdef.params old))
+            (same-strings? (tagdef.module old)
                            (tagdef.module new))
-            (same-strings? (tagdef.field (sure-is tagdef old))
+            (same-strings? (tagdef.field old)
                            (tagdef.field new)))]
       [(new alias-def) (= (alias-def.type (sure-is alias-def old))
                           (alias-def.type new))]
       [(new tabledef)
        (and (= (tabledef.type (sure-is tabledef old))
                (tabledef.type new))
-            (= (tabledef.wide (sure-is tabledef old))
+            (= (tabledef.wide old)
                (tabledef.wide new))
-            (= (tabledef.size (sure-is tabledef old))
+            (= (tabledef.size old)
                (tabledef.size new))
-            (= (tabledef.most (sure-is tabledef old))
+            (= (tabledef.most old)
                (tabledef.most new))
-            (same-strings? (tabledef.module (sure-is tabledef old))
+            (same-strings? (tabledef.module old)
                            (tabledef.module new))
-            (same-strings? (tabledef.field (sure-is tabledef old))
+            (same-strings? (tabledef.field old)
                            (tabledef.field new)))]
       [(new memdef)
        (and (= (memdef.wide (sure-is memdef old))
                (memdef.wide new))
-            (= (memdef.pages (sure-is memdef old))
+            (= (memdef.pages old)
                (memdef.pages new))
-            (= (memdef.most (sure-is memdef old))
+            (= (memdef.most old)
                (memdef.most new))
-            (same-strings? (memdef.module (sure-is memdef old))
+            (same-strings? (memdef.module old)
                            (memdef.module new))
-            (same-strings? (memdef.field (sure-is memdef old))
+            (same-strings? (memdef.field old)
                            (memdef.field new))
-            (same-shaders? (sure-is memdef old) new))]
+            (same-shaders? old new))]
       [(new elemdef)
        (and (= (elemdef.count (sure-is elemdef old))
                (elemdef.count new))
-            (same-words? (elemdef.fns (sure-is elemdef old))
+            (same-words? (elemdef.fns old)
                          (elemdef.fns new)
                          (elemdef.count new)))]
       [(new asidedef)
        (and (= (asidedef.size (sure-is asidedef old))
                (asidedef.size new))
-            (same-bytes? (asidedef.bytes (sure-is asidedef old))
+            (same-bytes? (asidedef.bytes old)
                          (asidedef.bytes new)
                          (asidedef.size new)))]
       [(new structdef)
@@ -1292,7 +1294,7 @@
       [(new accessor)
        (and (= (accessor.struct (sure-is accessor old))
                (accessor.struct new))
-            (= (accessor.at (sure-is accessor old))
+            (= (accessor.at old)
                (accessor.at new)))]
       [else 0])))
 
@@ -1307,21 +1309,21 @@
   (when (< (def.built d) 0) (return 1))
   (let ([uses ((@? (vec i32)) (def.uses d))])
     (when (= uses none) (return 0))
-    (for (i 0 (vec-count (sure uses)))
+    (for (i 0 (vec-count uses))
       ;; a use with its low bit set holds the function itself, and one
       ;; with the next has the function's body written out
-      (let ([held (bit-and (vec-i32 (sure uses) i) 1)]
-            [wrote (bit-and (vec-i32 (sure uses) i) 2)]
-            [used ((@ def) (bit-and (vec-i32 (sure uses) i) -4))])
+      (let ([held (bit-and (vec-i32 uses i) 1)]
+            [wrote (bit-and (vec-i32 uses i) 2)]
+            [used ((@ def) (bit-and (vec-i32 uses i) -4))])
         (cond
           [(and (def.lib used) (lib-live? (sure (def.lib used))))
            (let ([now ((@? def)
                        (map-get (lib.defs (sure (def.lib used)))
                                 (def.atom used) 0))])
              (when (or (= now none)
-                       (> (def.changed (sure now)) (def.built d))
+                       (> (def.changed now) (def.built d))
                        (and held (!= now used))
-                       (and wrote (= (def.kind (sure now)) def-fn)
+                       (and wrote (= (def.kind now) def-fn)
                             (> (fn.written (sure-is fn now)) (def.built d))))
                (return 1)))]
           ;; a hook of a library's, whose body the session gives
@@ -1334,8 +1336,8 @@
 (func (changed-use [d (@ def)]) -> (@? def)
   (let ([uses ((@? (vec i32)) (def.uses d))])
     (when (= uses none) (return none))
-    (for (i 0 (vec-count (sure uses)))
-      (let ([used ((@ def) (bit-and (vec-i32 (sure uses) i) -4))])
+    (for (i 0 (vec-count uses))
+      (let ([used ((@ def) (bit-and (vec-i32 uses i) -4))])
         (when (and (def.lib used) (lib-live? (sure (def.lib used))))
           (let ([now ((@? def)
                       (map-get (lib.defs (sure (def.lib used)))
@@ -1444,9 +1446,9 @@
                    (i32 old))
          (when scoped
            (map-put! scope (session-def.atom e) (i32 old)))
-         (set! (def.built (sure old)) (session-def.was-built e))
-         (set! (def.uses (sure old)) (session-def.was-uses e))
-         (set! (def.unit (sure old)) (session-def.was-unit e))
+         (set! (def.built old) (session-def.was-built e))
+         (set! (def.uses old) (session-def.was-uses e))
+         (set! (def.unit old) (session-def.was-unit e))
          ;; which had no place, if it was given one to leave to another
          (when-is (f fn old) (place-back! f count))]
         [else
@@ -2094,7 +2096,7 @@
                           (not (body-of-hook? old new)))]
                 [(7) (and (!= new none) (!= old none) (!= new old)
                           (not (body-of-hook? old new))
-                          (not (record-another? (sure new))))]
+                          (not (record-another? new)))]
                 [(4) (and (!= new none) (= new old))]
                 [(5) (or (and (body-of-hook? old new)
                               (fn.hook (sure-is fn old)))
@@ -2102,9 +2104,9 @@
                 [(6)
                  (and (body-of-hook? old new) (= (fn.hook (sure-is fn old)) 0))]
                 [(1) (and (!= new none) (!= new old)
-                          (not (holds? (sure new))))]
+                          (not (holds? new)))]
                 [(8) (and (!= new none) (!= old none) (!= new old)
-                          (holds? (sure new)))]
+                          (holds? new))]
                 [else (and (= new none)
                            (= (map-get (lib.defs lib) (session-def.atom e) 0)
                               0))]))
@@ -2189,10 +2191,10 @@
 ;; declared again, which keeps the body that another library gave it.
 (func (body-of-hook? [old (@? def)] [new (@? def)]) -> i32
   (and old new (!= new old)
-       (= (def.kind (sure old)) def-fn) (fn.hooked (sure-is fn old))
-       (= (def.kind (sure new)) def-fn) (fn.hooked (sure-is fn new))
-       (= (fn.hook (sure-is fn new)) 0)
-       (= (fn.body-lib (sure-is fn new)) (fn.lib (sure-is fn new)))))
+       (= (def.kind old) def-fn) (fn.hooked (sure-is fn old))
+       (= (def.kind new) def-fn) (fn.hooked (sure-is fn new))
+       (= (fn.hook new) 0)
+       (= (fn.body-lib new) (fn.lib new))))
 
 (func (say-name! [said (@ str)] [shown (@ (vec i32))] [atom i32])
   (unless (seen? shown atom)
@@ -2292,7 +2294,7 @@
   (let ([old ((@? def)
               (map-get (lib.defs (sure c-lib))
                        (form-atom (form-car (form-cdr form))) 0))])
-    (and (!= old none) (= (def.kind (sure old)) def-global)
+    (and (!= old none) (= (def.kind old) def-global)
          (= (gvar.type (sure-is gvar old))
             (type-of-name (form-car (form-cdr (form-cdr form))))))))
 
@@ -2389,6 +2391,7 @@
     (defs-roots!)
     (build-roots!)
     (expand-roots!)
+    (write-roots!)
     (link-roots!)
     (encode-roots!)
     (shade-roots!)
@@ -2589,7 +2592,7 @@
 ;; file.
 (func (refusal [message (@ str)] [path (@? str)] [line i32]) -> (@ str)
   (let ([said (if (and path line
-                       (not (str=? (sure path) "the session")))
+                       (not (str=? path "the session")))
                   (mistake-text message path line)
                   message)])
     (answers-back!)
@@ -2754,7 +2757,7 @@
                      none)])
         ;; of the session's, in a tree: what it can name
         (when (shader-seen? k)
-          (unless (and was (str=? (sure was) part))
+          (unless (and was (str=? was part))
             (vec-push-i32! (sure shader-changed) k)
             (vec-push-i32! (sure shader-changed) (if was 1 0))
             (set! any 1))
@@ -2810,7 +2813,7 @@
 (func (def-shaders! [out (@ (vec u8))] [d (@ def)]) -> i32
   (let ([n 0])
     (when (and shader-pairs (= (def.kind d) def-fn))
-      (for (p 0 (shr-u (vec-count (sure shader-pairs)) 1))
+      (for (p 0 (shr-u (vec-count shader-pairs) 1))
         (when (= (vec-i32 (sure shader-pairs) (+ (shl p 1) 1)) (def.atom d))
           (text-str! out (if n ", " ", in "))
           (text-str! out (shader-name (vec-i32 (sure shader-pairs) (shl p 1))))
@@ -2982,10 +2985,10 @@
     (units-noted! 1)
     (set! session
           (session-lib (form-cons (sure c-forms)
-                                  (form-symbol-named (sure c-forms) "repl")
+                                  (form-symbol-named c-forms "repl")
                                   none 0)
                        none (forms-of text)))
-    (vec-push-i32! (sure sessions) (i32 (sure session)))
+    (vec-push-i32! (sure sessions) (i32 session))
     (set! shadings (vec-of who shading-kept))
     (set! hand session)
     (piece-libraries!)
@@ -3040,14 +3043,14 @@
 (func (child-answer [text (@ str)]) -> (@ str)
   (answer-begins! text)
   (let ([above (sure session)]
-        [kept (loads-keep (sure session))]
+        [kept (loads-keep session)]
         [taken values-taken])
     (try
       (let ([n (vec-count (sure sessions))]
             [name (form-cons (sure c-forms)
-                             (form-symbol-named (sure c-forms) "repl")
+                             (form-symbol-named c-forms "repl")
                              (form-cons (sure c-forms)
-                                        (form-int (sure c-forms) (i64 n))
+                                        (form-int c-forms (i64 n))
                                         none 0)
                              0)]
             [l (session-lib name above (forms-of text))])
@@ -3281,7 +3284,7 @@
         (ex-rest!)
         ;; what was typed is in no file
         (return (refusal message
-                         (if (and path file (str=? (sure path) (sure file)))
+                         (if (and path file (str=? path file))
                              none
                              path)
                          line))))))
@@ -3616,7 +3619,7 @@
 (func (same-name? [a (@? form)] [b (@? form)]) -> i32
   (let ([x (library-path a)]
         [y (library-path b)])
-    (and x y (str=? (sure x) (sure y)))))
+    (and x y (str=? x y))))
 
 ;; Whether a name begins with another's words, as (games tailwind kinds)
 ;; does with (games tailwind).
@@ -3962,7 +3965,7 @@
 (func (session-defs [who (@? arena)]) -> (@ (vec i32))
   (let ([out (vec-of who i32)])
     (when session
-      (defs-of! out (sure session))
+      (defs-of! out session)
       (for (i 0 (vec-count (sure c-libs)))
         (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
           (when (= (lib.owner l) session) (defs-of! out l))))
@@ -4083,13 +4086,13 @@
   (let ([out (vec-of who i32)]
         [uses ((@? (vec i32)) (def.uses d))])
     (when uses
-      (for (i 0 (vec-count (sure uses)))
-        (let ([used ((@? def) (bit-and (vec-i32 (sure uses) i) -4))])
+      (for (i 0 (vec-count uses))
+        (let ([used ((@? def) (bit-and (vec-i32 uses i) -4))])
           (when (and (def.lib (sure used))
-                     (lib.session (sure (def.lib (sure used)))))
+                     (lib.session (sure (def.lib used))))
             (set! used ((@? def)
-                        (map-get (lib.defs (sure (def.lib (sure used))))
-                                 (def.atom (sure used)) 0))))
+                        (map-get (lib.defs (sure (def.lib used)))
+                                 (def.atom used) 0))))
           (unless (or (= used none) (= used d) (seen? out (i32 used)))
             (vec-push-i32! out (i32 used))))))
     out))
@@ -4153,7 +4156,7 @@
     (when (< atom 0) (return word-plain))
     (set! d (lib-ref session atom))
     (cond
-      [(and d (= (def.lib (sure d)) session)) word-own]
+      [(and d (= (def.lib d) session)) word-own]
       [(defining-word? atom) word-defines]
       [(or (own-word? atom) (is? macro-def d))
        word-form]

@@ -4,6 +4,7 @@
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm wgsl
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm places
+;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm sures
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm names
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm checks
 ;;;   node tools/run.mjs out/schwac.wasm file.schwa out/file.wasm keep
@@ -15,15 +16,18 @@
 ;;; module has no shader in it. The third says besides, a line each,
 ;;; what each name is used as a place of by code that gives it no
 ;;; place's type (expand.schwa): for whoever writes a library again
-;;; with places. The fourth keeps the names of the module's variables
-;;; in it, for a debugger: a module says its functions' names always,
-;;; and its variables' only when it is built so, since nothing that
-;;; runs reads them, and they were more than a fifth of this compiler.
-;;; The fifth is for tests: (built-for? checks) is true in the module,
-;;; and its libraries then check what it does as it runs. The sixth
+;;; with places. The fourth says, a line each, which of the module's
+;;; (sure ...) and (sure-is ...) aren't needed, as the compiler knows
+;;; what they claim (judge.schwa). The fifth keeps the names of the
+;;; module's variables in it, for a debugger: a module says its
+;;; functions' names always, and its variables' only when it is built
+;;; so, since nothing that runs reads them, and they were more than a
+;;; fifth of this compiler.
+;;; The sixth is for tests: (built-for? checks) is true in the module,
+;;; and its libraries then check what it does as it runs. The seventh
 ;;; leaves the module that is there until this one is made, and then
 ;;; puts this in its place at once; else what was there is taken away as
-;;; a build begins, and one that fails leaves none. The seventh writes
+;;; a build begins, and one that fails leaves none. The eighth writes
 ;;; no module, and says what is wrong with the file, a library too,
 ;;; which no module need import; tools/check.mjs does it of every file
 ;;; of a folder. The last builds a project of another folder, whose
@@ -68,7 +72,8 @@
 ;; module's shaders are written in beside its code (wgsl), or wasm,
 ;; which is the code itself and always there. So `wasm+wgsl` says what
 ;; `wgsl` does, and `wgsl spirv` what `wgsl+spirv` does. `places`,
-;; `names`, `checks` and `keep` are no languages: each asks one thing
+;; `sures`, `names`, `checks` and `keep` are no languages: each asks one
+;; thing more of the build.
 ;; more of the build.
 (func (targets! [said (@ str)])
   (let ([from 0])
@@ -77,6 +82,8 @@
         (let ([name (str-make none (+ (str-bytes said) from) (- i from))])
           (when (str=? name "places")
             (report-places!))
+          (when (str=? name "sures")
+            (report-sures!))
           (when (str=? name "names")
             (names-kept!))
           (when (str=? name "checks")
@@ -84,14 +91,14 @@
           (when (str=? name "keep")
             (set! kept 1))
           (unless (or (str=? name "wasm") (str=? name "places")
-                      (str=? name "names") (str=? name "checks")
-                      (str=? name "keep"))
+                      (str=? name "sures") (str=? name "names")
+                      (str=? name "checks") (str=? name "keep"))
             (unless (shade-target-named name)
               (fail (string-of "schwac knows no " (str name)
                                ": a module is built for wasm, "
                                (str (shade-targets))
-                               ", and with places, names, checks or "
-                               "keep")))
+                               ", and with places, sures, names, checks "
+                               "or keep")))
             (shading! (bit-or shading
                               (writer.bit (sure (shade-target-named name)))))))
         (set! from (+ i 1))))))
@@ -141,9 +148,10 @@
       (unless (>= (vec-count said) languages)
         (fail (string-of "schwac takes a file to build and a file to "
                          "write, and may be told the languages of its "
-                         "shaders, and places, names, checks or keep, and "
-                         "with --lib FOLDER a folder to look for "
-                         "libraries in; or --check and a file to check")))
+                         "shaders, and places, sures, names, checks or "
+                         "keep, and with --lib FOLDER a folder to look "
+                         "for libraries in; or --check and a file to "
+                         "check")))
       (for (k languages (vec-count said))
         (targets! ((@ str) (vec-i32 said k))))
       (set! file ((@ str) (vec-i32 said 0)))
@@ -154,7 +162,7 @@
       (set! written ((@ str) (vec-i32 said 1)))
       ;; a module made before is no more, unless it is to be kept: a
       ;; build that fails leaves none, and so nothing runs what it was
-      (unless (or kept (= (file-remove (sure written)) 0))
+      (unless (or kept (= (file-remove written) 0))
         (fail (string-of (str (sure written)) " can't be taken away, "
                          "to be written again"))))
     (let ([a (arena-new)]
@@ -175,7 +183,12 @@
         ;; and what was used as a place, if that was asked
         (when (places-reported)
           (for (i 0 (atoms-count (sure (places-reported))))
-            (host-log (atom-str (sure (places-reported)) i))))))
+            (host-log (atom-str (sure (places-reported)) i))))
+        ;; and which claims weren't needed
+        (when-some (lines (sures-reported))
+          (for (i 0 (atoms-count lines))
+            (host-log (string-of (str (atom-str lines i))
+                                 " isn't needed: it is known"))))))
     0
     (catch (mistake message path line)
       (host-log (mistakes-text message path line))

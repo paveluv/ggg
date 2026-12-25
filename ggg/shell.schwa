@@ -147,10 +147,10 @@
 
 (func (shell-room [n i32]) -> (@ u8)
   (when given-text
-    (mem-free none (i32 given-text) (str-room (str-len (sure given-text)))))
+    (mem-free none (i32 given-text) (str-room (str-len given-text))))
   (set! given-text ((@ str) (mem-alloc none (str-room n))))
-  (set! (str-len (sure given-text)) n)
-  (str-bytes (sure given-text)))
+  (set! (str-len given-text) n)
+  (str-bytes given-text))
 
 (func (shell-paste)
   (app-paste (sure given-text)))
