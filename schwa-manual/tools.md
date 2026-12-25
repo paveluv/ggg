@@ -194,9 +194,11 @@ those that are; no other module may. A test's host is Node's: files are
 real, so a test may read its data from one, and what it logs is seen. A
 check that fails says its line and form, and of a comparison of two
 numbers what they were: `FAIL strings: line 141: (= (str-len "jar") 4)
-does not hold of 3 and 4`. They are left in three globals of a module
-that has tests, `check:a`, `check:b` and `check:type`, which
-`tools/test.mjs` reads.
+does not hold of 3 and 4`. It ends the test, and so stands in the test
+itself: in a function that a test calls it is refused, and such a
+function returns a truth, which the test checks. The numbers are left in
+three globals of a module that has tests, `check:a`, `check:b` and
+`check:type`, which `tools/test.mjs` reads.
 
 ## Mistakes
 

@@ -1704,3 +1704,22 @@ map) is uninterruptible
   in (block break (loop continue (if (<u i (map.room m)) (then (when (!=
 (map-slot.key (map-slot-at m i)) map-none) (return i)) (inc! i) (br
 continue)))))
+> a check in a function that a test calls, whose result it would be
+line 5: count-of: check stands in a (test name form ...), and ends it: a
+function that a test calls returns a truth, and the test checks that
+  in (check (= n 4))
+> and in one that gives an f64
+line 5: peak: check stands in a (test name form ...), and ends it: a function
+that a test calls returns a truth, and the test checks that
+  in (check (= n 4))
+> and in one that is written out in the test
+line 3: test:written-out: check stands in a (test name form ...), and ends it:
+a function that a test calls returns a truth, and the test checks that
+  in (check (= n 3))
+  in (three? 3)
+> and in one that gives nothing
+line 4: f: check stands in a (test name form ...), and ends it: a function that
+a test calls returns a truth, and the test checks that
+  in (check (= n 3))
+> a check that a macro writes in a test is taken
+taken

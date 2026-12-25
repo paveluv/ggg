@@ -6556,14 +6556,28 @@
 (define *tee* #f)
 (define *teed* #f)                      ; (type first second)
 
+;; Whether the function whose code is worked out is a test's own, as
+;; (test name form ...) defines one: the name of no other begins so. One
+;; that is written out in a test is not the test.
+(define (in-test?)
+  (let* ([f (if *inline-exit* (cdr *inline-exit*) *cur-fn*)]
+         [name (if f (symbol->string (fn-name f)) "")])
+    (and (>= (string-length name) 5)
+         (string=? (substring name 0 5) "test:"))))
+
 ;; (check test), in a test: unless the test holds, the test returns
 ;; what the check says, a string, "line 12: (= n 3)" or with no line
 ;; the form alone. Of a comparison of two numbers it leaves them too,
 ;; as the test's module has them to give (check-globals!): their bits
 ;; as i64s in check:a and check:b, an f32 made an f64 first, and in
 ;; check:type which type they are, 1 to 4 for i32, i64, f32 and f64. A
-;; test that passes returns 0.
+;; test that passes returns 0. In any other function that string would
+;; be the function's result, and as a number a truth: it is refused.
 (define-special (check form vars hint)
+  (unless (in-test?)
+    (schwa-error "check stands in a (test name form ...), and ends it: \
+                  a function that a test calls returns a truth, and the \
+                  test checks that"))
   (let* ([line (or (inner-line *cur-forms*) 0)]
          [test-form (cadr form)]
          [said (string-append (if (zero? line) "" (format "line ~a: " line))

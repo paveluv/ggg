@@ -2767,3 +2767,27 @@
 (import (ggg base) (ggg map))
 (func (f [m (@ (map i32))]) -> i32
   (inline map-next m 0))
+;;; a check in a function that a test calls, whose result it would be
+(var n i32 3)
+(func (count-of) -> i32
+  (check (= n 4))
+  n)
+(test of-a-count (check (> (count-of) 0)))
+;;; and in one that gives an f64
+(var n i32 3)
+(func (peak) -> f64
+  (check (= n 4))
+  1.0)
+(test of-a-peak (check (> (peak) 0.0)))
+;;; and in one that is written out in the test
+(test written-out (check (three? 3)))
+(func inline (three? [n i32]) -> i32
+  (check (= n 3))
+  1)
+;;; and in one that gives nothing
+(func (f [n i32])
+  (check (= n 3)))
+(test of-nothing (f 3))
+;;; a check that a macro writes in a test is taken
+(macro (three! n) (check (= n 3)))
+(test by-a-macro (three! 3))

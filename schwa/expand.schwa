@@ -6750,15 +6750,30 @@
              (list2 (form-symbol-named (sure c-forms) name) value line)
              line))
 
+;; Whether the function whose code is worked out is a test's own, as
+;; (test name form ...) defines one: the name of no other begins so. One
+;; that is written out in a test is not the test.
+(func (in-test?) -> i32
+  (when-some (f (if exit-label exit-fn cur-fn))
+    (let ([name (atom-str (sure c-atoms) (fn.atom f))])
+      (return (and (>= (str-len name) 5)
+                   (str-is? "test:" (str-bytes name) 5)))))
+  0)
+
 ;; (check form), in a test: unless the form holds, the test returns
 ;; what the check says, a string, "line 12: (= n 3)" or with no line
 ;; the form alone. Of a comparison of two numbers it leaves them too,
 ;; as the test's module has them to give (define-test!): their bits as
 ;; i64s in check:a and check:b, an f32 made an f64 first, and in
 ;; check:type which type they are, 1 to 4 for i32, i64, f32 and f64. A
-;; test that passes returns 0.
+;; test that passes returns 0. In any other function that string would
+;; be the function's result, and as a number a truth: it is refused.
 (func (ex-check [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (unless (form-cdr form) (oops "it is (check form)"))
+  (unless (in-test?)
+    (oops (string-of "check stands in a (test name form ...), and ends it: "
+                     "a function that a test calls returns a truth, and the "
+                     "test checks that")))
   (let ([fs (sure c-forms)]
         [line (form-line form)]
         [test-form (form-car (form-cdr form))]
