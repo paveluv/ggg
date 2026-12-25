@@ -76,6 +76,9 @@ node tests/offsets.mjs out/compile-offsets.wasm
 # and of one more, constants of a type: worked out as the engine would
 node tests/known.mjs out/compile-known.wasm
 
+# Updates keep the place through the load and the change.
+node tests/updates.mjs out/compile-updates.wasm
+
 # and of one more, code in fewer instructions than its forms: and and or
 # with no jump, compares with 0, variables that are not needed
 node tests/trimmed.mjs out/compile-trimmed.wasm

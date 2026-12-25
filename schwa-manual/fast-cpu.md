@@ -245,8 +245,9 @@ is 23 bytes, and `(- (* x 3) (* y 5))` is 13.
   38,806 less.) A buffer of fewer than eight bytes between two
   strings is zeros that the module writes as it starts, which is
   what a buffer is.
-- **An operand is worked out wherever a macro names it** (`inc!` names
-  its place twice); an inline function works each out once.
+- **An operand is worked out wherever a macro names it.** An inline
+  function works each out once. So do `inc!` and `dec!`, which keep a
+  computed destination in a local. A plain variable needs no copy.
 - **An inline function's call costs what its body does, where its
   operands are variables or numbers written out.** The parameter borrows
   the variable that its operand reads: nothing is copied, no variable is

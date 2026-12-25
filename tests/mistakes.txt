@@ -1071,7 +1071,7 @@ is, (+ p 1) is the next, and ((@ i32) p) says that it holds a number
 line 5: skip!: place-of takes no load from an (@ (@ quad)): that is where its
 place is, (+ p 1) is the next, and ((@ i32) p) says that it holds a number
   in (place-of (i32.load at))
-  in (set! (^ (place-of (i32.load at))) (+ (^ (place-of (i32.load at))) bytes))
+  in (inc! (^ (place-of (i32.load at))) bytes)
 > and is said to be one
 taken
 > eight bytes are not stored there either

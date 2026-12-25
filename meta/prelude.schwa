@@ -5,7 +5,7 @@
 
 (library (meta prelude)
   (layer 0)
-  (export when unless cond while for forever inc! dec! one-of
+  (export when unless cond while for forever one-of
           check-near when-some while-some some-or each when-is while-is str))
 
 ;; A string: its length, and then its bytes. One that is written out is
@@ -92,16 +92,6 @@
     (loop continue
       body ...
       (br continue))))
-
-;; (inc! place) and (inc! place by); the place is written out twice, so
-;; it should be cheap to find.
-(macro inc!
-  [(inc! place) (set! place (+ place 1))]
-  [(inc! place by) (set! place (+ place by))])
-
-(macro dec!
-  [(dec! place) (set! place (- place 1))]
-  [(dec! place by) (set! place (- place by))])
 
 ;; (one-of x a b ...) is whether x is any of them; x is worked out
 ;; once, whatever it is.

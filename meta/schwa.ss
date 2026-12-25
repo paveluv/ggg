@@ -3272,7 +3272,7 @@
      (let loop ([p form]
                 [set (if (and (id? (car form)) (pair? (cdr form)))
                          (case (id-name (car form))
-                           [(set! local.tee) (named-in (cadr form) f)]
+                           [(set! inc! dec! local.tee) (named-in (cadr form) f)]
                            [(br) (if (pair? (cddr form))
                                      (named-in (caddr form) f)
                                      0)]
@@ -5765,6 +5765,54 @@
                   (map (lambda (t) (sym t ".load")) lanes-types)))
        (ex `(v128.store ,@(cdr place) ,value) vars hint)]
       [else (not-a "" (car place) " is not a place" wants-place '())])))
+
+;; Keep what locates a place before reading it. A load may have an
+;; offset or alignment before its address. For an array, the index
+;; may change the variable that names the array.
+(define (ex-update form vars hint)
+  (unless (memv (length form) '(2 3))
+    (schwa-error "it is (inc! place) or (inc! place by), and so for dec!"))
+  (let* ([op (if (named? (car form) 'inc!) '+ '-)]
+         [by (if (null? (cddr form)) 1 (caddr form))]
+         [place (cadr form)]
+         [m (and (pair? place) (id? (car place)) (lookup (car place)))]
+         [before '()])
+    (cond
+      [(macro? m)
+       (macro-in! m 1000)
+       (fluid-let ([*macro-deep* (+ *macro-deep* 1)])
+         (ex-update (list (car form) (macro-expand m place) by) vars hint))]
+      [else
+       (when (and (pair? place) (pair? (cdr place)))
+         (let ([array? (and (named? (car place) 'array.get)
+                            (= (length place) 3))]
+               [end (car (last-pair place))])
+           (when (or (pair? end) (and array? (pair? (cadr place))))
+             (let ([args (if array? (cdr place) (list end))])
+               (set! place (list-head place (- (length place) (length args))))
+               (for-each
+                (lambda (arg)
+                  (let* ([v (materialize (ex arg vars #f) #f)]
+                         [t (node-type v)])
+                    (unless (value-type? t)
+                      (schwa-error "a place takes a value"))
+                    (unless (and (not array?) (simple? (node-wat v)))
+                      (let ([key (gensym "at")] [local (new-local! 'at t)])
+                        (set! before
+                              (cons `(local.set ,(set-of! local) ,(co v t 'at))
+                                    before))
+                        (set! vars (cons (cons* key local t) vars))
+                        (set! arg key)))
+                    (set! place (append place (list arg)))))
+                args)))))
+       (make-seq (reverse before)
+                 (if (pair? place)
+                     (ex-set-place place `(,op ,place ,by) vars hint)
+                     (ex-set-name place `(,op ,place ,by) vars))
+                 hint)])))
+
+(define-special (inc! form vars hint) (ex-update form vars hint))
+(define-special (dec! form vars hint) (ex-update form vars hint))
 
 ;; (set! name value) sets a local or a global; (set! (place arg ...)
 ;; value) stores through what names a place in memory: a layout's field,

@@ -5372,6 +5372,60 @@
     [(= (form-kind place) kind-pair) (ex-set-place place value vars)]
     [else (ex-set-name place value vars)]))
 
+;; inc! and dec! keep what locates a place, then use the ordinary
+;; operator and setter. A field, ^ or a load takes its address last,
+;; after any offset and alignment. An array takes two operands: keep
+;; the array before the index, which can change the array's variable.
+(func (ex-update [form (@? form)] [vars (@? binding)]) -> (@ node)
+  (unless (one-of (form-length form) 2 3)
+    (oops "it is (inc! place) or (inc! place by), and so for dec!"))
+  (let ([fs (sure c-forms)]
+        [line (form-line form)]
+        [place (form-car (form-cdr form))]
+        [by (if (form-cdr (form-cdr form)) (list-last form) (form-int fs 1))]
+        [op (form-symbol fs (if (headed? form w-inc!) w-+ w--))]
+        [first (@? instr) none]
+        [last (@? instr) none])
+    ;; A macro may give another macro, or a variable.
+    (when (and (= (form-kind place) kind-pair) (form-id? (form-car place)))
+      (when-is (m macro-def (lookup (form-car place)))
+        (macro-in! m 1000)
+        (let ([p (macro-expand m place)]
+              [n (ex-update (form-cons fs (form-car form) (list2 p by line)
+                                       line)
+                            vars)])
+          (macro-out!)
+          (return n))))
+    (when (and (= (form-kind place) kind-pair) (form-cdr place))
+      (let ([array (and (headed? place w-array.get)
+                        (= (form-length place) 3))]
+            [end (list-last place)])
+        (when (or (= (form-kind end) kind-pair)
+                  (and array (= (form-kind (form-car (form-cdr place)))
+                                kind-pair)))
+          (let ([args (if array (form-cdr place) (list-with none end))])
+            (set! place
+                  (list-head place (if array 1 (- (form-length place) 1))))
+            (while args
+              (let ([arg (form-car args)]
+                    [v (materialize (ex arg vars 0) 0)]
+                    [t (node.type v)])
+                (unless (value-type? t) (oops "a place takes a value"))
+                ;; Leave a known address visible to the bounds checker.
+                (unless (and (not array) (node.first v)
+                             (= (node.first v) (node.last v))
+                             (simple? (sure (node.first v))))
+                  (let ([key (form-ident fs (name-atom "at") 0)]
+                        [local (local-named! "at" t)])
+                    (set! (values first last)
+                          (row-add! first last (set-of local (co v t "at"))))
+                    (set! vars (bind vars key local t))
+                    (set! arg key)))
+                (set! place (list-with place arg)))
+              (set! args (form-cdr args)))))))
+    (let ([value (form-cons fs op (list2 place by line) line)])
+      (make-seq first last (ex-set-to place value vars) 0))))
+
 (func (ex-set [form (@? form)] [vars (@? binding)]) -> (@ node)
   (unless (= (form-length form) 3)
     (oops (string-of (str (short-form form))
@@ -8291,7 +8345,8 @@
               (return set))))
         (when rest
           (case word
-            [(w-set! w-local.tee) (set! set (named-in (form-car rest) f))]
+            [(w-set! w-inc! w-dec! w-local.tee)
+             (set! set (named-in (form-car rest) f))]
             [(w-br)
              (when-some (more (form-cdr rest))
                (set! set (named-in (form-car more) f)))]
@@ -8709,6 +8764,7 @@
         [(w-let) (ex-let form vars hint)]
         [(w-if) (ex-if form vars hint)]
         [(w-set!) (ex-set form vars)]
+        [(w-inc! w-dec!) (ex-update form vars)]
         [(w-begin) (ex-body (form-cdr form) vars hint)]
         [(w-block w-loop w-try_table) (ex-block form vars hint)]
         [(w-memory.size) (ex-memory-instr op-memory.size form vars)]

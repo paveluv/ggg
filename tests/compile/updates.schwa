@@ -1,0 +1,101 @@
+;;; An update works out its place once, reads, works out the change,
+;;; then writes there. See tests/updates.mjs.
+(module (tests compile updates))
+
+(buffer cells i32 2)
+(var calls i32 0)
+
+(func (pick!) -> (@ i32)
+  (inc! calls)
+  (+ cells (- calls 1)))
+
+(macro (cell) (^ (pick!)))
+(macro (first-cell) (cell))
+
+(func (update) -> (i32 i32 i32)
+  (set! calls 0)
+  (set! (^ cells) 10)
+  (set! (^ (+ cells 1)) 30)
+  (inc! (first-cell))
+  (values calls (^ cells) (^ (+ cells 1))))
+
+(func (delta!) -> i32
+  (set! calls (+ (* calls 10) 2))
+  (set! (^ cells) 90)
+  2)
+
+(func (order) -> (i32 i32)
+  (set! calls 0)
+  (set! (^ cells) 10)
+  (dec! (^ (pick!)) (delta!))
+  (values calls (^ cells)))
+
+(layout item [x i32] [n u8])
+(buffer one item 1)
+(func (record!) -> (@ item)
+  (inc! calls)
+  one)
+
+(func (field) -> (i32 i32)
+  (set! calls 0)
+  (set! (item.n one) 255)
+  (inc! (item.n (record!)))
+  (values calls (item.n one)))
+
+(func (offset) -> (i32 i32 i32)
+  (set! calls 0)
+  (set! (^ cells) 10)
+  (set! (^ (+ cells 1)) 30)
+  (inc! (i32.load offset=4 align=1 (pick!)) 7)
+  (values calls (^ cells) (^ (+ cells 1))))
+
+(struct box [n i32])
+(array row i32)
+
+(func (box! [b box]) -> box
+  (inc! calls)
+  b)
+(func (row! [a row]) -> row
+  (set! calls (+ (* calls 10) 1))
+  a)
+(func (index!) -> i32
+  (set! calls (+ (* calls 10) 2))
+  0)
+
+(func (collected) -> (i32 i32 i32 i32)
+  (let ([b (struct.new box 5)]
+        [a (array.new row 10 1)]
+        [other (array.new row 20 1)]
+        [chosen a])
+    (set! calls 0)
+    (dec! (box.n (box! b)))
+    (inc! (array.get (row! a) (index!)))
+    ;; The index changes which array the name denotes.
+    (inc! (array.get chosen (begin (set! chosen other) 0)) 7)
+    (values calls (box.n b) (array.get a 0) (array.get other 0))))
+
+(func inline (next [n i32]) -> i32 (inc! n) n)
+(func (inlined [n i32]) -> (i32 i32 i32)
+  (values (next 7) (next n) n))
+
+(func (bad-load)
+  (set! calls 0)
+  (inc! (^ ((@ i32) -1)) (delta!)))
+
+(func (fail!) -> i32 (unreachable))
+(func (bad-delta)
+  (set! calls 0)
+  (set! (^ cells) 42)
+  (inc! (^ (pick!)) (fail!)))
+
+(func (after) -> (i32 i32) (values calls (^ cells)))
+
+(expose "update" update)
+(expose "order" order)
+(expose "field" field)
+(expose "offset" offset)
+(expose "collected" collected)
+(expose "inlined" inlined)
+(expose "bad-load" bad-load)
+(expose "bad-delta" bad-delta)
+(expose "after" after)

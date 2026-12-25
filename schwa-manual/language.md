@@ -227,6 +227,14 @@ not. There are no implicit conversions between variables: `(f32 n)`,
 (function visitor f)                           ; f's value, an i32
 ```
 
+`(inc! place by)` works out the place once, reads it, works out
+`by` once and stores the sum there. `(dec! place by)` subtracts.
+Omitting `by` means 1. In `(inc! (array.get (row!) (index!)) (delta!))`
+the calls run in that order. A failed read skips the delta. A trap
+in the delta skips the store. The update is non-atomic even if it
+uses an atomic load and store. Use an atomic read-modify-write
+instruction for a shared counter.
+
 A variable with no first value, `[t i32]`, is 0 or none each time that
 the `let` is come to, in a loop too. Outside loops that costs nothing. In
 a loop, or in an inline function that is called in one, it costs what
