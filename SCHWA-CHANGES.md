@@ -1,12 +1,128 @@
 # Schwa implementation and measurements
 
-Branch `schwa/checked` starts at `acb3890`. This is the first part of the
-improvement plan. It adds measurement tools (M0), exercises the narrowing
-repair already on main (M1), and implements the update and counted loop
-rules (M2) in both compilers. See the [language guide](schwa-manual/language.md)
-and the [prelude](meta/prelude.schwa).
+Branch `schwa/checked` starts at `acb3890`. It adds measurement tools
+(M0), exercises the narrowing repair already on main (M1), and implements
+single evaluation for updates and counted loops (M2). The next change
+replaces the syntax scan for writes in both compilers. See the
+[language guide](schwa-manual/language.md) and [prelude](meta/prelude.schwa).
 
-## Three things to retire now
+## Resolved writes in inline calls
+
+Commit `ec1fb34` removes `sets-in`, its separate macro traversal, and the
+31-bit mask that limited which arguments the compiler could fold.
+There is no new syntax.
+
+```scheme
+(func inline (shadow [n i32] [v i32]) -> i32
+  (+ (* n n) (let ([n v]) (inc! n) n)))
+
+(func (shadowed [v i32]) -> i32 (shadow 7 v))
+```
+
+Only the inner `n` changes. The outer product becomes `49`. A value
+passed to a block exit is also a read. A jump that assigns a loop
+variable is a write to the binding at the loop head. Resolving the
+destination once handles all three cases, including macro expansions.
+
+A second problem affected safety. An earlier call could mark a parameter
+as mutable for every later call. The compiler would then accept a known
+zero step and the program could trap. In this example, reversing the two
+calls used to change whether compilation succeeded.
+
+```scheme
+(macro (itself x) x)
+(func inline (walk [s i32] [m i32])
+  (when m (set! (itself s) 1))
+  (for (i 0 1 s) (nop)))
+(func (f) (walk 1 1) (walk 0 0))
+```
+
+Both orders now diagnose `(walk 0 0)`. The other call can change its
+own step without changing the caller's value.
+
+### Why a retry remains
+
+A write to a constant parameter can invalidate arithmetic or a branch
+choice that the compiler already made. The compiler gives that parameter
+a private local and expands the body again. Each retry removes one
+constant from consideration in that call. This bounds retries per call
+by the number of constant parameters. It does not bound the total cost
+of nested calls.
+
+The compilers remember only writes they actually encountered. They
+match the function, concrete parameter types, constant positions and
+values. Recursive calls can stay as calls and change which branches
+fold. Chez matches the caller stack. Schwa checks the callers that
+could affect the inlining decisions leading to a write. A hash selects
+candidates and every match is checked. Each REPL statement starts
+fresh. All of this happens during compilation.
+
+### Measurements for resolved writes
+
+Against `1429720` the compiler grew from **347,259 to 347,428 bytes**
+(+169 bytes, +0.05%). The two compiler source trees added 292 lines and
+removed 463, a net reduction of **171 lines**. Since `acb3890` the total
+change is **+2,248 bytes (+0.65%)** and **+127 source lines**.
+
+| Input | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|
+| Compiler | 141.98 → 141.94 | −0.03% | 147.18 → 148.05 |
+| Tailwind | 65.01 → 63.88 | −1.73% | 69.02 → 67.31 |
+| Tiny module | 25.03 → 25.10 | +0.27% | 27.03 → 27.18 |
+
+These are 61 alternating pairs on CPU 3 using the method below.
+In a separate 61-pair comparison against `acb3890`, the compiler median
+went from 135.96 to 135.52 ms, Tailwind from 55.67 to 55.90 ms and the
+tiny module from 20.87 to 20.61 ms. Compare within each run. The ordinary
+builds show little change. A repeat against the previous commit gave
+129.96 → 129.95 ms for self-compilation.
+
+Two generated stress cases exercise dependency checks and repeated
+expansion. Each row uses 31 alternating pairs against
+`1429720`. The tool also executes each module and checks the answer.
+
+| Inline case | Median ms | Change | Wasm bytes | Result |
+|---|---:|---:|---:|---:|
+| 72 levels, one write each | 44.92 → 51.54 | +14.74% | 1,992 → 1,976 | 145 |
+| 43 constants, 42 writes | 19.16 → 21.68 | +13.18% | 531 → 531 | 903 |
+
+To repeat, use the baseline setup below with `1429720` in place of
+`acb3890`. Then run the extra comparison.
+
+```sh
+taskset -c 3 node tools/compiler-growth.mjs "$base" 31 --inline
+```
+
+These two regressions exceeded the profiling threshold in repeated
+runs. Caching by function alone lost diagnostics. Discarding the cache
+after each outer call made the 72-level case take roughly 178 ms in
+a trial. The next target is to defer folding until the writes are known.
+Keep the retry until its replacement passes the order, recursion and
+generated-code tests and improves these times.
+
+### Evidence for this change
+
+- [Borrowing tests](tests/compile/borrowed.schwa) compare 26 function
+  bodies with hand-written equivalents. [Execution tests](tests/borrowed.mjs)
+  independently check the new cases. The constant suite adds 22 pairs.
+  The byte comparisons establish the cost of these specific examples.
+- Against `1429720` all 13 benchmark modules were byte-identical.
+  Of 63 top-level programs, 60 were unchanged. The unit module lost
+  11 bytes. Two programs embedding the compiler grew by 186 bytes
+  (`apps/console.schwa`) and 190 bytes (`desktop/core.schwa`).
+- Both compilers matched all 585 diagnostic cases, including six new
+  cases for call order, exposed branches, recursion and hash collisions.
+  Both REPL transcripts matched and all 28 redefinition checks passed
+  in each implementation.
+- The compilation suite passed, including 37 fixtures, 50 shared
+  programs, four checked builds, repeated self-hosting and a heap above
+  2 GiB. All 140 unit tests passed in both modes. Randomized borrowing
+  checks exercised 342,600 calls. The narrowing suite tested 408 functions.
+- All 75 SPIR-V outputs passed `spirv-val`. All 75 Metal sources passed
+  structural checks. Metal compilation and physical GPU runs remain
+  unverified.
+
+## First milestone through `1429720`
 
 ### Expanding an update into two copies of a place
 
@@ -83,7 +199,7 @@ The three uses in this tree have been migrated. The names `for-step`
 and `for-turn` are reserved for the prelude. Diagnostics show the source
 forms, including `for` and `when`, in place of prelude machinery.
 
-## Compiler growth
+### First milestone compiler growth
 
 Compared `acb3890` with `fde7d9e`. Together the two compiler sources
 and shared prelude added 408 lines and removed 110, net **298 lines**.
@@ -122,7 +238,7 @@ These are review thresholds. The [tool](tools/compiler-growth.mjs)
 reports all deltas. Phase timings, peak arena size and incremental edit
 latency remain to be instrumented.
 
-## Generated code
+### First milestone generated code
 
 One exported function takes `n` and `s`. It nests `for` loops from zero
 to `n` and adds the innermost index to a local once per visit. Sizes
@@ -155,7 +271,7 @@ The review's tuned recurrence and rotated sum still have the exact
 The sum also passed all 4,097 valid lengths and four invalid inputs.
 These checks establish parity for those specific implementations.
 
-## Verification and remaining work
+### First milestone verification
 
 - `sh tests/compile.sh` compared 37 fixtures, 50 shared programs and
   four checked builds byte for byte. Thirteen programs are specific to
@@ -176,15 +292,13 @@ These checks establish parity for those specific implementations.
 - This branch leaves the bundled `demo/` release snapshot alone.
   Rebuild it together with its bundled compiler at release time.
 
-### Next retirements
+## Next retirements
 
-1. **Replace the syntax scan for writes.** Today `sets-in` must learn
-   about each new writing form and each place a name can be bound.
-   Record writes against resolved bindings during expansion, including
-   macro destinations and branch assignments. Compare the results with
-   the existing borrowing tests. Retire the scan and the `known-set`
-   retry only when inline calls can use the same information without
-   losing constant substitution or requiring repeated expansion.
+1. **Replace speculative retries.** Measure the cost of keeping resolved
+   operations until write information is complete, then folding once.
+   Preserve branch diagnostics, argument order, local initialization and
+   the byte comparisons above. Retire `known-set` when the replacement
+   meets those conditions and improves the stress cases.
 2. **Make narrowing independent of spelling.** The baseline already
    rejects a write through `x` that invalidates `z` in a nested
    `if-some` and `if-is`. Testing a copy returns the original kind, 1.
