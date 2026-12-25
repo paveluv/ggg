@@ -65,6 +65,12 @@ A vector, a map or a text is made as a place that says what it holds, by
 vector's end, or taking from an empty one, is a trap. `(vec-i32 v i)`
 and `(vec-push-i32! v x)` are of whole numbers.
 
+A vector or a map that grows moves what it holds, so a place in it is
+good only until something is added. `(vec-add! v x)` and `(map-set! m
+key x)` work `x` out first, so `x` may add to the same vector or map. In
+`(set! (^ (vec-push! v)) x)` it may not. `(vec-append! v from n)` may be
+given elements of `v` itself.
+
 A map says what its values are, numbers or places, four bytes each:
 
 ```scheme
@@ -178,11 +184,13 @@ pool started, the thread that asks does all of the work alone.
 
 `parallel-for` shares the range among the pool, a stretch to a thread.
 `parallel-each` does the same a piece at a time, each thread taking the
-next as it is done: for pieces whose work is unlike. These are in
-`ggg/pool`, `thread-cores` is in `ggg/thread`, and `lock!` and `unlock!`
-are in `ggg/lock`. `(i32.atomic.rmw.add at 1)` and the other atomic
-instructions are there by name. A `var` is each thread's own; what is
-shared is in memory.
+next as it is done: for pieces whose work is unlike. If `f` throws in
+the thread that asked, the throw goes on from there once the other
+threads are done with their pieces. If it throws in a thread of the
+pool, that thread ends. These are in `ggg/pool`, `thread-cores` is in
+`ggg/thread`, and `lock!` and `unlock!` are in `ggg/lock`.
+`(i32.atomic.rmw.add at 1)` and the other atomic instructions are there
+by name. A `var` is each thread's own; what is shared is in memory.
 
 ## Stopping from outside
 
@@ -234,9 +242,7 @@ never given up. What was being changed may then be half changed.
 What a first stop leaves behind, and what a trap leaves in an
 interruptible module that is called again:
 
-- **The heap, vectors, maps, tables of names, arenas**: whole. If a stop
-  comes while the value of a `vec-add!` or a `map-set!` is worked out, the
-  new place is there and its value isn't set.
+- **The heap, vectors, maps, tables of names, arenas**: whole.
   - After a trap a block or two of memory may be lost. One of these that
     was being freed is neither whole nor gone, so set the variable that
     has it to `none` before you free it.

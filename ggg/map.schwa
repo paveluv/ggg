@@ -269,4 +269,10 @@
   (if-some (at (map-at m key))
     (then (^ at))
     (else other)))
-(macro (map-set! m key value) (set! (^ (map-place! m key)) value))
+;; The value is worked out first, for it may put a key in the map itself,
+;; which moves the slots.
+(macro map-set!
+  [(map-set! m key 'none) (set! (^ (map-place! m key)) none)]
+  [(map-set! m key value)
+   (let ([it value])
+     (set! (^ (map-place! m key)) it))])

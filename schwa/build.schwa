@@ -1452,6 +1452,7 @@
                               " is one of the layouts that its sum-layout "
                               "says, and " (str (form-name (sure c-forms) name))
                               " is none of them")))
+        (use! (i32 b))
         (set! (layout-def.base (sure l)) (sure-is layout-def b))
         (set! (layout-def.next-sub (sure l))
               (layout-def.subs (sure-is layout-def b)))
@@ -1796,13 +1797,20 @@
           (set! (layout-def.family (sum-kind.kind (vec-at kinds i)))
                 (sure-is layout-def family)))))))
 
+;; Returns what a field's type names, or none. The layout is made of it:
+;; a session makes the layout again when that is given again.
+(func (field-names [type (@ form)]) -> (@? def)
+  (let ([d (lib-ref c-lib (form-atom type))])
+    (when d (use! (i32 d)))
+    d))
+
 ;; Returns the place's type that a field's type names, (@ shot) or a
 ;; name that a library gave one; or 0 if it names none.
 (func (place-named [type (@? form)]) -> i32
   (cond
     [(or (headed? type w-@) (headed? type w-@?)) (type-of-name type)]
     [(= (form-kind type) kind-symbol)
-     (let ([d (lib-ref c-lib (form-atom type))])
+     (let ([d (field-names (sure type))])
        (if (and (is? alias-def d)
                 (at-type? (alias-def.type (sure-is alias-def d))))
            (alias-def.type (sure-is alias-def d))
@@ -1812,7 +1820,7 @@
 ;; Returns the layout that a field's type names, or 0 if it names none.
 (func (layout-named [type (@? form)]) -> (@? def)
   (let ([d (if (= (form-kind type) kind-symbol)
-               (lib-ref c-lib (form-atom type))
+               (field-names (sure type))
                none)])
     (if (is? layout-def d) d none)))
 
@@ -1820,7 +1828,7 @@
 ;; that a name a library gave a type stands for.
 (func (kind-word [type (@? form)]) -> i32
   (unless (= (form-kind type) kind-symbol) (return 0))
-  (let ([(word size) (field-word type (lib-ref c-lib (form-atom type)))])
+  (let ([(word size) (field-word type (field-names (sure type)))])
     word))
 
 ;; Returns what a field of a type is, by the type's word: its size, the
@@ -2411,7 +2419,7 @@
   (let ([r (reader-new (sure c-forms) source path)]
         [(read line) (read-form r)]
         [header ((@? form) read)]
-        [was (sure c-lib)])
+        [was c-lib])
     (when (= read read-end)
       (fail-at path 1 "the file is empty"))
     (unless (and (= (form-kind header) kind-pair)
@@ -2590,7 +2598,10 @@
       (vec-push-i32! (sure said-in) (i32 w)))
     (unless follows
       (vec-push-i32! (sure said) at)
-      (vec-push-i32! (sure said) (i32 (mistake-text message path line)))
+      ;; a copy, for the frame is given back once this is kept
+      (let ([text (text-of c-who)])
+        (text-str! text (mistake-text message path line))
+        (vec-push-i32! (sure said) (i32 (text->str c-who text))))
       (when (>= (vec-count (sure said)) (* said-most 2))
         (throw stopped)))))
 
@@ -2609,12 +2620,16 @@
 ;; takes away what it had defined so far: what was defined after the
 ;; `seq`th definition, whose names are refused from here on, with those
 ;; that the form defines, or that what a macro wrote for it does.
+;; What the mistake says is given back: thousands may follow from one,
+;; and would use up the frame.
 (func (defined-or-said! [l (@ lib)] [form (@? form)] [line i32])
-  (let ([seq c-seq])
+  (let ([seq c-seq]
+        [mark (frame-mark)])
     (try
       (define-form! form line)
       (catch (mistake message path at)
         (said! form none (+ (* seq 2) 1) message path at)
+        (frame-back! mark)
         (let ([defs (lib.defs l)]
               [from (vec-count (sure refused))]
               [i (map-next defs 0)])
@@ -2762,11 +2777,13 @@
     (checking-rest! 1)
     (for (i 0 (vec-count rest))
       ;; one that says it is for another kind of module is left
-      (try
-        (expand-fn! ((@ fn) (vec-i32 rest i)))
-        (catch (for-another) (nop))
-        (catch (mistake message path at)
-          (said-in-fn! ((@ fn) (vec-i32 rest i)) message path at))))
+      (let ([mark (frame-mark)])
+        (try
+          (expand-fn! ((@ fn) (vec-i32 rest i)))
+          (catch (for-another) (nop))
+          (catch (mistake message path at)
+            (said-in-fn! ((@ fn) (vec-i32 rest i)) message path at)
+            (frame-back! mark)))))
     (checking-rest! 0)
     (when (vec-count (sure said)) (throw stopped))
     (vec-count rest)))

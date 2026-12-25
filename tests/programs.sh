@@ -44,7 +44,8 @@
 #   CertificateRequest, a KeyUpdate, a byte at a time, 10 MB; and says
 #   what is wrong, in words, a downgrade on the way among it; by Node
 #   and with no engine; and all of these three built with checks, by Node,
-#   where what is read after it was given back is seen;
+#   where what is read after it was given back is seen; and that a
+#   stream ends where the host has no more of chance to give;
 # - tests/same-bits.schwa works out the functions of f64s of
 #   ggg/math.schwa at many numbers, and the hash of their bits must be
 #   the one written here, by Node and with no engine;
@@ -69,7 +70,9 @@
 #   piece to the byte (tools/sessions.mjs), and a mistake in what is
 #   read, or a definition's word that is mistaken, in the same words;
 #   and in both, a library that is mended after a mistake can be
-#   imported again (tests/mended.mjs);
+#   imported again (tests/mended.mjs), and what is given again as
+#   something else is seen in all that was made of it
+#   (tests/again.schwa);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -88,7 +91,8 @@
 #   where there is a browser, its own compiler is given the shaders,
 #   the test's and a game's, each with a pipeline that draws or one
 #   that computes, and the test's that compute are run on its GPU, for
-#   the numbers that the same functions give on the CPU
+#   the numbers that the same functions give on the CPU, those of
+#   numbers written out among them, which WGSL would refuse
 #   (tests/shade.html); and the console is run there, for what the host
 #   does with the shaders that a session gives it: only those that are
 #   another are made again, and one that the GPU refuses leaves what
@@ -142,8 +146,9 @@
 #   frames' own (tests/frames.sh);
 # - and where Vulkan's headers are too, the same host on Vulkan itself,
 #   with no compiler of WGSL in it: the apps made again with their
-#   shaders in SPIR-V, and run so; and a frame of it held to the other
-#   host's, byte for byte;
+#   shaders in SPIR-V, and run so; a frame of it held to the other
+#   host's, byte for byte; and textures that no GPU makes, which stop
+#   the app that asks and not the host (tests/oversized.schwa);
 # - and that host two ways more, where what each needs is unpacked, an
 #   app's code being compiled ahead of time: by an engine that then only
 #   runs it, and with no engine, the module made into C; each for what a
@@ -750,6 +755,21 @@ if ! cmp -s out/depends.txt tests/depends.txt; then
 fi
 echo "and builds again what was made of what changed, and no more, in \
 $(grep -c '^> ' tests/depends.txt) statements"
+# and by both compilers' sessions, whatever is given again: each line of
+# tests/again.schwa that asks answers 1
+for how in "" --chez; do
+  node tools/repl.mjs $how < tests/again.schwa > out/again.txt 2>&1
+  asked="$(grep -c '^> (= ' out/again.txt)" || true
+  held="$(grep -c '^1$' out/again.txt)" || true
+  if [ "$asked" = 0 ] || [ "$asked" != "$held" ]; then
+    echo "FAIL a session${how:+ on Chez} makes again what it shouldn't, or \
+doesn't what it should: $held of $asked hold"
+    grep -v '^1$' out/again.txt | grep -A 3 '^> (= ' | head -8
+    exit 1
+  fi
+done
+echo "and what is given again changes what was made of it, by $asked \
+questions, in both sessions"
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
 # and a mistake in what is read, which no file of the tree can have:
 # said with no place, and nothing of the text is built; and a name that
@@ -918,6 +938,28 @@ node tools/test.mjs out/checks.wasm > /dev/null || {
 }
 echo "a test of 4000 checks is built, and the frame is not used up"
 
+# a mistake that thousands of others follow from is the one that is said:
+# a layout whose field has no type, and 3000 functions that use it
+{
+  echo "(module (out mistaken))"
+  echo "(layout thing [a] [b i32])"
+  for k in $(seq 1 3000); do
+    echo "(func (f$k [x i32]) -> i32 (thing.b ((@ thing) x)))"
+    echo "(expose \"f$k\" f$k)"
+  done
+} > out/mistaken.schwa
+said="$(node tools/run.mjs out/schwac.wasm out/mistaken.schwa \
+  out/mistaken.wasm 2>&1)" && {
+  echo "FAIL a layout whose field has no type is built"
+  exit 1
+}
+if ! echo "$said" | head -1 | grep -q "^out/mistaken.schwa:2: "; then
+  echo "FAIL of 3000 mistakes that follow from one, not that one is said:"
+  echo "$said" | cut -c1-200 | head -4
+  exit 1
+fi
+echo "a mistake that 3000 others follow from is the one that is said"
+
 # a module's shader, of its functions
 node tests/shade.mjs
 
@@ -989,7 +1031,7 @@ out/twin.wasm,out/gpu.wasm,out/starlings.wasm" 2>&1)"
      ! echo "$said" | grep -q "^out/shade-game.wasm: ok" ||
      ! echo "$said" | grep -q "^out/starlings.wasm: ok, 24 shaders, 1 run" ||
      ! echo "$said" | grep -q "^out/twin.wasm: ok, 1 shaders, 1 run" ||
-     ! echo "$said" | grep -q "^out/gpu.wasm: ok, 13 shaders, [0-9]* run"; then
+     ! echo "$said" | grep -q "^out/gpu.wasm: ok, 14 shaders, [0-9]* run"; then
     echo "FAIL a browser doesn't take the shaders, or its GPU computes \
 otherwise by them:"
     echo "$said" | grep -v "^\[" | head -16
@@ -998,10 +1040,11 @@ otherwise by them:"
   echo "a browser's compiler takes the shaders, and its GPU computes by \
 three of them what they should, one with atomic instructions"
   echo "a GPU and the CPU agree on what 66 functions return, of every \
-instruction that a shader has; and a GPU does what only it does, by 13 \
+instruction that a shader has; and a GPU does what only it does, by 14 \
 shaders, but for what it has none of: memories of four kinds, gone to \
 by indexes and by places, groups that wait, a grid of three, its own \
-functions, and pixels given values as a shader's form says"
+functions, numbers written out that WGSL would refuse, and pixels given \
+values as a shader's form says"
   # a buffer of the GPU's read back by its module, which runs in the
   # page's own thread, and in one of its own
   node tools/run.mjs out/schwac.wasm tests/back.schwa out/back.wasm wgsl \
@@ -1724,6 +1767,22 @@ left down for the app:"
     echo "$said" | head -6
     exit 1
   fi
+  # a texture that the GPU can't make stops the app that asks for it, in
+  # words, and not the host: too large, of too many levels, of more
+  # memory than there is; and one that it can, does not
+  node tools/run.mjs out/schwac.wasm tests/oversized.schwa \
+    out/spirv/oversized.wasm spirv > /dev/null
+  for width in 600 601 602; do
+    said="$(timeout 20 out/ggg-vulkan oversized --ms 300 --scale 1 \
+      --size "${width}x200" --hidden --mute 2>&1)" || true
+    if ! echo "$said" | grep -q "^stopped: the GPU .* texture of the format"
+    then
+      echo "FAIL the host on Vulkan: a texture that is too much, $width:"
+      echo "$said" | head -6
+      exit 1
+    fi
+  done
+  vulkaned oversized --ms 300 --scale 1 --size 603x200
   # a scene with depths and four samples to a pixel, which stands still:
   # the frame is the one that the host by Dawn draws, where that host
   # is, to the byte

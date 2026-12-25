@@ -14,8 +14,9 @@
 ;;; defined again is the one that everything calls from then on. If what
 ;;; is defined again has changed in more than its body, a function's
 ;;; parameters or what a macro stands for, the session's functions are
-;;; all built again with it, in the same statement; and if one of them
-;;; no longer builds, the statement is refused.
+;;; all built again with it, in the same statement, and so is whatever
+;;; else names it, or names what does: a layout, a buffer, a constant;
+;;; and if one of them no longer builds, the statement is refused.
 ;;;
 ;;; It reads statements from its input, each as a line with how many
 ;;; bytes of text follow, and then the text. It answers in lines, a tab
@@ -204,9 +205,9 @@
 (define session #f)
 (define session-label "(repl)")
 
-;; The forms that defined the session's functions, oldest first, each
-;; with the names it defined that are still its own: what is built again
-;; when what the functions were built with changes.
+;; The forms that defined what the session has, each after those that it
+;; names, and each with the names it defined that are still its own: what
+;; is made again when what it was made of changes.
 (define *sources* '())                  ; ((form name ...) ...)
 
 ;; The hooks that a statement filled, each with what it was (hook-was).
@@ -241,9 +242,48 @@
       (sum-teller form)
       form))
 
-;; Defines what a form defines, and builds its functions. Returns the
-;; functions and the rest of what it made that runs.
-(define (define-and-build! form)
+;; The definitions that a statement holds, one after another.
+(define (parts-of form)
+  (if (and (pair? form) (eq? (car form) 'begin))
+      (apply append (map parts-of (cdr form)))
+      (list form)))
+
+(define (headed-by? form words)
+  (and (pair? form) (memq (car form) words) #t))
+
+;; Whether a form has one of some names in it.
+(define (names-one? form names)
+  (cond
+    [(pair? form)
+     (or (names-one? (car form) names) (names-one? (cdr form) names))]
+    [else (and (symbol? form) (memq form names) #t)]))
+
+;; What of a form names what it is made of: of a layout, its fields' types
+;; and how many of each, and not the fields' own names, which may be the
+;; names of other things; and so of what a signature takes.
+(define (made-of form)
+  (define (types ls) (map (lambda (x) (if (pair? x) (cdr x) x)) ls))
+  (cond
+    [(headed-by? form '(layout struct)) (types (cddr form))]
+    [(headed-by? form '(signature)) (cons (types (cdadr form)) (cddr form))]
+    [else (cdr form)]))
+
+;; Keeps the form that defined some names, which are no other form's from
+;; here on: but for a hook, whose body is another form's than itself.
+(define (source! form names)
+  (define (left s)
+    (if (and (headed-by? form '(impl)) (not (headed-by? (car s) '(impl))))
+        s
+        (cons (car s) (filter (lambda (n) (not (memq n names))) (cdr s)))))
+  (when (pair? names)
+    (set! *sources*
+          (append (filter (lambda (s) (pair? (cdr s))) (map left *sources*))
+                  (list (cons form names))))))
+
+;; Defines what a form defines, which `source` is kept for, and gives its
+;; functions their places in the table. Returns the functions and the
+;; rest of what it made that runs. The functions are still to be built.
+(define (define-part! form source)
   (let ([before (length *session-defs*)]
         [hooks (length *hooks-filled*)])
     (ready-hook! form)
@@ -269,31 +309,96 @@
                       (not (only-written-out? new)))
              (hashtable-set! *late* new #t)
              ;; the old one has a place by now, if only for this: what
-             ;; was built to call it calls there
+             ;; was built to call it calls there. One that is called
+             ;; otherwise has a place of its own: a value of the old one
+             ;; that is kept somewhere is the old one's still
              (cond
-               [(and old (fn? old))
+               [(and old (fn? old)
+                     (equal? (signature-of old) (signature-of new)))
                 (fn-slot! old)
                 (take-place! new old)]
                [else (fn-slot! new)]))))
        made)
       (for-each (lambda (f) (hashtable-delete! *placed* f)) filled)
-      (for-each (lambda (f) (expand-fn! f) (check-usable! f)) fns)
-      ;; the form is the source of the functions it made
-      (let ([names (map fn-name
-                        (filter (lambda (f) (eq? (fn-lib f) session)) fns))])
-        (set! *sources*
-              (filter (lambda (s) (pair? (cdr s)))
-                      (map (lambda (s)
-                             (cons (car s)
-                                   (filter (lambda (n) (not (memq n names)))
-                                           (cdr s))))
-                           *sources*)))
-        (when (pair? names)
-          (set! *sources* (append *sources*
-                                  (list (cons (source-of form) names))))))
+      (source! source (reverse (map car made)))
       (append fns
               (filter (lambda (d) (and (runs? d) (not (fn? d))))
                       (map caddr made))))))
+
+;; Leaves out of what was made what has been defined again since: a hook
+;; that was given its body after it was made again itself.
+(define (still-there made)
+  (filter (lambda (d)
+            (or (not (eq? (def-lib d) session))
+                (eq? (hashtable-ref (lib-defs session) (def-name d) #f) d)))
+          made))
+
+;; Builds the functions of what was made.
+(define (build-fns! made)
+  (for-each (lambda (d) (when (fn? d) (expand-fn! d) (check-usable! d)))
+            made))
+
+;; Does what may find that a name no longer builds, and then says that
+;; it is that one.
+(define-syntax still-builds
+  (syntax-rules ()
+    [(_ name e)
+     (guard (c [#t (schwa-error "then ~s no longer builds:~%~a" name
+                                (condition-text c))])
+       e)]))
+
+;; Defines again what is made of what a statement defined, `own` its
+;; names and `changed` those that had a definition: the functions all,
+;; and of the rest what names one of them, or names what does. Returns
+;; what it made that runs.
+(define (define-again! sources own changed)
+  ;; a hook that has another body by now is made again only for what it
+  ;; takes: the form that gave the body is what makes the function
+  (define (bodies-elsewhere? s)
+    (and (headed-by? (car s) '(hook))
+         (exists (lambda (o) (and (headed-by? (car o) '(impl))
+                                  (memq (cadr s) (cdr o))))
+                 sources)))
+  (define (function? s)
+    (and (not (bodies-elsewhere? s))
+         (exists (lambda (n)
+                   (let ([d (hashtable-ref (lib-defs session) n #f)])
+                     (and d (fn? d) (fn-body d) #t)))
+                 (cdr s))))
+  (define (touched names)
+    (let ([more (fold-left
+                 (lambda (names s)
+                   (if (and (not (memq (cadr s) names))
+                            (names-one? (made-of (car s)) names))
+                       (append (cdr s) names)
+                       names))
+                 names sources)])
+      (if (eq? more names) names (touched more))))
+  (let ([names (touched changed)])
+    (fold-left
+     (lambda (made s)
+       (cond
+         [(exists (lambda (n) (memq n own)) (cdr s)) made]
+         [(names-one? (made-of (car s)) names)
+          (append made (still-builds (cadr s)
+                                     (define-part! (car s) (car s))))]
+         [(function? s)
+          (append made (still-builds (cadr s)
+                                     (define-part! (source-of (car s))
+                                                   (car s))))]
+         [else made]))
+     '() sources)))
+
+;; The names that a statement's form defined before, if it is written as
+;; it was and nothing before it in the statement is in it: then nothing
+;; changes, and what is kept in a buffer stays. Else #f. A function that
+;; is given again is built again, and a variable begun again.
+(define (as-it-was part before)
+  (and (headed-by? part '(layout alias const signature macro buffer data
+                                 struct array))
+       (not (names-one? (made-of part) before))
+       (let ([s (find (lambda (s) (equal? (car s) part)) *sources*)])
+         (and s (cdr s)))))
 
 ;; Whether what a statement defined again differs in more than a
 ;; function's body, or in the body of a function that something has
@@ -329,26 +434,31 @@
 
 ;; A statement that defines.
 (define (define-statement! form)
-  (let ([table-fns *table-fns*] [sources *sources*])
+  (let ([table-fns *table-fns*] [sources *sources*] [unchanged '()])
     (fluid-let ([*session-defs* '()] [*hooks-filled* '()])
       (guard (c [#t (undo! table-fns sources) (raise c)])
-        (let* ([own (define-and-build! form)]
-               [names (map car *session-defs*)]
-               [again
-                (if (interface-changed?)
-                    ;; the other functions, from their sources
-                    (apply
-                     append
-                     (map (lambda (s)
-                            (if (exists (lambda (n) (memq n names)) (cdr s))
-                                '()
-                                (guard (c [#t
-                                           (schwa-error
-                                            "then ~s no longer builds:~%~a"
-                                            (cadr s) (condition-text c))])
-                                  (define-and-build! (car s)))))
-                          sources))
-                    '())])
+        (let* ([own (fold-left
+                     (lambda (made part)
+                       (let ([was (as-it-was part (map car *session-defs*))])
+                         (cond
+                           [was (set! unchanged (append unchanged was)) made]
+                           [else (append (define-part! part part) made)])))
+                     '() (parts-of form))]
+               [own-defs *session-defs*]
+               [own-hooks *hooks-filled*]
+               ;; all is defined before a function is built, which may
+               ;; call one that is defined after it
+               [again (if (interface-changed?)
+                          (define-again! sources (map car own-defs)
+                                         (map car (filter cadr own-defs)))
+                          '())]
+               [own (still-there own)]
+               [again (still-there again)])
+          (build-fns! own)
+          (for-each (lambda (d)
+                      (when (fn? d) (still-builds (fn-name d)
+                                                  (build-fns! (list d)))))
+                    again)
           (answer-piece! session-label (append own again))
           ;; the names that are new, and those that had a definition;
           ;; then the hooks that were given a body, which had none of
@@ -364,14 +474,14 @@
                   (lambda (these?)
                     (filter values
                             (map (lambda (e) (and (these? e) (car e)))
-                                 (reverse *session-defs*))))]
+                                 (reverse own-defs))))]
                  [hooks-that
                   (lambda (had?)
                     (filter values
                             (map (lambda (h)
                                    (and (eq? (not (list-ref h 6)) had?)
                                         (fn-name (car h))))
-                                 (reverse *hooks-filled*))))]
+                                 (reverse own-hooks))))]
                  [said (lambda (word these)
                          (when (pair? these)
                            (answer! "say\t" word " "
@@ -381,6 +491,7 @@
             (said "redefined"
                   (names-that
                    (lambda (e) (and (cadr e) (not (body-of-hook? e))))))
+            (said "unchanged:" unchanged)
             (said "implemented"
                   (append
                    (names-that
@@ -392,12 +503,12 @@
                    (names-that
                     (lambda (e)
                       (and (body-of-hook? e) (not (fn-hook? (cadr e))))))
-                   (hooks-that #t))))
-          (when (pair? again)
-            (answer! "say\trecompiled: "
-                     (one-line (format "~{~a~^, ~}"
-                                       (map def-name
-                                            (filter fn? again)))))))))))
+                   (hooks-that #t)))
+            (said "recompiled:"
+                  (map car (reverse
+                            (list-head *session-defs*
+                                       (- (length *session-defs*)
+                                          (length own-defs))))))))))))
 
 ;; Returns the type of a form's value, in a function of the session's.
 (define (form-type form)

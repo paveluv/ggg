@@ -74,6 +74,7 @@
 (const alert-decode 50)
 (const alert-decrypt 51)
 (const alert-version 70)
+(const alert-internal 80)
 (const alert-unsupported 110)
 
 (const record-most 16640)               ; 2^14 and a cipher's 256
@@ -501,8 +502,14 @@
       #xff #x01 #x00 #x01 #x00
       #x00 #x2b #x00 #x05 #x04 #x03 #x04 #x03 #x03)
 
-(func (random! [at (@ u8)] [n i32]) -> i32
-  (= (host-random at n) n))
+;; Random bytes, n of them at `at`: whether the host gave them. With none
+;; the stream fails, for a key is made of nothing else.
+(func (random! [t (@ tls)] [at (@ u8)] [n i32]) -> i32
+  (let ([given (= (host-random at n) n)])
+    (unless given
+      (fail! t alert-internal
+             "this host gives no random bytes, which TLS needs"))
+    given))
 
 (func (u16! [m (@ (vec u8))] [x i32])
   (vec-push-byte! m (shr-u x 8))
@@ -537,7 +544,8 @@
     (let ([body (spot! m 3)])
       (u16! m #x0303)
       (vec-reserve! m 32)
-      (drop (random! (vec-end m) 32))
+      (unless (random! t (vec-end m) 32)
+        (return))
       (vec-added! m 32)
       (vec-push-byte! m 32)
       (vec-append! m (tls.session t) 32)
@@ -561,7 +569,8 @@
           (u16! m group)
           (u16! m n)
           (vec-reserve! m n)
-          (drop (share-made! t group (vec-end m)))
+          (unless (share-made! t group (vec-end m))
+            (return))
           (vec-added! m n)
           (length! m b 2)
           (length! m a 2))
@@ -773,18 +782,22 @@ way")]
       (fail! t alert-illegal "the server's key share is not one"))
     (if any size 0)))
 
-;; Our private key of the group, and its share at `to`: how many bytes.
+;; Our private key of the group, and its share at `to`: how many bytes,
+;; or 0 where the host gave no random ones, and the stream has failed.
 (func (share-made! [t (@ tls)] [group i32] [to (@ u8)]) -> i32
   (let ([mine (tls.mine t)])
     (if (= group tls-x25519)
         (begin
-          (drop (random! mine 32))
+          (unless (random! t mine 32)
+            (return 0))
           (x25519-base to mine))
         (let ([c (curve-of group)]
               [size (curve.size c)])
-          (drop (random! mine size))
-          (while (not (ec-public c to mine))
-            (drop (random! mine size)))))
+          (forever
+            (unless (random! t mine size)
+              (return 0))
+            (when (ec-public c to mine)
+              (break)))))
     (share-size group)))
 
 ;; The ServerHello: the secret shared, and the keys of the handshake.
@@ -926,7 +939,8 @@ way")]
                "the server's signature of its key share is not its key's")
         (return))
       (set! (tls.share-size t) (share-made! t group (tls.share t)))
-      (unless (agreed! t group point n (tls.secret t))
+      (unless (and (tls.share-size t)
+                   (agreed! t group point n (tls.secret t)))
         (return))
       (set! (tls.group t) group))
     (heard! t at whole)
@@ -1056,15 +1070,15 @@ way")]
 
 ;; A KeyUpdate: the server's next keys, and ours if it asks.
 (func (key-update! [t (@ tls)] [at (@ u8)] [whole i32])
-  (let ([ask (^ (+ at 4))])
-    (unless (and (= whole 5) (<=u ask 1))
-      (fail! t alert-decode "the server's KeyUpdate is not as TLS has it")
-      (return))
-    (updated! t (tls.read t))
-    (when ask
-      (sealed! t 22 key-update (size-of key-update))
-      (updated! t (tls.write t)))
-    (wipe! early 48)))
+  ;; how long it is, before what it says: it may end before that
+  (unless (and (= whole 5) (<=u (^ (+ at 4)) 1))
+    (fail! t alert-decode "the server's KeyUpdate is not as TLS has it")
+    (return))
+  (updated! t (tls.read t))
+  (when (^ (+ at 4))
+    (sealed! t 22 key-update (size-of key-update))
+    (updated! t (tls.write t)))
+  (wipe! early 48))
 
 ;; A whole message of the handshake, and how many bytes come after it
 ;; in what has come: none may after one that changes the keys.
@@ -1137,9 +1151,12 @@ way")]
 ;; An alert from the server: close_notify ends the stream, and the
 ;; others but user_canceled fail it.
 (func (alert! [t (@ tls)] [at (@ u8)] [n i32])
+  ;; how long it is, before what it says: it may end before that
+  (unless (= n 2)
+    (fail! t alert-decode "the server sent an alert of no form")
+    (return))
   (let ([code (^ (+ at 1))])
     (cond
-      [(!= n 2) (fail! t alert-decode "the server sent an alert of no form")]
       [(= code 0) (stream-end! t)]
       [(= code 90) (nop)]
       ;; of a server that can agree on neither version
@@ -1294,8 +1311,7 @@ way")]
     (vec-begin! (tls.certs t) who)
     (vec-begin! (tls.chain t) who)
     (vec-begin! (tls.path t) who)
-    (unless (random! (tls.session t) 32)
-      (stream-fail! t "this host gives no random bytes, which TLS needs"))
+    (drop (random! t (tls.session t) 32))
     t))
 
 (func (tls-ending [s (@ stream)])

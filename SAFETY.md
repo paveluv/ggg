@@ -1,7 +1,8 @@
 # Safe by construction: what schwa does next
 
-A design to decide on, of 2026-12-24. One part of it is built, by your
-word: `(uninterruptible)`, part 8.2. The rest is not in the tree.
+A design to decide on, of 2026-12-24. Two parts of it are built, by your
+word: `(uninterruptible)`, part 8.2, and the mends of step 1, part 12. The
+rest is not in the tree.
 
 **Words used here.** Each part was tried in a throwaway copy, a
 *prototype*, and attacked by somebody who had not written it, a *skeptic*.
@@ -108,15 +109,21 @@ one:
 | 13 | `(proved)`, asked for by a function | wait | 2,510 | 9.4 |
 | 14 | A place dies when its vector grows | wait | 7,280 | 9.5 |
 | 15 | `room` and `gives`: proofs across functions | wait | 29,100 | 9.4 |
+| 16 | A number made a place is said, by `sure` | build | 600 | 9.6 |
+| 17 | No buffer of zeros where a place is never none | build | 360 | 9.6 |
+| 18 | A layout that only its own library sets | build | 320 | 9.6 |
+| 19 | A long written step is no addition | build | 80 | 9.6 |
 
-schwac is 337,341 bytes in this branch, with the five fixes and row 4. It
+schwac was 337,341 bytes in this branch, with the five fixes and row 4,
+when all this was measured, and is 338,136 since step 1 of part 12. It
 was 341,942 before them: the first of the five saves more than the rest
 add. The joined compiler is 371,157, which is 33,816 more, or 10.0%. Of
 that 17,200 are rows 1 to 10, 5.1%, and 16,600 rows 12 and 13, 4.9%. The
 sizes of the rows are what each added as it was put in, rounded. Rows 14
-and 15 were never put in: each was measured on an earlier compiler. The
-tests that take the place of the last `sure`s by hand add 3,044 more (part
-4).
+and 15 were never put in: each was measured on an earlier compiler. Rows 16
+to 19 came last, and are in none of these sums. All four were put into the
+joined compiler, in schwac alone: 372,520 bytes, 1,363 more. The tests that
+take the place of the last `sure`s by hand add 3,044 more (part 4).
 
 **What it costs the programs.** Nothing, but for two mends of the
 libraries: 10 bytes in a module that grows a vector, 22 in one that opens
@@ -149,14 +156,13 @@ becomes of those.
 
 ## For you to decide
 
-1. **May the faults that part 12 gives to step 1 be mended now**, each with
-   its test, before any of this? I recommend yes. They need no new word and
-   no feature. The worst that is not mended yet: a private key of zeros if
-   the host's random source fails, a value in a session that calls the
-   wrong function, and a vector appended to itself, which reads freed
-   memory. The worst of all is mended here and still on `main`: schwac
-   builds a wrong `case` (fault 1). It waits only for this branch to be
-   committed.
+1. *Decided on 2026-12-24, and done:* **the faults that part 12 gives to
+   step 1 are mended**. That is 18 here, for 795 bytes of schwac, 0.2%,
+   each with its test, but for a part of 17 and of 20. Three more no
+   longer happen on `main`, whose sessions were written anew, and come
+   here with its merge. The worst of all is mended here and still on
+   `main`: schwac builds a wrong `case` (fault 1). It waits only for this
+   branch to be merged.
 2. **The small ones, rows 1, 3, 5, 7, 8 and 9, for 7.2 KB, 2.1%?** I
    recommend yes. A no leaves four faults silent. Two have happened, three
    times or more: a place moved by bytes, and a field that was never set.
@@ -181,13 +187,15 @@ becomes of those.
    could be left out: a checked Tailwind would be 115 KB and not 86. But
    the two were only ever tested together, and nothing has to be written
    for it.
-6. **Do rows 13, 14 and 15 wait?** I recommend yes. Row 15 is nearest to
+6. *Decided on 2026-12-24:* **rows 13, 14 and 15 wait**, and nothing is
+   done until then that would make proofs harder. Row 15 is nearest to
    the proofs that you like, so 9.4 says it at length. It brings what can
    be proved from 20% of the functions that touch memory to 67%, and it
    found two reads past what a server had sent. But it is 29 KB, the
    libraries need 741 lines more, and nine kinds of wrong program were
    still taken as proved. Row 13 has no use in the tree without it. Row 14
-   would have found none of the three faults of its kind on record.
+   would have found none of the three faults of its kind on record. What
+   is retired now, for proofs later, is decision 11.
 7. **What becomes of a `sure` that nothing shows?** You asked for a warning.
    I recommend that, and that a written reason, `(sure x "why")`, ends it:
    about 15 places are written out everywhere, and there a test costs too
@@ -211,6 +219,14 @@ becomes of those.
     word (section 7). Facts reverse the first, and 5.6 narrows the second.
     I recommend yes: it is what you asked for, and a yes to 2 and 4 means
     it.
+
+11. *Decided on 2026-12-24:* **rows 16 to 19 go in with the rest**, for 1.4
+    KB, 0.4%, and with them the three rules of 9.6 that cost nothing. They
+    retire what a proof would trip on, and what would break programs if it
+    went later. No program pays a byte for it. The work is in `schwa/`,
+    where some 1,670 numbers are made places, and most of them have to get
+    their types first. Each comes in at its step of part 12, so when it is
+    built hangs on the decisions above.
 
 *Decided:* a loop of the heap, a map or a vector finishes before ctrl-C
 stops it. The word is `(uninterruptible)`.
@@ -247,20 +263,26 @@ With this design built, such a program may be sure that:
   signature, and one that was never set stops the program;
 - a texture is given for a texture, and so with everything that a host
   numbers;
+- an `(@ T)` was never a plain number, nor bytes that are said to hold
+  places, unless a `sure` says so (row 16);
+- a vector's count and room, and what a map, a table of atoms and an arena
+  keep of themselves, are set by their own library alone (row 18);
 - nothing jumps or returns out of a form that puts something back,
   `with-undo` or `with-frame`, before it does;
 - a first ctrl-C leaves the heap and its lock whole. A second one, while
   the first is still unheard, may not (8.2).
 
-Somebody held the joined compiler to this list, with some 400 programs by
-hand and tens of thousands at random. Four things broke, all of them
-mended in it for 387 bytes, and this is the list with the words put right.
+Somebody held the joined compiler to this list, but for the two that name
+rows 16 and 18, with some 400 programs by hand and tens of thousands at
+random. Four things broke, all of them mended in it for 387 bytes, and this
+is the list with the words put right.
 
 It may *not* be sure of the rest, and the manual should say so in one
 place:
 
-- *That an `(@ T)` which is read was ever set.* A buffer is zeros, and a
-  new element holds what was there. `new` helps, and checks (9.1).
+- *That an `(@ T)` which is read was ever set.* A buffer is zeros, and
+  says `unset` where that is no place (row 17); a new element holds what
+  was there. `new` helps, and checks (9.1).
 - *That a record in a buffer, or one that `vec-push!` gives, is of its
   kind before its number is set.* Zeros are the kind whose number is 0.
 - *That the last clause of a `case-is` with no `else` is of its kind.* It
@@ -282,7 +304,8 @@ place:
 - *That what a host writes stays inside.* Nothing yet (9.1).
 - *That a `memory.copy` or `memory.fill` over a record leaves it right.*
   `new` helps.
-- *That nobody sets a library record's fields.* `(set! (vec.count v) 9)`
+- *That nobody sets a library record's fields*, but for the vectors, maps,
+  atoms and arenas that row 18 closes. Without it `(set! (vec.count v) 9)`
   is taken, and the vector then gives what is past its end.
 - *That a throw or a trap leaves nothing half done.* An undo that it
   passes is not run. Ctrl-C is a trap: it spares the libraries of 8.2 and
@@ -298,10 +321,12 @@ writer's.*
 **The open words**, which say that the writer answers for something:
 
 - `(sure x "why")` and `(sure-is k x "why")`: where a test costs too much.
-- `unset`: a variable that is given before anything reads it; in `new`,
-  the fields that are set next.
+- `unset`: a variable or a buffer that is given before anything reads it;
+  in `new`, the fields that are set next.
 - `((@ T) x)` of a number, or of a place of another thing: allocators,
-  codecs, the host.
+  codecs, the host. With row 16 those that can make a false place stand
+  under a `sure`, and are counted with them.
+- `(host-func ... -> never ...)`: that the host does not come back.
 - `(place-of (def.kind d))`, of the field that tells a kind: a kind's
   number that is read from a file.
 - `memory.copy`, `memory.fill`, `memory.init`: buffers, codecs.
@@ -622,9 +647,10 @@ It is hand work, a file at a time, and it finds things: five of today's
 **Numbers made places** are what is left after that. The joined tree has
 1,230 casts of a worked-out number to an `(@ T)`, 988 of them in `schwa/`,
 whose forms and records are kept as numbers in lists. None is warned of
-now, for an allocator is written so. Most should get their types, by
-script, a file at a time: a `(vec (@ form))` in place of a `(vec i32)`.
-Then count again.
+by the rules above, for an allocator is written so. Most should get their
+types, a file at a time: a `(vec (@ form))` in place of a `(vec i32)`. Then
+what is left is said under a `sure`. That is row 16, and 9.6 has the
+numbers.
 
 ## Cost
 
@@ -900,7 +926,9 @@ source, and 1,106 were moved.
 *What it costs a writer.* Somebody who knows WebAssembly's names makes one
 edit more. `(i32.load8_u p)` checked the width where it was used, and
 `(^ p)` trusts the place's type. Anything further on than 16 bytes, or in
-another memory, is one addition more than `offset=` was.
+another memory, is one addition more than `offset=` was. Of the 235
+`offset=` in the tree 22 are further on than that. Row 19 takes the
+addition away (9.6).
 
 *What it gives.* Of twenty changed places of `ggg/`, drawn by lot, nine
 read better, ten only differently, and one worse, which was mended. So
@@ -1557,6 +1585,241 @@ a push it stops 13 at `(heap-check!)`, so end each test with one. It looks
 at what was given back to the heap: a late write into an arena that lives
 on is not found, and 210 of the 219 vectors of `schwa/` are in one.
 
+## 9.6 Settled now, so that proofs can come later
+
+Rows 13 to 15 wait. This is what would stand in their way, and what of it
+is better changed now, while programs have to be changed anyway. Two
+rules decided each line:
+
+- *It goes now only if retiring it later would break programs.* What a
+  proof can learn to handle by itself waits with the proof.
+- *It goes only if what takes its place builds the same code.* Where that
+  costs even one instruction, the old way stays as an open word.
+
+**What trips a proof is one thing: a place that is not what its type
+says.** Some 30 small programs tried to make one on the joined compiler. A
+place of another kind, or of what may be none, was refused where it was
+given. This was taken, and rows 16 to 18 close it:
+
+| What is taken today | Retired by | Programs pay |
+| --- | --- | ---: |
+| `((@ fn) n)`: any number is a place | 16 | 0 |
+| `((@ i32) p)` over places, then a write | 16 | 0 |
+| `(buffer pf (@ fn) 4)`: four places, all 0 | 17 | 0 |
+| `(set! (vec.count v) 9)` from outside | 18 | 0 |
+
+Two ways are left open. One is a place moved past the end by a number
+that is worked out, or a few numbers cast to a longer record of numbers.
+That is what `room` proves, and nothing has to be retired for it. The
+other is a place kept after its memory was given back, and only the heap
+that checks finds that (9.5).
+
+### Row 16: a number made a place is said (603 bytes)
+
+```
+f: (@ fn): nothing shows what is at a number: (sure ((@ fn) n) "why")
+says so
+```
+
+*Rule.* A cast stands under a `sure` where it is
+
+1. of a number, to a place;
+2. of numbers or bytes, to a place of something that holds places;
+3. of something that holds places, to a place of numbers or bytes, for
+   those could then be written over.
+
+All other casts stay as they are: the bytes of a record of numbers, words
+as floats, a record as what it begins as. `sure` writes no code, and here
+it is no new word. Its reason and its warning are those of part 4, so a
+number made a place is listed and counted like everything else that nothing
+shows. It says what the cast says and no more: `(sure ((@? T) n) "why")` is
+an `(@? T)`, and may still be none. Who knows that it isn't casts to `(@
+T)`. Today the same words say "this is not none". `schwa/` has three of
+those, and the compiler refuses each until it is changed. One name for all
+that the writer answers for is what a proof needs: it may lean on a `sure`,
+and must then say so.
+
+*First the types are put right*, or `sure` would stand in 1,800 places and
+say nothing:
+
+- `heap-alloc`, `mem-alloc`, `frame-alloc` and `arena-alloc` give an `(@
+  u8)`, and what frees or resizes takes a place of any type. This was done
+  over the tree: 195 callers kept the number by a cast, 124 frees lost
+  theirs. **122 of 124 modules are the same to the byte.** The other two
+  are tests that quote their own source.
+- A place that is kept in an `i32` field, variable or list gets its type.
+  A field, a kept place and a read by an index were built both ways: the
+  same bytes. A push to a list of strings is even 25 bytes smaller where
+  the list holds places and not numbers. The manual advises numbers today.
+
+| Casts left once allocators give places | libraries, apps, games | `schwa/` |
+| --- | ---: | ---: |
+| of a number | 140 | 1,671 |
+| of bytes, to what holds places | 24 | 48 |
+| of what holds places, to bytes | 14 | 28 |
+
+Of the 140, 46 go when `vec-of`, `map-of` and the kit's `memo` give their
+type themselves, and most of the variables get one. The heap's own 20,
+some 10 in streams, and a few in sound, handles and codecs stay, each with
+its reason. A record out of an allocator, the second line, is made by
+`new`, or by `mem-new`, which is an open word already. In `schwa/` 442 of
+the 1,671 are vectors and maps being made, by a few macros, and the rest
+are lists and fields that hold places as numbers.
+
+*Why a cast of a number can't go for good.* An allocator rounds an address
+up. Said as a place that is moved, `(+ p (bit-and (- 0 (i32 p)) 7))`, it is
+3 bytes more. So the word stays, for the five or six libraries that need
+it.
+
+### Row 17: no zeros where a place is never none (359 bytes)
+
+```
+ggg/gfx.schwa:354: font-table holds a place that is never none, and
+begins as zeros: say (@? T) there, or unset after how many
+```
+
+A `(var x (@ T) unset)` has to say that it is given later (part 3), and a
+buffer does not. After this it says `(buffer big font 1 unset)`, or its
+type says `(@? T)`. Neither changes the module. No other word may stand
+there, and `unset` stands only where it is needed. 29 buffers of the
+libraries, the apps and `schwa/` are of this kind, 20 of them fonts or
+lists of them, and 17 of the tests.
+
+### Row 18: a layout that only its own library sets (322 bytes)
+
+```scheme
+(layout (vec T)
+  (closed)
+  [data (@? T)] [count i32] [room i32] [size i32] [who (@? arena)])
+```
+
+```
+games/game.schwa:12: f: vec.count is set by (ggg vec) alone
+  in (set! (vec.count v) 9)
+```
+
+Everybody reads the fields. Only the library's code, and what its macros
+write, sets one or takes its place by `place-of`. A module's variables
+have this rule today.
+
+A proof needs it for one sentence, "a vector's count is at most its room".
+Without it 19 of the 43 `gives` of 9.4 had to lean on a `sure`. It can't
+come later without breaking somebody.
+
+*Sites.* Nothing in the tree sets a field of a vector, a map, a table of
+atoms or an arena from outside. The four were closed, and every program
+kept its bytes: only what has schwac in it grew. It is a word in four
+layouts, and nowhere else. It is not for every layout: 1,207 sets in
+`schwa/` alone are of a record that another library lays out, and that is
+how it is meant.
+
+*What it doesn't stop:* a `memory.copy` over the record, which is an open
+word. And `str` stays open, for its length is set in `ggg/base` while the
+prelude lays it out.
+
+### Row 19: a long written step is no addition (79 bytes)
+
+`(^ (+ p 5))` is one load where the step is up to 16 bytes, and an
+addition and a load past that. A field of a record has no such limit. The
+limit is there because `p` might be a sum that went below 0: `(+ words i
+8)` with an i of -8 is right.
+
+*Rule.* Where `p` is a variable, a field or what a call gives, the step
+goes into the load however long it is. Where `p` is itself a sum, 16 bytes
+stay the limit.
+
+26 of the 124 modules get smaller and none larger; with checks three grow,
+by up to 107 bytes. ChaCha20's block goes from 985 bytes to 892, SHA-512's
+from 593 to 548, and the downloader is 289 smaller. No time was measured.
+schwac built so builds itself to the same bytes, and the units, the kit's
+tests, the numbers and all of the cryptography pass. It rests on the first
+rule below.
+
+### Three rules that cost nothing
+
+1. **Where a place may be.** An `(@ T)` that is kept in a variable or a
+   field, given, or returned, is the place of a thing, or the one just
+   after the last. It is never before the first. Only a sum may pass
+   through anything on its way. The manual doesn't say so today, a proof
+   has to assume it, and a record's fields rely on it already. And a
+   function that takes a place of a record is given a whole record: the
+   place after the last is compared with, and not given.
+2. **`frame-mark` and `frame-back!` leave the exports of `ggg/base`.**
+   `with-frame` is made of them and builds the same code. Then a frame
+   ends where its form ends, and "a place of the frame is gone after this"
+   is something that can be seen. Outside `ggg/base` and the tests one use
+   is left, which gives back the unused end of a string
+   (`ggg/decimal.schwa`), and it gets a function of its own.
+3. **What only some builds run shows nothing.** A test inside `(when
+   (built-for? checks) ...)` may not be leant on after it. And a `needs`
+   that isn't shown is always tested in a build with checks, whatever else
+   was proved from it.
+
+The third is a fault of the joined compiler. This function needs its
+`sure` in a normal build, and is refused for it with checks. So no way of
+writing it passes both:
+
+```scheme
+(func (f) -> i32
+  (let ([p top])
+    (when (built-for? checks) (unless p (unreachable)))
+    (use (sure p))))
+```
+
+`needs` has it right already. Fault 37, to be mended with row 6.
+
+### What stays as it is
+
+A proof can learn these by itself, or refuse them later in `(proved)`
+functions alone. No program would break by it:
+
+- an index or an end that is worked out; loops by `each` and by a place
+  that walks; sums that go round 32 bits;
+- `memory.copy` and `memory.fill` by a count of bytes. The prototype
+  proves them, with `(* n 4)`, `(shl n 2)` or `(* n (size-of pair))`;
+- places in a second memory, for the type names the memory; `(start g)`
+  of a function that has `needs`;
+- hooks and functions kept as values: a call through one shows nothing;
+- threads: nothing that was read from memory is taken to be so still;
+- a block of 2 GB or more, and a place just after memory's last byte,
+  which would be 0. The heap can refuse both, on the way where it grows,
+  and that breaks nobody.
+
+And one stays because its cure has a cost. A host's function that says `->
+never` and comes back runs what stands after the call. To stop there is
+an `unreachable`, 1 byte at each call. So it is trusted, as all is that a
+host says, and it is on the list of open words.
+
+### All four together
+
+They were joined in schwac, and the whole tree was moved over: 46 `unset`s,
+four `(closed)`, and by a script some 1,500 `sure`s, 1,110 of them in
+`schwa/` and 148 in the libraries, the apps and the games.
+
+- *Programs pay nothing.* 117 of 124 modules are the same to the byte as
+  with row 19 alone. Three of the other seven have the compiler in them.
+  Four are tests that quote their own source: their code is as long as it
+  was, and only the text grew.
+- With checks 56 modules get smaller, by up to 4.8 KB, once allocators give
+  places. A number made a place is tested there, and a place is not.
+- The compiler builds itself to the same bytes. It is no slower that could
+  be measured, in 25 builds by turns.
+- The units, the kit's tests, the numbers, Unicode and the cryptography
+  pass. So do, with checks, the units, the cryptography, the threads, all
+  misuses of the heap and 51 programs written at random. Of the programs with a
+  mistake each, none is taken that was refused before.
+
+*Two faults were there only when they met the tree*, and both are mended in
+the sizes above. A `sure` inside what another `sure`'s cast is of made the
+outer one count as needless. And `(buffer shots shot 4 8)` was taken, with
+its 8 passed over. Both are to be tests.
+
+*Not checked.* Rows 16 to 19 are not in the Chez compiler, and the suite
+was not run whole. The tree was not searched for a place that is kept
+before its first thing. The `sure`s that the script wrote are no answer,
+only a measure: how many are left in `schwa/` is known once its lists have
+their types.
+
 # 10. Functions, handles, atomic words
 
 Three things are kept as a plain `i32` today, and each can be given where
@@ -1782,34 +2045,39 @@ compiler, but for what the end of part 14 lists as not built. It is branch
 there and read again, not written anew. What I would not do is take the
 branch as it is: it is some 260 commits of eight trials.
 
-1. **Live faults, before any feature**: those of the list below that say
-   *step 1*.
+1. **Live faults, before any feature**: *done*, 18 of the list below, and
+   three that come from `main`.
 2. **Refusals** (part 5), with the kind's number first, and the numbers
    from 2^63 on. `known?` comes here, for `each` of a buffer needs it. 5.2
    waits for step 5: its message, "a test makes (@ shot) of it", is only
    then true. The functions of the tests that a host calls say `(@? T)`.
 3. **`inc!` and `for`** (6), with its fault of today first.
 4. **`unset`**, then its script over `schwa/`, `ggg/`, `apps/` and
-   `tests/`.
+   `tests/`. Of buffers too (row 17).
 5. **Facts** (3), in both compilers and with their generator in the suite;
    then the second script; then a needless `sure` is refused (4), on the
    same day, so that none comes back. `(sure x "why")` comes with it.
 6. **`new` and `set-all!`** (7), then the makers, a library at a time; then
    refuse a `memory.fill` over a record that has an `(@ T)` (5.5).
    `with-undo` and `with-frame` (8.1), and then the undos that the
-   generator of step 5 writes. `case-all`.
+   generator of step 5 writes. `case-all`. Then `frame-mark` and
+   `frame-back!` leave the exports, and the four layouts are closed (row
+   18).
 7. **Types for functions, handles and atomic words** (10).
-8. **One way to read** (5.10), by its script.
+8. **One way to read** (5.10), by its script, with row 19, and with the
+   rule on where a place may be in the manual.
 9. **The `sure`s that are left, by hand**, a file at a time, then **the
    warning**, and `strict` in `./build test` the same day. Unused names and
-   imports first.
+   imports first. With them the numbers that are places get their types,
+   allocators first, and then row 16's casts are refused.
 10. **Checks** (9.1 to 9.3), with the stop of a `case-is` put back.
 
 If you say no to some rows, the steps without them stand, but for two: step
 5 needs step 4, and step 9 needs step 5.
 
 *Tests that were needed only when all came together*, and are to be kept:
-a `set-all!` with `zero` of a record that begins as the layout, an `inc!`
+a `sure` in what another `sure`'s cast is of, a `set-all!` with `zero` of a
+record that begins as the layout, an `inc!`
 that went round the rule on kinds, a `new` whose kind was in the `zero`
 list, `(+ v 1)` of a function's value, and a lane's load that lost its
 check. And one on the tests themselves: the new rules refused nearly all
@@ -1831,11 +2099,15 @@ Mistakes that are known to be taken.
 ## Faults found on the way
 
 Each was run again on `main`, or read there where a run needs a server, a
-window or a GPU's driver. Two are not in `main`: 31 is of the heap that
-checks, and 34 of a test that comes with row 12. Those marked *mended* are
-in this branch, not committed, so `main` still has them. Those marked *step
-1* wait for your word (the first decision of part 1). The others go with
-the step that they name.
+window or a GPU's driver. Three are not in `main`: 31 is of the heap that
+checks, 34 of a test that comes with row 12, and 37 of the joined compiler.
+Those marked *mended* are in this branch, not merged, so `main` still has
+them. Those marked *on `main`* don't happen there since its sessions were
+written anew, and come with its merge. The others go with the step that
+they name. What the mends cost: schwac grew by 795 bytes, 590 of them for
+fault 23, and builds itself in the same time. A program grew by 39 to 155
+bytes where it uses a library that was mended. An append to a vector takes
+0.16 ns longer; adds, maps and the pool take what they took.
 
 *They harm in silence:*
 
@@ -1853,16 +2125,16 @@ the step that they name.
 4. A TLS private key is 32 zeros if the host's random source fails after
    its first answer: four results are dropped, in `hello-send!` and
    `share-made!` of `ggg/net/tls.schwa`. No known host does this. It
-   should end the stream. *Step 1.*
+   ends the stream now, before a key is made. *Mended.*
 5. A document's first paragraph had no depth. *Mended.*
 6. `vec-append!` of a vector to itself reads freed memory,
-   `ggg/vec.schwa`. *Step 1.*
+   `ggg/vec.schwa`. *Mended.*
 7. `vec-add!` and `map-set!` find the place before the value (5.8). So
    `(vec-add! v (more! v))` loses what more! added, with no word.
-   *Step 1.*
+   The value comes first now. *Mended.*
 8. `hkdf-expand` told to answer over its own key gives 32 right bytes and
-   32 wrong ones, `ggg/crypto/hmac.schwa`. A stop and a line in its
-   comment. *Step 1.*
+   32 wrong ones, `ggg/crypto/hmac.schwa`. It stops there now, and its
+   comment says so. *Mended.*
 9. schwac takes a whole number from 2^63 on as negative (5.3). *Step 2.*
 10. A `let` of a place with no value is address 0 (5.9). *Mended.*
 11. A stack that runs out in `heap-alloc` leaves the lock held (8.2).
@@ -1870,8 +2142,7 @@ the step that they name.
 12. An inline function that ends with `return_call_ref`: the Chez
     compiler leaves the function around it as well, so `(+ (go n) 100)`
     gives 1 in place of 101. schwac refuses the same right program, with
-    a reason that is not the true one. A repair is tried, 19 bytes.
-    *Step 1.*
+    a reason that is not the true one. *Mended*, in both.
 13. `ggg/net/http.schwa` reads a trailer's line after the line was taken
     out of the queue. In a build with checks what is taken out is filled,
     so every answer in chunks failed there. *Mended*, and the suite runs
@@ -1879,20 +2150,22 @@ the step that they name.
 14. In a session, a function that is given again with other types takes
     the old one's place in the table. A value that was kept then calls the
     new one (10.1). Where WebAssembly has one type for both, as for an
-    `i32` and a place, it answers wrongly with no word. Else it stops. The
-    mend was made with 10.1, and is to be taken out of it. *Step 1.*
+    `i32` and a place, it answers wrongly with no word. Else it stops. A
+    function of other types has a place of its own now. *Mended*, in both
+    sessions.
 15. In a session, a layout is not made again when an alias or a layout
     that a field's type names was given again, nor when a field of several
     goes from `u8` to `i8`, as `[tags u8 4]`. One made with `sub` keeps its
-    base's old fields, in the joined compiler as well. *Step 1.*
+    base's old fields, in the joined compiler as well. *Mended*, in both
+    sessions, with a hook whose types changed so. `main` has it still.
 16. `tests/meta.ss` has `(+ names (shl i 2))` of a place of words: four
     words for each i (5.1). It only builds, so nobody saw it. *Step 2.*
 17. `alert!` and `key-update!` of `ggg/net/tls.schwa` read up to two bytes
     past what a server sent, before they test how many came. Any server can
     cause it. What is read is dropped, so nothing leaks. The test goes
-    first. *Step 1.*
+    first now. *Mended*; only `alert!` has a test of it.
 18. `(br_table break continue n)` makes a module that no engine takes.
-    *Step 1.*
+    *Mended*, in both.
 19. A test of the hosts in C could lose some of its steps, and then pass or
     fail by chance: they took the list apart with `strtok`, which NVIDIA's
     driver calls from a thread of its own. The test of the console on
@@ -1906,34 +2179,41 @@ the step that they name.
     `konst-instr` and `attend-entry!` (`schwa/expand.schwa`), `text-start`
     (`ggg/text.schwa`) and `queue-start` (`ggg/net/stream.schwa`); and a
     signature's record with no kind, in `bind-late!` (`schwa/link.schwa`).
-    *Step 1.*
+    *Mended*; only `text-start` has a test of it.
 21. A piece that throws leaves the pool locked, `ggg/pool.schwa`.
-    *Step 1.*
+    What a piece throws goes on from whoever asked, once the other threads
+    are done. *Mended.*
 22. `align=0` crashes schwac and hangs the Chez compiler (5.10). *Step 8,
     which takes `align=` out.*
 23. schwac writes shader constants that WGSL refuses, such as 1.0 / 0.0.
-    *Step 1.*
+    Right programs were among those refused, `(i32.shl 1 31)` for one. Of
+    145 expressions about 60 were refused, and now none that schwac takes.
+    *Mended.*
 24. A session builds what is stale in the order it was last defined, so a
     new layout can refuse a right function: "g: f wants (@ shot), has (@
     shot)", `stale-units` and `define-statement!` in `schwa/session.schwa`.
-    Read all signatures first, then the bodies. *Step 1.*
+    It did not come again here. By what the code says it can't on
+    `main`. The Chez compiler's session did the same, and is *mended*:
+    all is defined before a function is built. *On `main`.*
 25. In a session of the Chez compiler, a buffer is not made again when its
     layout is given again, and a `const` made of another keeps its old
-    value. schwac's session does both right. *Step 1.*
+    value. schwac's session does both right. *Mended.*
 26. An inline function that is given a written number can be refused where
     a name of a `let` in it is also a variable's or a macro's (part 6).
     *Step 3.*
 27. The sound ends for good once an instrument has taken 64 KB of frame
     memory in all: nothing gives it back on the sound side,
-    `ggg/sound.schwa` and `ggg/clip.schwa`. *Step 1.*
+    `ggg/sound.schwa` and `ggg/clip.schwa`. It is given back after each
+    instrument now. *Mended.*
 28. `(pool-start! 3)` typed in a session of `tools/repl.mjs` ends the
-    session with an error of the host's. *Step 1.*
+    session with an error of the host's. *On `main`.*
 29. The certificate's key of an unknown kind, and `fn.type` (part 7).
     *Step 6, by `new`.*
 30. A session can answer a `(begin ...)` with a piece that has one function
     twice, which no engine takes: it defines c, and then gives b, which c
     calls, another type. The session says "defined c", and a call of c
-    stops. The joined compiler does it too. A repair is tried. *Step 1.*
+    stops. The joined compiler does it too. *Mended*, and right on `main` as
+    well.
 31. In a build with checks, a stack that runs out inside the heap can
     leave a block that is later said to be used after it was freed. The
     manual says to begin again there. *Not to be mended: the checks' own
@@ -1942,9 +2222,11 @@ the step that they name.
 32. An inline function that takes a record, called with a record far on
     from a variable that is negative there, stops a right program: the
     whole distance goes into the instruction's offset, and memory adds
-    that without going round. 57 bytes. *Step 1.*
+    that without going round. *Mended*, in both.
 33. The host on Vulkan crashes, with nothing said, at `(gpu-texture
-    "rgba8unorm" 100000 100000)`. *Step 1.*
+    "rgba8unorm" 100000 100000)`. It asks the GPU now what it makes, and
+    a texture that is too large, has too many levels, layers or samples, or
+    finds no room stops the app in words. *Mended.*
 34. `tests/bounds.mjs`, a test that comes with the checks, hung as it
     ended, 3 times in 70, by a deadlock in Node 26 itself. It has a pause
     of 300 ms before the exit now, which goes round it. *Step 10.*
@@ -1956,7 +2238,18 @@ the step that they name.
     because a function no longer builds, leaves some of itself behind.
     After it `(pt.y (mk))` says "pt.y is of a record of pt, and is given (@
     pt)". It matters more with `new`, which makes such refusals common
-    (part 7). *Step 1.*
+    (part 7). *On `main`.*
+37. In the joined compiler a test that only a build with checks has makes
+    a later `sure` needless there, while a normal build needs it (9.6).
+    *Step 5.*
+38. One mistake that some 2,500 functions or constants lean on, a wrong
+    field in a layout that they all use, ends schwac with "unreachable",
+    and the mistake is never said. Those that follow from it are passed
+    over, but each leaves its words in the frame, until its 64 KB are used
+    up. The Chez compiler says the mistake. What is kept is copied now, and
+    the frame given back after each
+    (`said!`, `defined-or-said!` and `check-rest!` in `schwa/build.schwa`).
+    *Mended.*
 
 # 13. From the other review
 
@@ -2049,6 +2342,7 @@ document differ, this document and the skeptic's report hold.**
 | 9.5 | `moved-*` | `moved` | `moved` |
 | 10 | `again-calls`, `again-handles` | the same | the same, with `-skeptic` |
 | 11 | `types-*`, `waits-*` | `types`, `begun-waits` | `types`, `waits` |
+| 9.6 | in this document | none | `settled/four.bundle` |
 | the map | `u-map-*` | `unsafe` | `u-map` |
 
 *Not checked:* the whole suite on the joined compiler's last commit. The

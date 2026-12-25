@@ -1450,10 +1450,12 @@ must answer the same, a piece to the byte and a mistake to the word
 (`tools/sessions.mjs`, `tests/pieces.schwa`). Only schwac says where a
 function can run, so those lines are left out of the comparison. The
 two differ when a statement changes more than a function's body. The
-Chez compiler then builds every function of the session again, and
-knows no more than that; `tests/depends.schwa` tests what schwac does
-instead. Under schwac, the session's test (`tests/session.schwa`, 83
-statements) runs about six times as fast as under the Chez compiler.
+Chez compiler then builds every function of the session again, and of
+the rest what names something that changed; `tests/depends.schwa` tests
+what schwac does instead. What must be right in both is in
+`tests/again.schwa`. Under schwac, the session's test
+(`tests/session.schwa`, 83 statements) runs about six times as fast as
+under the Chez compiler.
 
 - A function of the session's own is called through its place in the
   table. Defined again, it is the one that everything calls from then
@@ -1484,7 +1486,10 @@ statements) runs about six times as fast as under the Chez compiler.
   keeps what it holds, where that is the same: a global its value, a
   buffer its bytes, a table its elements. A function with a new body
   takes the old one's place, and nothing is built again but what holds
-  the function itself: a reference to it, or elements kept aside. A
+  the function itself: a reference to it, or elements kept aside. One
+  whose parameters or result are of other types gets a place of its
+  own: a value of the old function that was kept still calls the old
+  one. A
   field that a layout or a struct no longer has is taken out with it,
   and so is a name that a macro's use no longer makes.
 - The answer to a statement says what it did:

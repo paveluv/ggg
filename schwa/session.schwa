@@ -245,12 +245,17 @@
 ;; built, a number that grows: units are built again in the order they
 ;; were built in, so that one is built after what it is made of. A
 ;; (begin ...) of a statement is no unit: each form in it is one.
-(layout unit [form (@? form)] [order i32])
+;; One that gives a hook of the session's its body has the unit that
+;; declared the hook, and what the hook's form looked up.
+(layout unit [form (@? form)] [order i32]
+  [hook (@? unit)] [looked (@? (vec i32))])
 
 (func (unit-new [form (@? form)]) -> (@ unit)
   (let ([u (mem-new c-who unit)])
     (set! (unit.form u) form)
     (set! (unit.order u) (next-seq!))
+    (set! (unit.hook u) none)
+    (set! (unit.looked u) none)
     u))
 
 ;; A hook that is given a body, and a copy of what it was before that,
@@ -332,6 +337,20 @@
     (when (= (vec-i32 v i) x) (return 1)))
   0)
 
+;; Notes in a unit, if what it made is the body of a hook of the
+;; session's own, which unit declared the hook. What that looked up, the
+;; hook's types, is what the body is made of too.
+(func (hook-of! [u (@ unit)] [old (@? def)] [new (@ def)])
+  (when (body-of-hook? old new)
+    (let ([gave ((@ unit) (def.unit (sure old)))])
+      (set! (unit.hook u)
+            (if (fn.hook (sure-is fn old)) gave (unit.hook gave)))
+      (when-some (hook (unit.hook u))
+        (when-some (looked (unit.looked hook))
+          (for (i 0 (vec-count looked))
+            (vec-push-i32! ((@ (vec i32)) (def.uses new))
+                           (vec-i32 looked i))))))))
+
 ;; Defines what a form defines, and builds its functions: the form is a
 ;; unit. `again`, if not 0, is the unit that the form was, which is
 ;; being built again: only the names that are still that unit's are
@@ -360,7 +379,9 @@
       (let ([d (session-def.new (vec-at (sure c-session-defs) i))])
         (when-some (d d)
           (set! (def.unit d) (i32 u))
-          (set! (def.uses d) (i32 (copy-of looked))))))
+          (set! (def.uses d) (i32 (copy-of looked)))
+          (hook-of! u (session-def.old (vec-at (sure c-session-defs) i)) d))))
+    (set! (unit.looked u) looked)
     (when again
       ;; what the unit made before and makes no more
       (let ([defs (lib.defs (sure session))]
@@ -393,10 +414,13 @@
             ;; a function of the session's is called through its place,
             ;; and one that is defined again takes the place of the last:
             ;; the old one has a place by now, if only for this, since
-            ;; what was built to call it calls there
+            ;; what was built to call it calls there. One that is called
+            ;; otherwise has a place of its own: a value of the old one
+            ;; that is kept somewhere is the old one's still, and those
+            ;; that call it by its name are built again
             (set! (fn.late (sure-is fn new)) 1)
             (cond
-              [(is? fn old)
+              [(and (is? fn old) (same-call? (sure-is fn old) (sure-is fn new)))
                (drop (fn-slot! (sure-is fn old)))
                (take-place! (sure-is fn new) (sure-is fn old))]
               [else (drop (fn-slot! (sure-is fn new)))])))))
@@ -612,7 +636,10 @@
             (= (field.store (sure-is field old))
                (field.store new))
             (= (field.type (sure-is field old))
-               (field.type new)))]
+               (field.type new))
+            ;; several of a thing, which are read by a place of one
+            (= (field.gives (sure-is field old))
+               (field.gives new)))]
       [(new layout-def)
        (and (= (layout-def.size (sure-is layout-def old))
                (layout-def.size new))
@@ -787,10 +814,14 @@
 
 ;; Builds a unit again, and returns what it made. If it no longer
 ;; builds, the statement is refused, and says which of its names it
-;; was: `d` is one.
+;; was: `d` is one. A hook of the session's is declared again before
+;; the body that it was given.
 (func (rebuilt [u (@ unit)] [d (@ def)]) -> (@ (vec i32))
   (try
-    (return (define-and-build! ((@? form) (unit.form u)) u))
+    (when-some (hook (unit.hook u))
+      (drop (define-and-build! (unit.form hook) none))
+      (return (define-and-build! (unit.form u) none)))
+    (return (define-and-build! (unit.form u) u))
     (catch (mistake message path line)
       (let ([said (text-of c-who)])
         (text-str! said "then ")
@@ -854,6 +885,17 @@
                   (for (k 0 (vec-count made))
                     (vec-push-i32! own (vec-i32 made k)))))))))
       (set! reshaded (reshade!))
+      ;; one that was built again more than once is in the piece as it was
+      ;; built last
+      (let ([kept (vec-of c-who i32)])
+        (for (i 0 (vec-count own))
+          (let ([d ((@ def) (vec-i32 own i))])
+            (block later
+              (for (k (+ i 1) (vec-count own))
+                (when (= (def.atom ((@ def) (vec-i32 own k))) (def.atom d))
+                  (br later)))
+              (vec-push-i32! kept (i32 d)))))
+        (set! own kept))
       (answer-piece! session-label (if (vec-count own) (i32 (vec-at own 0)) 0)
                      (vec-count own))
       ;; what it defined, in the order it did: the names that are new,

@@ -54,6 +54,26 @@
 (func (read-from-third [i i32]) -> i32
   (^ (+ (+ words 2) i)))
 
+;; A record that is far on from a variable's, given to a function that is
+;; written out: its fields go by its own address, and not by p, which
+;; may be below 0. One in a record is read by the record's, as far on as
+;; it is.
+(func inline (sum-of [p (@ pair)]) -> i32
+  (+ (pair.first p) (pair.second p)))
+
+(func (sum-eight-on [i i32]) -> i32
+  (let ([p (+ ((@ pair) words) i)])
+    (sum-of (+ p 8))))
+
+(func (sum-two-on [i i32]) -> i32
+  (let ([p (+ ((@ pair) words) i)])
+    (sum-of (+ p 2))))
+
+(layout far-pair [before i32 16] [pair pair])
+
+(func (sum-within [r (@ far-pair)]) -> i32
+  (sum-of (far-pair.pair r)))
+
 (expose "read-word" read-word)
 (expose "write-word" write-word)
 (expose "read-word-after" read-word-after)
@@ -65,3 +85,6 @@
 (expose "write-second" write-second)
 (expose "load-vector" load-vector)
 (expose "read-from-third" read-from-third)
+(expose "sum-eight-on" sum-eight-on)
+(expose "sum-two-on" sum-two-on)
+(expose "sum-within" sum-within)

@@ -60,6 +60,10 @@
 (func inline (u8-of [m (@ hmac)]) -> (@ u8)
   ((@ u8) m))
 
+;; Whether n bytes at `a` and m bytes at `b` have one in common.
+(func (overlap? [a (@ u8)] [n i32] [b (@ u8)] [m i32]) -> i32
+  (and n m (< a (+ b m)) (< b (+ a n))))
+
 ;; HKDF-Extract: a key of the hash's size, made of what is given and a
 ;; salt; where there is no salt, a salt of 0s that long.
 (func (hkdf-extract [kind i32] [salt (@ u8)] [sn i32] [ikm (@ u8)]
@@ -72,9 +76,14 @@
       (hmac-of kind salt sn ikm in to)))
 
 ;; HKDF-Expand: n bytes, at most 255 of the hash's size, made of a key
-;; and what they are for.
+;; and what they are for. The key and `info` are read again for each of
+;; the hash's size after the first: more than one is not written over
+;; either, and stops the module where it would be.
 (func (hkdf-expand [kind i32] [key (@ u8)] [kn i32] [info (@ u8)]
                    [in i32] [to (@ u8)] [n i32])
+  (when (and (> n (hash-size kind))
+             (or (overlap? to n key kn) (overlap? to n info in)))
+    (unreachable))
   (let ([m ((@ hmac) (mem-alloc none (size-of hmac)))]
         [t ((@ u8) (mem-alloc none (+ hash-most 1)))]
         [size (hash-size kind)]

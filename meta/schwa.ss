@@ -2805,7 +2805,7 @@
   (let ([far (borrowed-distance name)]
         [read (number-read name)])
     (if far
-        (let ([n (make-node `(i32.add ,read (i32.const ,far)) t)])
+        (let ([n (make-node `(i32.add ,read ,(distance far)) t)])
           (hashtable-set! *parts* n (cons read far))
           n)
         (make-node read t))))
@@ -2818,12 +2818,15 @@
 ;; the body reads it, the two are worked out again: a field of it is
 ;; read by the variable alone, with the distance in the field's offset.
 ;; If the body sets it, it has a variable after all, and its reads are
-;; that variable (mend).
+;; that variable (mend). A place that is so many records on is borrowed
+;; too, by 16 bytes at most (by-number!): by more, what the variable has
+;; may be below 0, and no address.
 (define (part-borrows? x t since)
   (and (pair? x) (eq? (car x) 'i32.add) (= (length x) 3)
        (place? t) (thing-layout (place-of t)) (not (place-memory t))
        (let ([v (cadr x)] [far (caddr x)])
          (and (pair? far) (eq? (car far) 'i32.const) (> (cadr far) 0)
+              (or (hashtable-ref *distances* far #f) (<= (cadr far) 16))
               (let-borrows? v)
               (not (set-since? (cadr v) since))))))
 
@@ -2936,6 +2939,8 @@
         (cond
           [(not (pair? w)) w]
           [(eq? whose from) `(local.get ,to)]
+          ;; as it is, for what it is known as (distance)
+          [(eq? (car w) 'i32.const) w]
           ;; another's read stays the form that it is known by: what
           ;; goes by a variable leaves a let's variable's reads be
           [whose w]
@@ -2948,7 +2953,7 @@
              (if (zero? beyond)
                  `(local.get ,to)
                  ;; of a record in it: what is beyond the distance
-                 `(i32.add (local.get ,to) (i32.const ,beyond))))]
+                 `(i32.add (local.get ,to) ,(distance beyond))))]
           [(and far (exists offset? (cdr w))
                 (exists (lambda (x) (eq? (number-name x) from)) (cdr w)))
            (cons (car w) (walk (offset-less (cdr w) far)))]
@@ -4139,7 +4144,9 @@
     (let loop ([before (list-head rest (- (length rest) 1))] [labels '()])
       (cond
         [(and (pair? before) (id? (car before)) (label-named (car before)))
-         => (lambda (l) (loop (cdr before) (cons l labels)))]
+         => (lambda (l)
+              (label-jumped-set! l #t)
+              (loop (cdr before) (cons l labels)))]
         [(null? labels) (find-label (car before) 'br_table)]
         [else
          (let* ([labels (reverse labels)]
@@ -4419,7 +4426,10 @@
                  (if tail? 'never (or result 'void))))))
 
 (define-special (call_ref form vars hint) (ex-call-ref form vars #f))
-(define-special (return_call_ref form vars hint) (ex-call-ref form vars #t))
+(define-special (return_call_ref form vars hint)
+  (if *inline-exit*
+      (untail form vars hint)
+      (ex-call-ref form vars #t)))
 
 ;; Expands a form that must be a reference, and returns its node.
 (define (ref-operand form vars who)
@@ -7909,6 +7919,15 @@
         `(,@memory ,@(memarg-offset (+ (cdr part) offset)) ,(car part))
         `(,@memory ,@(memarg-offset offset) ,address))))
 
+;; How far into a record something is, as what is added to the record's
+;; address: a number that is known for that, for the record is all in
+;; memory, and so is its address (part-borrows?).
+(define *distances* (make-weak-eq-hashtable))
+(define (distance far)
+  (let ([w `(i32.const ,far)])
+    (hashtable-set! *distances* w #t)
+    w))
+
 ;; Returns the node of where a part of a record is, `at` bytes into it:
 ;; a record in it, bytes, or several of a thing. Of a record in another
 ;; memory it is a place in that memory, and of one in the module's own
@@ -7934,7 +7953,7 @@
                           [at (if outer (+ (cdr outer) at) at)])
                       (make-node (if (zero? at)
                                      address
-                                     `(i32.add ,address (i32.const ,at)))
+                                     `(i32.add ,address ,(distance at)))
                                  gives)))))])
     ;; a record in a record, which a field of it is read through
     (when (and (thing-layout (place-of gives))

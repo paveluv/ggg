@@ -1500,6 +1500,7 @@
             (set! (instr.a place) (i64 (fn-slot! g)))
             ;; what a call through the table says of who it calls
             (memory.fill s 0 (size-of sig))
+            (set! (sig.kind s) def-sig)
             (set! (sig.params s) (fn.params g))
             (set! (sig.param-types s) (fn.param-types g))
             (set! (sig.result s) (fn.result g))

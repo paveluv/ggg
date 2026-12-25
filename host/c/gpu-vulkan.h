@@ -148,8 +148,8 @@ extern VkFormat vk_format;      // of the frame on the screen
 // gpu-vulkan.c
 bool vk_buffer(Buffer *made, uint64_t size, VkBufferUsageFlags usage);
 void vk_buffer_gone(Buffer *gone);
-bool vk_memory(VkMemoryRequirements needs, VkMemoryPropertyFlags how,
-               VkDeviceMemory *made);
+bool vk_image(const VkImageCreateInfo *as, VkImage *image,
+              VkDeviceMemory *memory, const char **why);
 VkCommandBuffer vk_begin(void);
 void vk_run(VkCommandBuffer commands);
 VkFormat vk_format_named(const char *word);

@@ -68,6 +68,8 @@ body('write-second',    '00 20 00 41 03 74 20 01 36 02 54 0b');
 body('load-vector',     '00 20 00 41 04 74 fd 00 04 30 fd 1f 01 0b');
 // the third word's place, 24, and the sum
 body('read-from-third', '00 41 18 20 00 41 02 74 6a 28 02 00 0b');
+// a record's record, 64 bytes into it: two loads, each by its offset
+body('sum-within',      '00 20 00 28 02 40 20 00 28 02 44 6a 0b');
 
 const memory = new DataView(offsets.memory.buffer);
 for (let k = 0; k < 8; k++) memory.setInt32(16 + 4 * k, 100 + k, true);
@@ -89,6 +91,14 @@ memory.setFloat32(48 + 16 + 4, 2.5, true);
 assert.equal(offsets['load-vector'](1), 2.5);
 // before the third word is the second
 assert.equal(offsets['read-from-third'](-1), 106);
+// words is at 16, so 8 pairs before it is below 0, and what is 8 on from
+// there is words
+const pair = (at) => memory.getInt32(at, true) + memory.getInt32(at + 4, true);
+assert.equal(offsets['sum-eight-on'](-8), pair(16));
+assert.equal(offsets['sum-eight-on'](1), pair(16 + 9 * 8));
+assert.equal(offsets['sum-two-on'](-2), pair(16));
+assert.equal(offsets['sum-two-on'](1), pair(16 + 3 * 8));
+assert.equal(offsets['sum-within'](16), pair(16 + 64));
 // before the buffer's first is past what memory has
 for (const [name, ...args] of [['read-word', -1], ['write-word', -1, 0],
                                ['load-word', -2], ['add-word', -1, 1],

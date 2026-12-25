@@ -63,9 +63,11 @@ calls:
 
 - **Nothing of the game is there.** Not its variables, not its
   buffers: only the voice. What an instrument needs is in its numbers.
-- **No heap, no frame memory, no host's functions, no clock.** Time is
-  `(voice.age v)` over `rate`. Never suppose a rate, or how many
-  frames are asked for: the same samples must come of any.
+- **No heap, no host's functions, no clock.** Time is `(voice.age v)`
+  over `rate`. Never suppose a rate, or how many frames are asked for:
+  the same samples must come of any.
+- **Frame memory lasts until the instrument returns**: what it took is
+  given back then.
 - **Keep state in locals while the frames are made**, and write it
   back once, as `arcade-voice` does.
 

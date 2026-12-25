@@ -1,0 +1,122 @@
+;;; tests/again.schwa — statements for a session in which something is
+;;; given again, and what was made of it must be made again: every line
+;;; that asks must answer 1. Both compilers' sessions are given it
+;;; (tests/programs.sh).
+
+;; a layout is made of what its fields' types name
+(alias small i32)
+(layout rec [a small] [b i32])
+(buffer recs rec 4)
+(func (rec-bytes) -> i32 (- (i32 (+ recs 1)) (i32 recs)))
+(= (rec-bytes) 8)
+(alias small i64)
+(= (size-of rec) 16)
+(= (rec-bytes) 16)
+(layout inner [p i32])
+(layout outer [i inner] [z i32])
+(buffer outs outer 2)
+(func (out-bytes) -> i32 (- (i32 (+ outs 1)) (i32 outs)))
+(= (out-bytes) 8)
+(layout inner [p i32] [q i32])
+(= (out-bytes) 12)
+;; and of the layout that it begins as, and of a constant
+(layout base [k i32])
+(layout more (sub base) [m i32])
+(func (more-bytes) -> i32 (size-of more))
+(= (more-bytes) 8)
+(layout base [k i32] [j i32])
+(= (more-bytes) 12)
+(const wide 3)
+(const wider (* wide 2))
+(layout row [c i32 wide] [d i32])
+(= (size-of row) 16)
+(const wide 5)
+(= (size-of row) 24)
+(= wider 10)
+
+;; a field of several that is of another thing now, though it is where
+;; it was, and as large
+(layout tags [t u8 4] [n i32])
+(buffer some-tags tags 1)
+(func (first-tag) -> i32
+  (set! (^ (tags.t some-tags)) 255)
+  (^ (tags.t some-tags)))
+(= (first-tag) 255)
+(layout tags [t i8 4] [n i32])
+(= (first-tag) -1)
+
+;; what is given again as it was changes nothing, and what is in a
+;; buffer stays there
+(set! (tags.n some-tags) 77)
+(layout tags [t i8 4] [n i32])
+(buffer some-tags tags 1)
+(const wide 5)
+(= (tags.n some-tags) 77)
+
+;; a function that is given again with other types is another: a value
+;; that is kept of the old one is the old one's still
+(signature (one [x i32]) -> i32)
+(func (f [x i32]) -> i32 (+ x 1))
+(var kept i32 0)
+(set! kept (function one f))
+(func (f [x i32]) -> i32 (+ x 2))
+(= (one kept 40) 42)
+(func (f [x (@ i32)]) -> i32 (^ x))
+(= (one kept 40) 42)
+(func (f [x i64] [y i32]) -> i64 (+ x (i64 y)))
+(= (one kept 40) 42)
+(= (f 40 3) 43)
+
+;; a function that is given again after one that calls it, and then a
+;; layout that both take
+(layout shot [x i32])
+(buffer shots shot 2)
+(func (x-of [p (@ shot)]) -> i32 (shot.x p))
+(func (first-x) -> i32 (x-of shots))
+(func (x-of [p (@ shot)]) -> i32 (+ 1 (shot.x p)))
+(layout shot [y i32] [x i32])
+(set! (shot.x shots) 4)
+(= (first-x) 5)
+;; and in one statement with a function that calls both
+(func (y-of [p (@ shot)]) -> i32 (shot.y p))
+(begin
+  (layout shot [z i32] [y i32] [x i32])
+  (func (both) -> i32 (+ (* 10 (first-x)) (y-of shots))))
+(set! (shot.x shots) 6)
+(set! (shot.y shots) 3)
+(= (both) 73)
+
+;; a family of layouts, and what tells its kinds apart; a function has
+;; the name of a field in it, which is not the function
+(layout thing [kind i32])
+(layout ball (sub thing) [size i32])
+(sum-layout (thing t) (thing.kind t) [1 ball])
+(buffer balls ball 2)
+(func inline (size) -> i32 1)
+(func (told) -> i32
+  (case-is ((@ thing) balls) [(b ball) (ball.size b)] [else (size)]))
+(set! (ball.kind balls) 1)
+(set! (ball.size balls) 5)
+(= (told) 5)
+(func inline (size) -> i32 21)
+(= (told) 5)
+(layout thing [kind i32] [more i32])
+(= (told) 21)
+(= (size-of ball) 12)
+
+;; a hook, and its body
+(hook (when-hit [n small]) -> i32 1)
+(func (hit) -> i32 (when-hit 5))
+(= (hit) 1)
+(impl (when-hit [n small]) -> i32 (size-of rec))
+(= (hit) 16)
+(alias small i32)
+(= (hit) 8)
+;; whose types are the hook's form's to say: a body that says others is
+;; refused with the statement that changed them
+(hook (when-done [n small]) -> i32 1)
+(impl (when-done [n i32]) -> i32 7)
+(func (done) -> i32 (when-done 5))
+(alias small i64)
+(= (size-of rec) 8)
+(= (done) 7)

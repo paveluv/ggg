@@ -146,9 +146,14 @@
   (dec! (vec.count v))
   (vec-end v))
 
+;; Adds the n elements at `from`, which may be some of the vector's own:
+;; where it moves to make room, they are read where they are then.
 (func (vec-append! [v (@ (vec T))] [from (@ T)] [n i32])
   (any T)
-  (vec-reserve! v n)
+  (let ([at (- (i32 from) (i32 (vec.data v)))])
+    (vec-reserve! v n)
+    (when (<u at (* (vec.count v) (vec.size v)))
+      (set! from ((@ T) (+ (i32 (vec.data v)) at)))))
   (memory.copy (vec-end v) from (* n (vec.size v)))
   (inc! (vec.count v) n))
 
@@ -181,9 +186,14 @@
               (* (- (vec-count v) n) (vec.size v))))
 
 ;; Element i of a vector of numbers or of places, itself: a place for
-;; set! too. And x added at a vector's end.
+;; set! too. And x added at a vector's end: x is worked out first, for
+;; it may add to the vector itself, which moves the elements.
 (macro (vec-ref v i) (^ (vec-at v i)))
-(macro (vec-add! v x) (set! (^ (vec-push! v)) x))
+(macro vec-add!
+  [(vec-add! v 'none) (set! (^ (vec-push! v)) none)]
+  [(vec-add! v x)
+   (let ([value x])
+     (set! (^ (vec-push! v)) value))])
 
 ;;; For vectors of whole numbers and of bytes.
 

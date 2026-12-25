@@ -387,6 +387,42 @@
     (check (= (frame-mark) mark))
     (pool-stop!)))
 
+;; What a piece throws on the thread that asked is thrown on from there,
+;; once the job is over: the pool may be given another, and has the
+;; threads it had. A piece on a thread of the pool waits, so that one of
+;; the thread that asked is there to throw.
+(tag (piece-failed [n i32]))
+(var asks i32 0)
+
+(func (throw-one [from i32] [to i32] [at i32])
+  (drop (i32.atomic.rmw.add ((@ i32) at) (- to from)))
+  (when asks (throw piece-failed 41))
+  (drop (memory.atomic.wait32 ((@ i32) (+ at 4)) 0 50000000)))
+
+(func (thrown-of [threads i32]) -> i32
+  (set! asks 1)
+  (try
+    (parallel-for (function range-body throw-one) 0 64 (i32 pieces))
+    (catch (piece-failed n)
+      (set! asks 0)
+      (return n)))
+  (set! asks 0)
+  0)
+
+(test a-piece-that-throws
+  (memory.fill pieces 0 8)
+  ;; with no pool, and with one
+  (check (= (thrown-of 0) 41))
+  (check (= (i32.load pieces) 64))
+  (pool-start! 3)
+  (for (round 0 3)
+    (check (= (thrown-of 3) 41)))
+  (check (= (pool-threads) 3))
+  (i64.store squares 0)
+  (parallel-for (function range-body add-squares) 0 1000 (i32 squares))
+  (check (= (i64.load squares) 332833500))
+  (pool-stop!))
+
 ;; In a build with checks, tools/test.mjs has every block looked at after
 ;; each test: nothing may have written past one, nor in one after it was
 ;; freed.

@@ -215,6 +215,14 @@ A shader that uses what a GPU must be asked for says so to its host
   derivatives, and for what a subgroup has together, the language's
   refusal is turned off: those are the code's to mind.
 
+### Numbers written out
+
+WGSL works out what is written of numbers alone, and refuses the whole
+shader where the answer is no number, has no end, or doesn't fit: `(/ 1.0
+0.0)`, `(i32.shl 1 31)`, `(i32 3000000000.0)`. schwa says what each of
+these gives, so schwac writes one operand by a `let`, and the GPU works it
+out as it runs. An infinity or a NaN is written as its bits.
+
 ### Textures
 
 - `texture_1d`, `_2d`, `_3d`, `_cube`, and arrays of them:

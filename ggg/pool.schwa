@@ -7,7 +7,9 @@
 ;;; is done. The pieces are done by the pool's threads and by whoever
 ;;; asked, at once and in no order: so f keeps to its own numbers, and
 ;;; what the pieces add up to goes through an atomic instruction or a
-;;; lock. f must return, and not throw.
+;;; lock. What f throws goes no further than its thread: on whoever
+;;; asked it is thrown on once the other pieces are done, and a thread
+;;; of the pool ends by it, as any thread does.
 ;;;
 ;;;   (parallel-each (function range-body f) from to arg)
 ;;;
@@ -102,15 +104,21 @@
         (drop (i32.atomic.rmw.add (pool-active) 1))
         (when (i32.atomic.load (pool-open))
           (frame-reset!)
-          (work!))
-        (when (= (i32.atomic.rmw.sub (pool-active) 1) 1)
-          (wake (pool-active) -1))
+          (try
+            (work!)
+            (catch_all (job-left!) (rethrow))))
+        (job-left!)
         (br next)))))
+
+;; A thread of the pool is at the job no more.
+(func (job-left!)
+  (when (= (i32.atomic.rmw.sub (pool-active) 1) 1)
+    (wake (pool-active) -1)))
 
 ;; Shares the work out among the pool's threads and this one, in pieces
 ;; small enough that a thread that is done early finds more to do. When
-;; every piece is taken the job is closed, and the threads still at a
-;; piece are waited for.
+;; every piece is taken, or one threw here, the job is closed, and the
+;; threads still at a piece are waited for.
 (func (share-out [body range-body] [from i32] [to i32] [arg i32])
   (let ([threads (pool.threads the-pool)])
     (lock! (pool-lock))
@@ -124,15 +132,21 @@
     (i32.atomic.store (pool-open) 1)
     (drop (i32.atomic.rmw.add (pool-job) 1))
     (wake (pool-job) -1)
-    (work!)
-    (i32.atomic.store (pool-open) 0)
-    (loop waiting
-      (let ([active (i32.atomic.load (pool-active))])
-        (when active
-          (sleep-while (pool-active) active)
-          (br waiting))))
-    (set! at-work 0)
-    (unlock! (pool-lock))))
+    (try
+      (work!)
+      (catch_all (job-over!) (rethrow)))
+    (job-over!)))
+
+;; Closes the job, once the pool's threads are done with their pieces.
+(func (job-over!)
+  (i32.atomic.store (pool-open) 0)
+  (loop waiting
+    (let ([active (i32.atomic.load (pool-active))])
+      (when active
+        (sleep-while (pool-active) active)
+        (br waiting))))
+  (set! at-work 0)
+  (unlock! (pool-lock)))
 
 (func (parallel-for [body range-body] [from i32] [to i32] [arg i32])
   (when (< from to)

@@ -35,11 +35,11 @@
 (func inline (text-size [t (@ (vec u8))]) -> i32
   (vec-count t))
 
-;; Returns where the written bytes are, until more are written. Of a
-;; text with nothing written it is no place, and none of it is read:
-;; whoever takes it takes text-size bytes there.
+;; Returns where the written bytes are, until more are written: whoever
+;; takes it takes text-size bytes there. Of a text with nothing written
+;; it is an empty string's place.
 (func (text-start [t (@ (vec u8))]) -> (@ u8)
-  (sure (if (vec-count t) (vec-at t 0) none)))
+  (if (vec-count t) (vec-at t 0) (str-bytes "")))
 
 (func inline (text-bytes! [t (@ (vec u8))] [from (@ u8)] [n i32])
   (vec-append! t from n))

@@ -71,6 +71,25 @@ for (const part of [
 ]) {
   if (!text.includes(part)) fail(`the shaders have no ${part}:\n${text}`);
 }
+// what is made of numbers alone, WGSL is to work nothing out of, where it
+// might refuse it: no such number is written into what is made of it
+{
+  const known = build('tests/gpu.schwa', 'out/gpu.wasm', 'wgsl');
+  if (known.status !== 0) fail(`tests/gpu.schwa: ${known.said}`);
+  const [, cell] = /\/\/ known-cell\n([^]*?)\n}\n/.exec(
+    shaderOf('out/gpu.wasm').text);
+  for (const refused of [
+    // no number, or no end, by its bits
+    /bitcast<f32>\((2139095040|4286578688|2143289344)u\)/,
+    /[\/%] (i32|u32)\((i32\()?0\)/, /sqrt\(-1\.0\)/, /log\(0\.0\)/,
+    /acos\(2\.0\)/, /(extract|insert)Bits\([^;]*i32\(\d+\)/,
+    /ldexp\([^;]*i32\(\d+\)\)/, /(clamp|smoothstep)\([^;]*, \d/,
+    /= i32\(\d+\) << /, /= \d[\d.]* [*\/+-] \d/,
+  ]) {
+    const [found] = refused.exec(cell) ?? [];
+    if (found) fail(`a shader has WGSL work out ${found}:\n${cell}`);
+  }
+}
 // a function that is written out where it is called is no function there
 if (text.includes('// half')) fail('half was to be written out');
 // a name that is given one value is that value, and a parameter that

@@ -3587,6 +3587,14 @@
               [else type])))
         type)))
 
+;; How far into a record something is, as what is added to the record's
+;; address: a number that says so, by its `b`, for the record is all in
+;; memory, and so is its address (part-borrows?).
+(func (distance [far i64]) -> (@ instr)
+  (let ([i (instr-with op-i32.const far)])
+    (set! (instr.b i) 1)
+    i))
+
 (func (ex-field [f (@ field)] [args (@? form)] [value (@? form)]
                 [vars (@? binding)])
   -> (@ node)
@@ -3657,8 +3665,7 @@
                             (if (= offset 0)
                                 p
                                 (op-on op-i32.add p
-                                       (instr-with op-i32.const
-                                                   offset))))])])
+                                       (distance offset))))])])
            ;; the buffer that the record's place was made of
            (set! (node.held made) (node.held at))
            ;; a record in a record, which a field of it is read through,
@@ -5384,6 +5391,7 @@
                    (label-named (form-car before))
                    none)])
         (when (= l none) (break))
+        (set! (label.jumped (sure l)) 1)
         (set! (word ls count) (sure l))
         (inc! count)
         (dec! left)
@@ -7218,7 +7226,11 @@
         [call (if (= (form-atom (form-car form)) w-return_call)
                   (form-cdr form)
                   (form-cons (sure c-forms)
-                             (form-symbol (sure c-forms) w-call_indirect)
+                             (form-symbol (sure c-forms)
+                                          (if (= (form-atom (form-car form))
+                                                 w-return_call_ref)
+                                              w-call_ref
+                                              w-call_indirect))
                              (form-cdr form) (form-line form)))]
         [return (form-cons (sure c-forms)
                            (form-symbol (sure c-forms) w-return) none
@@ -7281,7 +7293,7 @@
 (func (konst-instr [k (@ konst)] [type i32] [who (@ str)]) -> (@ instr)
   ;; it is its library's code, and a mistake in it is where the
   ;; constant is
-  (let ([fn (sure cur-fn)]
+  (let ([fn cur-fn]
         [line cur-line]
         [code code-lib])
     (in-fn! none)
@@ -7514,13 +7526,16 @@
 ;; and where the body reads it the two are worked out again: a field of
 ;; it is read by the variable alone, with the distance in the field's
 ;; offset (ex-field). If the body sets it, it has a variable after all,
-;; and its reads are that variable (mend-row!).
+;; and its reads are that variable (mend-row!). A place that is so many
+;; records on is borrowed too, by 16 bytes at most (by-number!): by more,
+;; what the variable has may be below 0, and no address.
 (func (part-borrows? [i (@ instr)] [type i32] [since i32]) -> i32
   (when-some (v (instr.args i))
     (when-some (far (instr.next v))
       (return (and (= (instr.op i) op-i32.add) (at-type? type)
                    (layout-of type) (= (at-memdef type) none)
                    (= (instr.op far) op-i32.const) (> (i32 (instr.a far)) 0)
+                   (or (= (instr.b far) 1) (<= (instr.a far) 16))
                    (let-borrows? v)
                    (not (set-since? (i32 (instr.a v)) since))))))
   0)
@@ -7620,8 +7635,7 @@
   (let ([far (borrowed-distance name)]
         [read (number-read name)])
     (if (!= far 0)
-        (let ([n (node-of type (op-on op-i32.add read
-                                      (instr-with op-i32.const far)))])
+        (let ([n (node-of type (op-on op-i32.add read (distance far)))])
           (set! (node.part-base n) read)
           (set! (node.part-offset n) far)
           n)
@@ -8713,7 +8727,7 @@
 ;; functions do. Returns the host's function, which the function names
 ;; from now on.
 (func (attend-entry! [f (@ fn)]) -> (@ fn)
-  (let ([was (sure cur-fn)])
+  (let ([was cur-fn])
     (unless (fn.attended f)
       (set! (fn.attended f) 1)
       (in-fn! f)
