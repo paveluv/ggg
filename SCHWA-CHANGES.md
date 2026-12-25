@@ -1,10 +1,110 @@
 # Schwa implementation and measurements
 
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
-tools (M0), logical binding identities and snapshots (M1), and single
-evaluation for updates and counted loops with bounded expansion (M2).
-See the [language guide](schwa-manual/language.md) and
+tools (M0), logical binding identities and snapshots (M1), single
+evaluation and bounded expansion (M2), and local presence proofs
+(M3A). See the [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M3A. Presence after a local guard
+
+Commit `b1b1d97` starts M3 in both compilers. In this function the
+only way to reach the load is to pass the test on the same value of `p`.
+
+```scheme
+(func (read [p (@? i32)]) -> i32
+  (unless p (unreachable))
+  (^ p))
+```
+
+This emits the same bytes as writing `(^ (sure p))`. Locals and
+parameters retain their declared types. A proof applies to one read
+where a non-null place is needed, including loads, fields, stores,
+arithmetic and arguments. It does not change an inferred `let` type
+or the answer to `type-is?`. See
+[testing a local](schwa-manual/places.md#testing-a-local).
+
+### What the compiler keeps
+
+- The M1 binding is the identity. A nullable write creates a new
+  version after the right-hand side runs. This includes `local.tee`,
+  multi-value assignments and macro-generated writes. An alias
+  introduced by a macro resolves to the same binding. A `let` copy
+  has a different identity even when the compiler shares its storage.
+- Each path holds a persistent list of changed bindings, versions and
+  source tests. Restoring a list head restores the whole path. Schwa
+  keeps entries in descending scope depth so leaving a scope drops
+  its prefix. An intersection reuses the common suffix. A join of
+  separately proved versions retains both origins.
+- `if`, `cond`, `not`, `and`, `or` and comparisons with `none` propagate
+  facts along the appropriate edges. A folded test keeps its selected
+  edge. A `never` arm contributes no normal predecessor. Named exits
+  contribute the state at the jump. `select` evaluates both arms.
+- `br_if` now expands its carried values before the condition, even
+  for a constant false test. `array.copy` expands the destination
+  index before the source array. Both changes put assignments in
+  execution order. Discarded type queries cannot supply facts or
+  jump edges to the surrounding code. An inline retry starts fresh.
+- The first implementation clears **all** incoming proofs at loop
+  heads and catch entries. Retest inside, or keep a non-null snapshot
+  from `if-some`. Preserving proofs for loop-invariant locals needs
+  better write information. Calls preserve the caller's local facts.
+  Globals and field reads never acquire reusable facts.
+
+The expander itself dropped 21 `sure` assertions. Compiling a control
+copy with all 21 restored produced the identical compiler binary.
+Rebuild this revision from Chez or with a compiler supporting M3A.
+Mutable compiler globals such as `c-atoms` still need an initialized
+context. No global assumption was added.
+
+### M3A verification
+
+- [Presence tests](tests/presence.mjs) compare 28 guarded functions
+  with explicit assertions, compare the complete Wasm from both
+  compilers, and execute the results with zero and nonzero inputs.
+  Both compilers must reject 29 unsafe reads. The same suite ran
+  with the memory-checked compiler.
+- The compiler bootstraps byte for byte. The standard suite includes
+  the high-memory build, 398 meta checks, 140 unit tests in both
+  modes, 22 expansion cases and the cancellation tests.
+- The memory-checked compiler reproduced 98 modules and 665 diagnostic
+  cases and survived 240 malformed inputs. Session tests covered
+  redefinitions, 2,500 steps and forced memory sweeps.
+- Against M2, all 13 benchmarks, 37 compiler fixtures and 61 of 63
+  programs kept their bytes. The console grew by 2,607 bytes and the
+  desktop core by 2,346. Both include compiler code.
+
+### M3A measurements
+
+Against `20ed168` the compiler grew from **348,657 to 351,159 bytes**
+(+2,502 bytes, +0.72%). The REPL grew from 298,681 to 301,037 bytes.
+Across `meta/` and `schwa/` the diff is +599 and −160 lines, a net
+**+439 lines**. The total since `acb3890` is **+5,979 bytes (+1.73%)**
+and **+822 lines**.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 140.65 → 142.79 | +1.52% | +2.08% | 166.58 → 169.73 |
+| Tailwind | 59.06 → 59.80 | +1.25% | +0.64% | 68.20 → 71.20 |
+| Tiny module | 20.94 → 20.76 | −0.86% | −0.49% | 23.62 → 22.61 |
+
+Each run used 61 alternating pairs after three warmups with Node
+26.14.0 on CPU 3 of the Threadripper PRO 9965WX. Repeat with
+[compiler-growth](tools/compiler-growth.mjs) as below, substituting
+`20ed168` for the baseline. Other test jobs ran on separate cores.
+The second run measured 147.83 → 150.91 ms for the compiler. Both
+runs show a small self-build cost. Whole-build times include startup.
+No phase timing or peak arena use was measured.
+
+In 31 paired runs with `--inline` the 72-level example took
+53.58 → 54.54 ms (+1.80%) and the wide example 22.20 → 21.75 ms
+(−2.02%). Both examples kept their sizes and results. Building the
+compiler with Chez took 643.97 → 646.24 ms (+0.35%) in 15 alternating
+pairs after two warmups on CPU 3.
+
+A separate 61-pair comparison with `acb3890` measured +4.88% for the
+self-build, +2.51% for Tailwind and +0.37% for the tiny module. Growth
+stays below the 5% size and repeated 10% time review thresholds.
 
 ## M2. Expansion budgets and cancellation
 
@@ -536,15 +636,14 @@ These checks establish parity for those specific implementations.
    Preserve branch diagnostics, argument order, local initialization and
    the byte comparisons above. Retire `known-set` when the replacement
    meets those conditions and improves the stress cases.
-2. **Track facts per binding and assignment (M3A).** Start with
-   presence after guards. Keep facts only where every incoming path
-   supports them. Invalidate affected facts at writes and loop edges.
-   Keep snapshot identity independent of facts about mutable memory.
-3. **Replace individual `sure` assertions with checked facts.** Start
-   with non-null and range facts that can be invalidated by writes and
-   calls. Expose those reasons in diagnostics. Use the WAT sum as the
-   first cost test for a checked view. Retain an explicit escape hatch
-   at foreign boundaries until those contracts are available.
+2. **Separate source selection from folding (M3B).** Add explicit
+   static selection and audit prelude, generics and shaders. Preserve
+   operand evaluation order and check the reachability of emitted code.
+   The stricter rules for ordinary branches belong to checked code.
+3. **Expose the compiler's decisions (M3C).** Give the read-only tool
+   its own entry point. Compare its checks with actual builds and
+   expose proof origins and invalidations. Use those facts to suggest
+   deletion of redundant assertions.
 
 Checked views and lifetime checking across calls remain open.
 Single evaluation alone cannot guarantee that an arbitrary delta

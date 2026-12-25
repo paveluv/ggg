@@ -822,6 +822,9 @@ them). A function's body is WAT in folded form:
   WebAssembly each is an `i32`, so it costs nothing at run time.
   `(+ p 1)` is the next shot, and `(- p q)` is how many shots apart
   two places are. `(shot.x p)` accepts only a place of a shot.
+  After `(unless p (return 0))` a nullable local `p` can supply
+  `(shot.x p)` until reassigned. See
+  [testing a local](schwa-manual/places.md#testing-a-local).
   `(when-some (s p) ...)` tests a place that may be none. Only `s`
   has the narrower type. It keeps the tested address even if the body
   changes `p`. Assign to `p` or a fresh `let` variable. The match name

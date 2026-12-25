@@ -241,6 +241,11 @@ a loop, or in an inline function that is called in one, it costs what
 `[t 0]` does. A variable that is always a place, `(@ T)`, has nothing to
 begin as: give it a value, or say `(@? T)`.
 
+A [guard on a nullable local](places.md#testing-a-local) can prove that
+it holds a place. `(unless p (return 0))` lets the next form use `(^ p)`.
+An assignment to `p` ends the proof. A `br_if` runs its carried values
+before its test, including when the test is false.
+
 `(for (i start end step) ...)` works out its three operands in
 order, once each, before binding `i`. They can name an outer `i`.
 The step defaults to 1. Count up for a positive step, down for a

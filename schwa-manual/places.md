@@ -171,26 +171,50 @@ none                                 ; no place
   the variable in scope at `top`. A match that ends at the jump needs
   no copy for that assignment. One enclosing the loop can still be
   read on the next turn.
-- **Ask by the form, not by hand and then `sure`.** Of a function's
-  variable each of these is the same bytes as the test written out,
-  and the compiler then checks the reads: `(when m ...)` with `(sure
-  m)` in it is `(when-some (m m) ...)`; `(and d (= (def.kind (sure
-  d)) def-fn))` is `(is? fn d)`; a `case` on a family's number is
-  `case-is`. A `when` whose test is such a test and more is the form
-  around a `when` of the rest, `(when-some (m m) (when (live? m)
-  ...))`, which is three bytes less than the `and`. A list's walk
-  by `while` and `sure` is `while-some` with its step in its head.
-- **To read a module's variable again at each use, with nothing
-  kept, say `sure` at each read**: `(when boss ... (foe.x (sure
-  boss)) ...)`. It is the code as it was before places, to the byte,
-  two less than the form that names it, and as unsafe: after a call
-  that sets `boss` to none it reads what is near address 0, with
-  nothing said. `tests/sure.mjs` holds both ways to their bytes.
-- **Where the code leaves if a place is none, test it and then say
-  `sure`**: `(unless path (fail ...))`, and `(sure path)` at each
-  read after, is the code as it was. `[path (some-or found (fail
-  ...))]` reads better and is two bytes more a site, the form's own
-  variable; a let that names it again, `[path (sure found)]`, four.
+
+### Testing a local
+
+```scheme
+(func (read [p (@? i32)]) -> i32
+  (unless p (unreachable))
+  (^ p))
+```
+
+After the guard every path to the load has tested this value of `p`.
+The guard and the load compile to exactly the bytes of the same program
+with `(^ (sure p))`. The compiler needs no extra check, copy or flag.
+
+A direct test, `(not p)`, `(= p none)` and `(!= p none)` distinguish the
+two paths. Use a fact in a branch or in a later test that runs only on
+that path. The following functions both return zero for a missing place.
+
+```scheme
+(func (positive [p (@? i32)]) -> i32
+  (and p (> (^ p) 0)))
+
+(func (read-or-zero [p (@? i32)]) -> i32
+  (cond [(not p) 0] [else (^ p)]))
+```
+
+- A proved read can supply a field, a load or store, place arithmetic
+  or a parameter that needs `(@ T)`. The declared type of `p` stays
+  `(@? T)`. You can still test it, ask its type and assign `none`.
+- A write ends the proof. After `(set! p next)`, test `p` again.
+  Shadowing introduces a separate binding. An assignment to that
+  binding leaves the outer one alone.
+- At a join the proof must hold on every path reaching the read.
+  A return or trap leaves no such path. A jump to a named block
+  contributes a path at the end of that block. In `br_if` the carried
+  operands run before the test even when the jump falls through.
+- `(select (^ p) 0 p)` is rejected. Both operands run before the test.
+  Use `(if p (^ p) 0)`. Test a nullable local again inside a loop or a
+  catch. Those entries currently start with no presence facts.
+- A call cannot reassign the caller's local. It can change a global or
+  a field, so testing one read of either proves nothing about a later
+  read. Use `when-some` to keep the address from the first read.
+- Presence tells you the address is nonzero. Allocation lifetime,
+  bounds and a mutable record's current kind require separate evidence.
+  `sure` remains an unchecked assertion. Avoid it where a guard suffices.
 
 ## Records of several kinds
 

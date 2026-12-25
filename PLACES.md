@@ -1583,9 +1583,11 @@ takes its type. `((@? T) x)` makes one of a number, 0 being none.
 `((@ T) x)` says of a number that it is a place, with nothing looked
 at; a 0 written out is refused there.
 
-**A `(@? T)` is made a `(@ T)`** by a form that tests it and names
-what it found. So the compiler follows no test, which nothing in it
-does today:
+**A local of type `(@? T)` can supply `(@ T)` after a guard.**
+The table above applies without such a proof. The compiler now
+[follows local tests](schwa-manual/places.md#testing-a-local) until a
+write or a path that lacks the proof. A match can name the tested
+value separately and keep it across assignments.
 
 ```scheme
 (when-some (f (shot.last s)) ...)       ; the body, if it is a place
@@ -1703,10 +1705,9 @@ It is the last ring in the order of work, since it touches
 everything: a library's strings are given their type when the rest of
 it is strict.
 
-Built so in the ninth ring ("What is built" has what it cost and what
-was found). One thing is other than was written here: where a string
-that may be none is read after a test, the code says `(sure s)`, and
-not `(@? str)` alone.
+The ninth ring used `(sure s)` after a test of a nullable string.
+A guard on a local now suffices. A global or a field still needs a
+snapshot to keep the tested value.
 
 ## 11. What the host is handed
 
