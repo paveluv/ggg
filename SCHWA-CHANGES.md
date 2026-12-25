@@ -2,8 +2,136 @@
 
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), and single
-evaluation for updates and counted loops (M2). See the [language
-guide](schwa-manual/language.md) and [prelude](meta/prelude.schwa).
+evaluation for updates and counted loops with bounded expansion (M2).
+See the [language guide](schwa-manual/language.md) and
+[prelude](meta/prelude.schwa).
+
+## M2. Expansion budgets and cancellation
+
+Commit `29e323e` completes the expansion work for M2 in both compilers.
+See [expansion limits](schwa-manual/language.md#expansion-limits) for
+the counting rules and an example. An exhausted budget or a cancellation
+ends expansion. Neither is eligible for an initializer retry, ordinary
+error recovery or skipping a function while importing a library. The
+compiler never emits a shortened body. Earlier session definitions survive.
+
+### Choosing the limits
+
+A disposable build logged the difference between each allowance and
+its remaining count at the end of expansion. The table gives counts
+for three of 115 modules, including the maximum in each column. The
+corpus covered the compiler, REPL, 63 programs, 37 compiler fixtures
+and 13 benchmarks. The released counters do no logging.
+
+| Input | Macro | Unroll | Inline | Expression visits |
+|---|---:|---:|---:|---:|
+| Per build | 1,048,576 | 262,144 | 32,768 | 2,097,152 |
+| Compiler | 502,517 | 775 | 14,155 | 208,350 |
+| Console | 564,689 | 775 | 15,796 | 248,375 |
+| Tailwind | 50,275 | 7,419 | 651 | 45,156 |
+
+The console used 54% of the macro allowance and 48% of the inline
+allowance. Review those first as the compiler grows. Counts include
+retries and imported code, so moving a helper into a library does not
+reset them. A new session statement gets a new budget. A shared tree
+can be cheap to construct and still expensive to fold. Counting visits
+catches that case even when the final expression is a single constant.
+
+The old expression macro depth of 1,000 could exhaust the Wasm stack
+before reporting an error for a recursive macro containing an `if`.
+The limit is now 200 active uses everywhere, including definitions
+and macros used as places. Inline calls have their own depth of 128.
+The limit of 4,096 turns in one `unroll` now handles spans across the
+signed i64 extrema without wrapping a large forward span past the check.
+
+### Embedding and interruption
+
+`schwac.wasm` and `repl.wasm` now import `compiler.cancelled() -> i32`.
+Supply a synchronous, non-reentrant function returning zero to continue
+or nonzero to stop. The Node host defaults to zero. An embedding can
+read a shared stop flag, for example with `nodeInstance` from
+[host/node/node.mjs](host/node/node.mjs).
+
+```js
+const cancelled = () => Atomics.load(stop, 0)
+const compiler = nodeInstance(module, [input, output], undefined, {
+  compiler: { cancelled }
+})
+```
+
+[schwaSession](tools/session.mjs) accepts this predicate as its fourth
+argument. The self-hosted terminal uses the same shared word for
+expansion and execution. A Schwa embedding can implement the
+`expansion-cancelled?` hook in `(schwa defs)`. A Chez host can bind the
+`expansion-cancelled?` parameter to a zero-argument predicate. The
+`--chez` terminal has no new key handler. The C host returns zero and
+keeps the usual process-level interrupt.
+
+Polling happens on the first charge and every 256 charge calls after
+that. One call can charge a batch, such as storage for repetitions.
+This gives no wall-clock deadline and does not cover every build phase.
+Cancelling expansion discards the unfinished edit. A stop during
+execution leaves effects already performed by the running program.
+
+### M2 measurements
+
+Against `8b7b4ab`, `schwac.wasm` grew from **347,618 to 348,657 bytes**
+(+1,039, +0.30%). The REPL grew from 297,387 to 298,681 bytes. Across
+`meta/` and `schwa/` the change was +470 lines and −196, a net **+274**.
+Since `acb3890` the total is **+3,477 bytes (+1.01%)** and **+383 lines**.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 136.99 → 139.65 | +1.94% | +3.34% | 141.71 → 144.90 |
+| Tailwind | 55.07 → 55.51 | +0.81% | +2.32% | 57.08 → 58.30 |
+| Tiny module | 21.04 → 20.97 | −0.33% | −0.77% | 22.64 → 22.20 |
+
+Both runs used [compiler-growth](tools/compiler-growth.mjs), Node
+26.14.0, CPU 3 on a Threadripper PRO 9965WX, three warmups and 61
+alternating pairs. Repeat with the method below and `8b7b4ab` as the
+baseline. The self-build ran slower in both runs. A separate comparison
+with `acb3890` gave median changes of +3.92%, +2.06% and −0.45%. Growth
+remains below the 5% size and repeated 10% time review thresholds.
+These are whole builds. Peak arena use and phase times remain unmeasured.
+
+With `--inline`, 31 pairs gave 53.44 → 54.18 ms (+1.40%) for the 72-level
+case and 23.68 → 23.15 ms (−2.24%) for 43 constants. Both kept their
+bytes and results. All 13 benchmark modules and 61 of 63 programs were
+byte-identical to M1. The two programs embedding compiler code grew by
+1,120 bytes (console) and 1,250 bytes (desktop core). The review's
+446-byte recurrence module kept its bytes too.
+
+### A full-length unroll and the Chez printer
+
+A legal 4,096-turn sum exposed a separate cost in the bootstrap compiler.
+The WAT printer flattened every subtree to decide whether it fit on one
+line. M1 timed out after 140 seconds. Commit `85116ab` stops at the
+margin and caps padding at 78 spaces. The sum took 0.36 seconds, used
+1.76 MB of WAT and produced the same 24,586 Wasm bytes as Schwa. The
+compiler's own WAT changed only in indentation. In 15 alternating pairs
+on CPU 3 after two warmups, the Chez median for building the compiler
+fell from 825.09 to 661.09 ms (−19.88%) against `8b7b4ab`.
+
+### M2 verification
+
+- [Expansion tests](tests/expansion.mjs) cover 22 cases in both
+  compilers, including every index of the 4,096-turn loop, the sum
+  8,390,656, exact and exceeded limits, i64 extremes, duplication,
+  deep chains, diagnostics and stale output. A one-shot cancellation
+  during a file build leaves no Wasm.
+- [Session tests](tests/cancel.mjs) stop a redefinition and interrupt
+  the second of two library imports. Retrying produces the same bytes
+  and addresses as a fresh session. The terminal worker also sees a
+  stop through shared memory. The 2,500-step session and forced sweep
+  tests passed.
+- Bootstrap, high-memory bootstrap, 398 meta checks, 140 unit tests in
+  both modes, 73,522 dynamic and 4,840 constant range cases passed.
+  The compilers agreed on 37 fixtures and 50 shared programs.
+- The shader checks validated 75 SPIR-V outputs and checked the
+  structure of 75 Metal outputs. No hardware execution, Metal compiler
+  or native `wasm2c` build was tested. A checked shader's dynamic
+  zero-stride policy remains a separate target-specific decision.
+
 
 ## M1. Logical binding identities and snapshots
 
@@ -418,6 +546,6 @@ These checks establish parity for those specific implementations.
    first cost test for a checked view. Retain an explicit escape hatch
    at foreign boundaries until those contracts are available.
 
-Expansion budgets, checked views and lifetime checking across calls
-are still open. The single-evaluation rule by itself cannot guarantee
-that an arbitrary delta leaves a raw allocation alive.
+Checked views and lifetime checking across calls remain open.
+Single evaluation alone cannot guarantee that an arbitrary delta
+leaves a raw allocation alive.

@@ -377,13 +377,13 @@ recompiled: cost
 ```
 
 A statement is a definition, an `(import (ggg text))`, or a form to
-run, whose value is printed. Control-G, Escape or Control-C stops a
-statement that is running, and the session keeps everything it had. The
-session starts with `(ggg base)` and `(ggg math)`. To start with other
-libraries, name them as arguments:
-`node tools/repl.mjs "(ggg base)" "(ggg text)"`. It also reads
-statements from standard input. See [A session](#a-session) below for
-what it is made of.
+run, whose value is printed. Control-G, Escape or Control-C can
+cancel expansion or stop a running statement. Cancelling expansion
+keeps the earlier definitions. The session starts with `(ggg base)`
+and `(ggg math)`. You can choose other libraries by name, as in
+`node tools/repl.mjs "(ggg base)" "(ggg text)"`. The terminal also
+reads statements from standard input. See [A session](#a-session)
+below for what it is made of.
 
 `demo/` holds the page, the built modules and the libraries' sources,
 which the console's compiler reads, side by side. It is kept in the
@@ -1264,7 +1264,10 @@ the test holds.
 - `(unroll (k 0 4) form ...)` writes the forms out once for each
   number, with `k` replaced by that number in each; it is not a
   variable. So it can be a lane's number, `(lane v k)`, or, given to a
-  macro, a part of a name.
+  macro, a part of a name. One `unroll` can take up to 4,096 turns.
+  The whole build also has
+  [expansion limits](schwa-manual/language.md#expansion-limits).
+  Use `for` for a large loop whose index can be a variable.
 
 ### Inline functions
 
@@ -1372,8 +1375,8 @@ the labels that `(break)` and `(continue)` target.
   library.
 - A macro may use itself, and a rule that fits or a known `if` is how
   it ends: `(macro (power x n) (if (> n 0) (* x (power x (- n 1)))
-  1))`. One that never ends is stopped with an error, 1000 uses deep
-  (200 among definitions).
+  1))`. At most 200 macro uses may be active at once, in both
+  expressions and definitions. Exceeding a limit stops the build.
 - A template that begins `(user word ...)` says that those words are
   its user's: a variable of the user's that it reads or sets, one that
   it makes for the user's forms to name, or a block for them to leave.
@@ -1460,12 +1463,13 @@ At the terminal, the session runs in a thread of its own
 The session is interruptible, on a memory that the two threads share:
 it begins with `(interruptible)` and `(shared-memory pages)` among its
 libraries, as a module's top file says them, and every piece is built
-that way. While a statement runs, Control-G, Escape or Control-C
-raises the word that the session's code looks at. The statement stops
-and says "it was stopped", and the session keeps all it had. Its heap,
-its vectors and its maps are whole, wherever the statement was. If the
-statement is in the middle of changing one, the stop waits for that, and
-a second key stops it at once.
+that way. Control-G, Escape or Control-C raises a word in that memory.
+The self-hosted compiler checks it during expansion. If it stops, it
+says "expansion cancelled" and discards the unfinished edit. Once the
+code is running, a stop says "it was stopped". Effects already executed
+remain. The heap, vectors and maps stay whole. If the statement is
+changing one, the stop waits for it to finish. A second key stops it
+at once.
 
 A session has threads, at the terminal, in a console in a browser and in
 a desktop's window. `(pool-start! 7)` and then `parallel-for` do there

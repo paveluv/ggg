@@ -180,8 +180,10 @@ them no longer builds with it.
 The desktop in a browser is such a tree of sessions, with a window for
 each (`host/web/desktop.html`; README.md, "A desktop").
 
-**Stopping.** Control-C stops what runs, and the session goes on.
-Control-C again, before it has stopped, stops it at once
+**Stopping.** In the self-hosted terminal, Control-G, Escape or
+Control-C can [cancel expansion](language.md#expansion-limits) and
+keep the previous definitions. Once the code runs, Control-C stops it
+and the session goes on. Control-C again stops it at once
 ([memory.md](memory.md), "Stopping from outside").
 
 ## What the tree needs

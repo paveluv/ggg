@@ -369,8 +369,7 @@ them. It is asked in a function's code only.
   is `"the <field>"` in a string. A macro used among definitions writes
   definitions, `export` among them.
 - A macro may use itself, and ends by a rule that fits or a known
-  `if`. One that never ends is stopped and said, 1000 uses deep (200
-  among definitions). It can't run code.
+  `if`. It can't run code. See [expansion limits](#expansion-limits).
 
 Use a macro to name a place, to take forms that aren't values, to write
 definitions. For a helper of values use `func inline`: typed, each
@@ -403,5 +402,55 @@ operands are variables or numbers ([fast-cpu.md](fast-cpu.md)).
   compiler put a look in every loop and ring of calls.
   `(uninterruptible)` in a library's header has that library's functions
   finish first: see [memory.md](memory.md#stopping-from-outside).
-- **Limits**: forms may be 1,000 deep in a file. What macros make may go
-  deeper.
+
+## Expansion limits
+
+One file build shares its allowances across libraries and functions.
+In a session each new statement gets fresh allowances. If a limit
+is exceeded, the compiler rejects the build or statement in full.
+It never shortens a loop or silently drops an inline body.
+
+| Diagnostic | Limit | What counts |
+|---|---:|---|
+| `unroll count` | 4,096 | Turns of one `unroll` |
+| `unroll` | 262,144 | All turns and pairs copied substituting the index |
+| `macro` | 1,048,576 | Matching and constructing macro output |
+| `inline` | 32,768 | Inline body expansions, including retries |
+| `work` | 2,097,152 | Expression visits, including constant folding |
+| `macro depth` | 200 | Simultaneous macro uses, including definitions |
+| `inline depth` | 128 | Simultaneous inline calls |
+
+An empty `unroll` body still costs one unit per turn. Macros count
+calls, pattern pairs, storage for repetitions, template elements,
+interpolated UTF-8 bytes and pairs copied for definitions. A macro can
+share a large expression between two operands cheaply. Expanding both
+operands still counts toward `work`. The counters measure compiler work,
+so totals near a limit can differ. For instance, the self-hosted compiler
+also checks functions the Chez compiler may skip as unreachable. The
+reader separately limits nesting in a source file to 1,000.
+
+```scheme
+(module (out guide))
+(func (test)
+  (unroll (i 0 4096)
+    (unroll (j 0 4096) (nop))))
+(expose "test" test)
+```
+
+Both counts fit separately. Together they exhaust the build allowance.
+The error gives the source location and up to six enclosing forms,
+starting at the innermost one.
+
+```text
+out/guide.schwa:4: test: expansion limit: unroll (262144)
+  expanding unroll <- unroll
+```
+
+Use `for` when the index can be a variable. Keep `unroll` for things
+like constant lane numbers. A large helper that needs no specialization
+can be an ordinary `func`. These limits add no checks to generated loops.
+
+The self-hosted terminal checks for Control-G, Escape or Control-C during
+expansion. An `expansion cancelled` error leaves the previous definitions
+available. Stopping code that is already running has
+[different rules](memory.md#stopping-from-outside).
