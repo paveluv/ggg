@@ -97,16 +97,20 @@
 
 ;; One body even if the step's sign isn't known. Both differences
 ;; are unsigned magnitudes: even the distance between the two ends
-;; of the number line fits. Advance only if the result is in range.
+;; of the number line fits. At each turn left is the distance to
+;; the end. Subtracting the step's magnitude keeps the choice of
+;; direction out of the loop. Only advance while still in range.
 (macro (for-long type i from to step body ...)
   (let ([here type from] [end type to] [by type step]
-        [up (> by 0)] [distance (select by (- 0 by) up)])
+        [up (> by 0)] [distance (select by (- 0 by) up)]
+        [left (select (- end here) (- here end) up)])
     (when (= by 0) (unreachable))
     (when (select (< here end) (> here end) up)
       (block break
         (loop top
           (block continue (for-turn i here body ... (begin)))
-          (when (<u distance (select (- end here) (- here end) up))
+          (when (<u distance left)
+            (dec! left distance)
             (set! here (+ here by))
             (br top)))))))
 
