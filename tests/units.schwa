@@ -3731,11 +3731,8 @@
                                        ((@ i32) (i32 (spot-of 1))))))
               (+ here 20)))))
 
-;; A place that may be none is made one that can't be by a form that
-;; tests it and names it. Where the place is a variable the name is
-;; that variable, and nothing is copied: what sets one sets the other.
-;; Of anything else, and in while-some, the name is a variable of its
-;; own.
+;; A successful match names the place that was tested. Reassigning
+;; the tested variable leaves the match unchanged.
 (test places-named
   (let ([first (spot-of 0)]
         [m (spot-or-none 2)]
@@ -3745,7 +3742,7 @@
     (if-some (s m)
       (then (check (= (spot-at.on s) 9))
             (set! m first)
-            (check (= (spot-at.on s) 7)))
+            (check (= (spot-at.on s) 9)))
       (else (check 0)))
     (check (= m first))
     (when-some (s (spot-or-none 2))
@@ -3768,17 +3765,15 @@
       (inc! n))
     (check (= n 2))
     (check (not m))
-    ;; with its step in its head the name is the variable itself, and
-    ;; the step is set on the way back to the test
+    ;; A stepped walk changes the cursor on the way back to the test.
     (set! m (spot-of 6))
     (set! n 0)
     (while-some (s m (spot-or-none (+ (- s first) 1)))
       (check (= s m))
-      (inc! n (spot-at.on m)))
+      (inc! n (spot-at.on s)))
     (check (= n (+ (spot-at.on (spot-of 6)) (spot-at.on (spot-of 7)))))
     (check (not m))
-    ;; a function that is written out borrows the variable, and what it
-    ;; sets by the name is its own parameter
+    ;; An inline function sets its parameter and keeps its snapshot.
     (set! (spot-at.on (spot-of 3)) 4)
     (set! m (spot-of 2))
     (check (= (on-of-next m) 4))
@@ -3806,8 +3801,8 @@
 
 (func inline (on-of-next [m (@? spot-at)]) -> i32
   (if-some (s m)
-    (then (set! s (+ s 1))
-          (spot-at.on m))
+    (then (set! m (+ s 1))
+          (if (= m s) -1 (spot-at.on (+ s 1))))
     (else 0)))
 
 (buffer spots-held spot-at 4)           ; a buffer that says what it holds
@@ -3891,18 +3886,16 @@
         (inc! seen)
         (set! m none))
       (check (= seen 1))
-      ;; and with its step in its head, where the name is the variable
+      ;; A step can advance the cursor to a different kind.
       (set! m c)
       (while-is (k crate m (if (< seen 3) c l))
-        (check (= (crate.w m) 2.0))
+        (check (= (crate.w k) 2.0))
         (inc! seen))
       (check (= seen 3))
       (check (is? long m)))))
 
-;; What a form found is what was there when it asked. A field, a
-;; variable of the module's and what a place holds are read once, and
-;; may be set while the name is in use. A variable of the function's is
-;; the name's own: what sets it must be of the kind (tests/mistakes).
+;; A local, a global, a field and a cell all give the same snapshot
+;; semantics. The address is stable. Its contents can still change.
 (var thing-held (@? thing) none)
 (buffer thing-cell (@? thing) 1)
 (layout box [holds (@? thing)])
@@ -3930,28 +3923,49 @@
        (set! (box.holds thing-box) c)
        (check (= (ball.kind k) thing-ball))]
       [else (check 0)])
-    ;; and so of a variable that a begin copies
+    ;; A nested test keeps both names when the outer variable changes.
+    (if-some (some m)
+      (then
+        (if-is (k ball some)
+          (then
+            (set! m c)
+            (check (is? crate m))
+            (check (= (thing.kind some) thing-ball))
+            (check (= (ball.kind k) thing-ball))
+            (set! (ball.x k) 13.0)
+            (check (= (ball.x b) 13.0)))
+          (else (check 0))))
+      (else (check 0)))
+    (set! m b)
+    (case-is m
+      [(k ball)
+       (set! m none)
+       (check (not m))
+       (check (= (ball.x k) 13.0))]
+      [else (check 0)])
+    ;; A begin around the source changes nothing.
+    (set! m b)
     (when-is (k ball (begin m))
       (set! m c)
       (check (= (ball.kind k) thing-ball))
       (check (is? crate m)))))
 
-;; A parameter that its function sets by the name that a form gave it is
-;; a variable where the call is written out, whatever the call gives: a
-;; buffer, none, or a number that is said to be a place.
+;; An inline function can assign its own parameter even when the caller
+;; passed a constant. Its match still names the original ball.
 (buffer two-balls ball 2)
 
-(func inline (second-of [t (@? thing)]) -> f32
+(func inline (before-step [t (@? thing)]) -> f32
   (if-some (some t)
     (then
       (if-is (b ball some)
-        (then (set! b (+ two-balls 1)) (thing.x t))
+        (then (set! t (+ two-balls 1))
+              (if (= t b) -3.0 (ball.x b)))
         (else -1.0)))
     (else -2.0)))
 
-(func inline (second-by-case [t (@ thing)]) -> f32
+(func inline (before-step-by-case [t (@ thing)]) -> f32
   (case-is t
-    [(b ball) (set! b (+ two-balls 1)) (thing.x t)]
+    [(b ball) (set! t (+ two-balls 1)) (if (= t b) -3.0 (ball.x b))]
     [else -1.0]))
 
 ;; A function for any type returns what its caller's type says, early or
@@ -3971,11 +3985,11 @@
     (set! (ball.kind second) thing-ball)
     (set! (ball.x second) 2.5)
     (set! (crate.kind crates) thing-crate)
-    (check (= (second-of two-balls) 2.5))
-    (check (= (second-of crates) -1.0))
-    (check (= (second-of none) -2.0))
-    (check (= (second-by-case two-balls) 2.5))
-    (check (= (second-by-case crates) -1.0))
+    (check (= (before-step two-balls) 1.5))
+    (check (= (before-step crates) -1.0))
+    (check (= (before-step none) -2.0))
+    (check (= (before-step-by-case two-balls) 1.5))
+    (check (= (before-step-by-case crates) -1.0))
     (check (= (ball.x (either first second 0)) 1.5))
     (check (= (ball.x (either first second 1)) 2.5))
     (check (= (ball.x (turned first second 2)) 1.5))

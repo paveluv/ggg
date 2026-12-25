@@ -88,9 +88,9 @@
     (set! other (gvar.type g)))
   other)
 
-;; the variable is of the kind by its own name too
+;; A match can shadow its source with a snapshot of the tested kind.
 (func (result-by-name [d (@ def)]) -> i32
-  (if-is (f fn d)
+  (if-is (d fn d)
     (then (fn.result d))
     (else 0)))
 
@@ -146,12 +146,11 @@
       (set! f (pair.cdr p)))
     n))
 
-;; with the step in the walk's head the variable is the pair by its own
-;; name, and the step is set on the way back
+;; The step reads the same pair as the body, then sets the cursor.
 (func (list-count [f (@? form)]) -> i32
   (let ([n 0])
     (while-is (p pair f (pair.cdr p))
-      (when-is (l leaf (pair.car f))
+      (when-is (l leaf (pair.car p))
         (inc! n)))
     n))
 

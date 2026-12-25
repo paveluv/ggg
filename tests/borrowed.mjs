@@ -96,6 +96,17 @@ for (const x of [-2147483648, -5, 0, 1, 2147483647]) {
   assert.equal(run.carried(x), x ? 56 : 49);
   assert.equal(run.changed(x), (25 + Math.imul(x + 2, x + 2) + x) | 0);
 }
+for (const p of [0, 16, 256, 1024]) {
+  assert.equal(run.kept(p), p || -1);
+  assert.equal(run.wrapped(p), p || -1);
+  assert.equal(run['renamed-match'](p), p ? p * 2 : -1);
+  assert.equal(run.advance(p), p ? p + 8 : 0);
+  assert.equal(run.exclusive(p, 0), p);
+  assert.equal(run.exclusive(p, 1), 0);
+  assert.equal(run['across-jump'](p), p * 2);
+  assert.equal(run['separate-call'](p), p ? p * 4 + 8 : -1);
+}
+assert.equal(run['empty-match'](), -1);
 assert.equal(run.jumped(), 10);
 assert.equal(run.mixed(), 113);
 assert.equal(run['wide-call'](), 53);

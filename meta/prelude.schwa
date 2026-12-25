@@ -141,34 +141,23 @@
 ;;; A place that may be none is made one that can't be by a form that
 ;;; tests it and names what it found. The first of them is the
 ;;; compiler's own, (if-some (name place) (then form ...) (else form
-;;; ...)), and those here are made of it. None costs more than the
-;;; test: where the place is a variable, the name is that variable.
+;;; ...)), and those here are made of it. The name is a read-only
+;;; snapshot. Only the new name has the narrower type.
 
 ;; (when-some (name place) form ...) runs the forms if the place is
 ;; one, with `name` for it.
 (macro (when-some (name place) body ...)
   (if-some (name place) (then body ...)))
 
-;; (while-some (name variable step) form ...) is a list's walk: the
-;; forms are run for as long as the variable is a place, with `name`
-;; for it, and the variable is then set to the step, which names what
-;; comes after. `name` is the variable, as when-some's is, so the walk
-;; costs what its test and its step do. The step rides the jump back,
-;; which is where the variable may be none again. A walk from anything
-;; else, (while-some (e (^ at) (incident.next e)) ...), is from a
-;; variable of its own that it is put in first.
-;;
-;; (while-some (name place) form ...) is for any other place, worked
-;; out each time round, and for a walk that steps in its middle: a form
-;; sets what the place is read from. So `name` is a variable of its own
-;; there, which holds what was found while the forms set the other: the
-;; begin is what keeps it from being the variable that the place is
-;; read from.
+;; A stepped walk tests the cursor at the head. The body and step see
+;; the same snapshot. A jump updates the cursor after its last use and
+;; can share the cursor's local. A computed start gets a cursor of its
+;; own. With no step the expression is evaluated on every turn.
 (macro while-some
   [(while-some (name place) body ...)
    (block break
      (loop continue
-       (if-some (name (begin place))
+       (if-some (name place)
          (then body ...
                (br continue)))))]
   [(while-some (name (start part ...) step) body ...)
@@ -197,17 +186,12 @@
 (macro (when-is (name kind place) body ...)
   (if-is (name kind place) (then body ...)))
 
-;; (while-is (name kind variable step) form ...) is a list's walk for
-;; as long as the variable is of the kind, as while-some's is for as
-;; long as it is a place: `name` is the variable, and the step rides
-;; the jump back. (while-is (name kind place) form ...) is for any
-;; other place and for a walk that steps in its middle, with `name` a
-;; variable of its own.
+;; Like while-some, with the additional test of the record's kind.
 (macro while-is
   [(while-is (name kind place) body ...)
    (block break
      (loop continue
-       (if-is (name kind (begin place))
+       (if-is (name kind place)
          (then body ...
                (br continue)))))]
   [(while-is (name kind var step) body ...)

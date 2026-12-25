@@ -162,12 +162,12 @@
     (inc! n)
     (* n n)))
 
-;; or by the name that a form gave it
+;; A match keeps the old link when the function sets its parameter.
 (layout link [next (@? link)] [weight i32])
 (buffer links link 3)
 
 (func inline (heavier [l (@? link)]) -> i32
-  (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 0)))
+  (if-some (at l) (then (set! l (+ links 2)) (link.weight at)) (else 0)))
 
 (func (heavier-than-none) -> i32
   (heavier none))
@@ -175,13 +175,13 @@
 (func (heavier-than-none-by-hand) -> i32
   (let ([l (@? link)])
     (set! l none)
-    (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 0))))
+    (if-some (at l) (then (set! l (+ links 2)) (link.weight at)) (else 0))))
 
 ;; but not where a test that is known leaves the set out
 (func inline (heavier-if-one [l (@? link)]) -> i32
   (if (= l none)
       0
-      (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 1))))
+      (if-some (at l) (then (set! l (+ links 2)) (link.weight at)) (else 1))))
 
 (func (heavier-if-none) -> i32
   (heavier-if-one none))

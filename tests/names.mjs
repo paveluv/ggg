@@ -79,7 +79,10 @@ if (plain.get(1) !== kept.get(1))
 for (const path of ['out/names-plain.wasm', 'out/names-kept.wasm']) {
   const m = new WebAssembly.Instance(new WebAssembly.Module(
     readFileSync(path)));
-  if (m.exports.main() !== 5262) fail(`${path} gives ${m.exports.main()}`);
+  // In named, the match keeps bolt 3 when m moves to bolt 2.
+  // Their difference contributes 1. A second call changes the globals.
+  const result = m.exports.main();
+  if (result !== 5263) fail(`${path} gives ${result}`);
 }
 
 const less = readFileSync('out/names-kept.wasm').length -

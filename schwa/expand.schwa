@@ -79,6 +79,7 @@
   [held (@? held-range)]                ; of a place known as the module
                                         ; is built, the buffer or data
                                         ; that it was made of
+  [source (@? binding)]                 ; a direct read of this binding
   [part-base (@? instr)]                ; of a record in a record, what
   [part-offset i64])                    ; leaves the outermost one's
                                         ; address, and how far in it is;
@@ -98,6 +99,7 @@
     (set! (node.whole n) 0)
     (set! (node.value n) 0)
     (set! (node.held n) none)
+    (set! (node.source n) none)
     (set! (node.part-base n) none)
     (set! (node.part-offset n) 0)
     ;; a vector's lanes are kept with the instruction that leaves it:
@@ -495,14 +497,15 @@
 
 ;;; ---------------------------------------------------------------- variables
 
-;; A variable in scope: the form that names it, its number among the
-;; function's, and its type. The ones in scope are a list, the nearest
-;; first.
+;; The binding itself is a fresh logical identity. Its address stays
+;; the same when the inliner changes the local or shares its storage.
+;; Each scope also knows which snapshots could need a private copy.
+(consts 0 mutable-name counter-name match-name)
 (layout binding
   [next (@? binding)] [name (@? form)] [local i32] [type i32]
   ;; of a let's that says no type, its [name value]; or none
   [said (@? form)]
-  [counter i32])                       ; the name given by for-turn
+  [access i32] [matches (@? snapshot)])
 
 (func (bind [vars (@? binding)] [name (@? form)] [local i32] [type i32])
   -> (@ binding)
@@ -511,7 +514,10 @@
     (set! (binding.name b) name)
     (set! (binding.local b) local)
     (set! (binding.type b) type)
-    (set! (binding.counter b) 0)
+    (set! (binding.access b) mutable-name)
+    (set! (binding.matches b) (if-some (v vars)
+                               (then (binding.matches v))
+                               (else none)))
     (set! (binding.said b) none)
     b))
 
@@ -1478,6 +1484,7 @@
 ;;; nor known (simple?, untyped, as-address).
 
 (func (stays! [n (@ node)]) -> (@ node)
+  (set! (node.source n) none)
   (let ([i (node.first n)])
     (when-some (i i)
       (when (and (= i (node.last n))
@@ -4456,11 +4463,17 @@
                    (else none))])
       (cond
         ;; another variable's name and no more: it borrows that one
-        [(and value (let-borrows? (sure value)))
+        [(and value
+              (or (let-borrows? (sure value))
+                  (and (= shading-now 0)
+                       (= (instr.op (sure value)) op-local.get)
+                       (instr.other (sure value)) (node.source (sure init)))))
          (let ([r (mem-new c-who borrowing)])
            (set! (borrowing.next r) borrowings)
            (set! (borrowing.name r) (borrower (sure value)))
-           (set! (borrowing.from r) (i32 (instr.a (sure value))))
+           (let ([v (sure value)])
+             (set! (borrowing.from r)
+                   (if (instr.other v) (instr.other v) (i32 (instr.a v)))))
            (set! (borrowing.set r) 0)
            (set! (borrowing.form r) name)
            (set! (borrowing.type r) type)
@@ -4525,25 +4538,28 @@
       (while (!= borrowings around)
         (let ([r (sure borrowings)])
           (set! borrowings (borrowing.next r))
-          (when (borrowing.set r)
+          (when (or (borrowing.set r) (< (borrowing.from r) 0))
             (let ([name (borrowing.name r)]
                   [after (borrowing.after r)]
-                  [to (new-local! (borrowing.form r) (borrowing.type r))]
-                  [copy (set-of to (borrowed-of name))])
-              (set-later! to)
+                  [to (if (borrowing.set r)
+                          (new-local! (borrowing.form r) (borrowing.type r))
+                          (borrowing.from r))])
               (mend-row! (if-some (after after)
                            (then (instr.next after))
                            (else first)) name to)
               (mend-row! (node.first body) name to)
-              (cond
-                [after
-                 (set! (instr.next copy) (instr.next (sure after)))
-                 (set! (instr.next (sure after)) copy)
-                 (when (= after last) (set! last copy))]
-                [else
-                 (set! (instr.next copy) first)
-                 (set! first copy)
-                 (unless last (set! last copy))])))))
+              (when (borrowing.set r)
+                (let ([copy (set-of to (borrowed-of name))])
+                  (set-later! to)
+                  (cond
+                    [after
+                     (set! (instr.next copy) (instr.next (sure after)))
+                     (set! (instr.next (sure after)) copy)
+                     (when (= after last) (set! last copy))]
+                    [else
+                     (set! (instr.next copy) first)
+                     (set! first copy)
+                     (unless last (set! last copy))])))))))
       ;; a number that it leaves has its type, as it had after the
       ;; variable was set
       (if borrowed
@@ -4710,15 +4726,99 @@
               (set! (instr.other if) (i32 first)))])
          (node-of t if))])))
 
-;; (if-some (name place) (then form ...) (else form ...)): the first
-;; branch if the place is one, with `name` for it there, a place that
-;; can't be none; and the second, if it has one, if the place is none.
-;; It costs what the test alone does. Where the place is a variable,
-;; `name` is that variable and no other: nothing is copied, and the
-;; variable is a place that can't be none by its own name too in the
-;; first branch, so that what it is set to there is one. Of anything
-;; else `name` is a new variable, set by the instruction that leaves
-;; the place for the test.
+;; A direct read keeps its logical source through a single-form begin
+;; and through macro expansion. A computed address has no such source.
+(func (read-binding [b (@ binding)]) -> (@ node)
+  (let ([local (binding.local b)]
+        [t (binding.type b)]
+        [n (if (< local 0)
+               (borrowed-node local t)
+               (node-of t (instr-with op-local.get (i64 local))))])
+    (when (at-type? t) (set! (node.source n) b))
+    n))
+
+;; A match holds the value it tested. Only a direct read can share the
+;; original storage. A borrowed subrecord needs its address computed.
+(func (match-source [n (@ node)] [place (@ instr)]) -> (@? binding)
+  (if (one-of (instr.op place) op-local.get op-i32.const op-i64.const)
+      (node.source n)
+      none))
+
+;; The marker keeps snapshot reads distinct even when the source itself
+;; borrows a local. All arms of a case share one capture. The descriptor
+;; lives only in the branches where the new name is in scope.
+(layout snapshot
+  [next (@? snapshot)] [source (@ binding)] [marker i32] [written i32])
+
+(func (capture [source (@? binding)] [place (@ instr)]) -> (@? snapshot)
+  (when-some (b source)
+    ;; A constant parameter becomes a local on its first write (vary!).
+    (when (and (= (binding.access b) mutable-name)
+               (= (instr.op place) op-local.get))
+      (let ([s (mem-new c-who snapshot)])
+        (set! (snapshot.source s) b)
+        (set! (snapshot.marker s) (borrower (again place)))
+        ;; Include the test in the reads so trim can use local.tee.
+        (set! (instr.other place) (snapshot.marker s))
+        (set! (snapshot.written s) 0)
+        (return s))))
+  none)
+
+(func (bind-match [vars (@? binding)] [name (@? form)] [local i32]
+                  [type i32] [s (@? snapshot)]) -> (@ binding)
+  (let ([b (bind vars name local type)])
+    (set! (binding.access b) match-name)
+    (when-some (s s)
+      (set! (snapshot.next s) (binding.matches b))
+      (set! (binding.matches b) s)
+      (set! (binding.local b) (snapshot.marker s)))
+    b))
+
+;; Only a snapshot whose source was assigned needs this check. Follow
+;; evaluation order on the finished instructions. 0 means no store yet,
+;; 1 a store and 2 a subsequent read. A loop may repeat an earlier read.
+(func (match-use [row (@? instr)] [s (@ snapshot)] [state i32]) -> i32
+  (while-some (i row (instr.next i))
+    (when (instr.args i)
+      (set! state (match-use (instr.args i) s state)))
+    (let ([op (instr.op i)])
+      (when (and state (= (instr.other i) (snapshot.marker s)))
+        (return 2))
+      (when (and (one-of op op-local.set op-local.tee)
+                 (= (i32 (instr.a i)) (binding.local (snapshot.source s))))
+        (set! state (max state 1)))
+      (cond
+        ;; Both arms begin after the test. A write in either arm can
+        ;; reach the next instruction, but never the opposite arm.
+        [(= op op-if)
+         (set! state (max (match-use (instr.body i) s state)
+                          (match-use ((@? instr) (instr.other i)) s state)))]
+        [(instr.body i)
+         (set! state (match-use (instr.body i) s state))
+         (when (and (= op op-loop) state
+                    (reads-in (instr.body i) (snapshot.marker s)))
+           (return 2))]))
+    (when (= state 2) (return 2)))
+  state)
+
+;; After the branch, resolve the marker to its source unless a write
+;; could change the address. Then save it once before the test.
+(func (finish-match [s (@? snapshot)] [body (@ node)]) -> (@ node)
+  (when-some (s s)
+    (let ([b (snapshot.source s)]
+          [from (snapshot.marker s)]
+          [to (binding.local b)]
+          [copy (and (snapshot.written s)
+                     (= (match-use (node.first body) s 0) 2))])
+      (when copy
+        (set! to (new-local! (binding.name b) (binding.type b))))
+      (mend-row! (node.first body) from to)
+      (when copy
+        (let ([copy (set-of to (borrowed-of from))])
+          (return (make-seq copy copy body 0))))))
+  body)
+
+;; Only the new name has the narrower type. It is read-only.
 (func (ex-if-some [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (let ([head (if (form-cdr form) (form-car (form-cdr form)) none)])
     (unless (and (one-of (form-length form) 3 4)
@@ -4726,23 +4826,20 @@
       (oops "it is (if-some (name place) branch), or with a branch more"))
     (let ([name (form-car head)]
           [from (form-car (form-cdr head))]
-          [b (if (form-id? from) (find-var vars from) none)]
           [n (materialize (ex from vars 0) 0)]
           [t (node.type n)])
       (unless (at-type? t)
         (oops (string-of "if-some takes a place that may be none, and is "
                          "given " (str (type-name t)))))
       (let ([test (co (as-truth n "if-some") t-i32 "if-some")]
-            [sure (at-sure t)]
-            [rest (form-cdr (form-cdr form))])
-        (if-some (b b)
-          (then (let ([local (binding.local b)])
-                  (if-of test rest
-                         (bind (bind vars from local sure) name local sure)
-                         vars hint)))
-          (else (let ([local (new-local! name sure)])
-                  (if-of (tee-of local test) rest (bind vars name local sure)
-                         vars hint))))))))
+            [b (match-source n test)]
+            [s (capture b test)]
+            [narrow (at-sure t)]
+            [local (if b (binding.local (sure b)) (new-local! name narrow))]
+            [yes (bind-match vars name local narrow s)])
+        (finish-match s
+          (if-of (if b test (tee-of local test))
+                 (form-cdr (form-cdr form)) yes vars hint))))))
 
 ;;; What a place of a family is, one of its kinds, is asked by the
 ;;; number that the family's sum-layout says tells them: (is? fn d) is
@@ -4884,15 +4981,7 @@
     (set! (node.held n) (node.held at))
     n))
 
-;; (if-is (name kind place) (then form ...) (else form ...)): the first
-;; branch if the place is of the kind, with `name` for it there, a
-;; place of the kind; and the second, if it has one, if it is not. A
-;; place that may be none is of no kind where it is none. It costs
-;; what the test alone does. Where the place is a variable,
-;; `name` is that variable and no other, and the variable is a place of
-;; the kind by its own name too in the first branch, as with if-some.
-;; Of anything else `name` is a new variable, which the place is put in
-;; before it is asked.
+;; A nullable address is tested for presence before reading its tag.
 (func (ex-if-is [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (let ([head (if (form-cdr form) (form-car (form-cdr form)) none)])
     (unless (and (one-of (form-length form) 3 4)
@@ -4902,49 +4991,26 @@
           [kind (kind-said (form-car (form-cdr head)) "if-is")]
           [from (form-car (form-cdr (form-cdr head)))]
           [family (sure (layout-def.family kind))]
-          [b (if (form-id? from) (find-var vars from) none)]
           [since set-clock]
           [n (materialize (ex from vars 0) 0)]
           [maybe (at-maybe? (node.type n))]
           [place (asked-of "if-is" family kind n)]
+          [b (match-source n place)]
+          [s (capture b place)]
           [narrow (at-of (i32 kind) 0 0 0 0)]
-          [rest (form-cdr (form-cdr form))])
-      (cond
-        [b
-         (let ([local (binding.local (sure b))])
-           (if-of (if maybe
-                      (none-or-kind "if-is" family kind place
-                                    (sure
-                                     (node.first
-                                      (materialize (ex from vars 0) 0)))
-                                    since)
-                      (kind-test "if-is" kind
-                                 (kind-number family place since)))
-                  rest
-                  (bind (bind vars from local narrow) name local narrow)
-                  vars hint))]
-        ;; a place that may be none is kept as it is tested for one
-        [maybe
-         (let ([local (new-local! name narrow)]
-               [first (tee-of local place)]
-               [test (none-or-kind "if-is" family kind first
-                                   (instr-with op-local.get (i64 local))
-                                   set-clock)])
-           (if-of test rest (bind vars name local narrow) vars hint))]
-        [else
-         (let ([local (new-local! name narrow)]
-               [set (set-of local place)]
-               [since set-clock]
-               [test (kind-test
-                      "if-is" kind
-                      (kind-number family
-                                   (instr-with op-local.get (i64 local))
-                                   since))]
-               [node (if-of test rest (bind vars name local narrow) vars
-                            hint)]
-               [(a z) (row-join set set (node.first node)
-                                (node.last node))])
-           (node-new (node.type node) a z))]))))
+          [local (if b (binding.local (sure b)) (new-local! name narrow))]
+          [yes (bind-match vars name local narrow s)]
+          [rest (form-cdr (form-cdr form))]
+          [before (if (or b maybe) none (set-of local place))]
+          [first (if (and maybe (not b)) (tee-of local place) place)]
+          [at (if b (if maybe (again place) place)
+                  (instr-with op-local.get (i64 local)))]
+          [clock (if b since set-clock)]
+          [test (if maybe
+                    (none-or-kind "if-is" family kind first at clock)
+                    (kind-test "if-is" kind (kind-number family at clock)))]
+          [body (if-of test rest yes vars hint)])
+      (finish-match s (make-seq before before body hint)))))
 
 ;; (case-is place [(name kind) form ...] ... [else form ...]) is a case
 ;; of the number that tells what a place of a family is. A clause is of
@@ -4952,9 +5018,7 @@
 ;; (_ kind kind ...), with no name. With no else it has a clause for
 ;; every kind of the family, and its last clause is then what is left
 ;; when the others are not it: the sum says that the number is one of
-;; theirs. Where the place is a variable, a clause's name is that
-;; variable, which is of the kind by its own name too there, as with
-;; if-some.
+;; theirs. Each named arm gets a read-only snapshot of the address.
 (func (ex-case-is [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (unless (>= (form-length form) 3)
     (oops "it is (case-is place [(name kind) form ...] ...)"))
@@ -5040,11 +5104,11 @@
               (text-str! out (layout-name (kind-at lacks i))))
             (text-str! out ", and no else")
             (oops (text->str c-who out))))))
-    (let ([b (if (form-id? from) (find-var vars from) none)]
-          [wide (at-of (i32 family) 0 0 0 0)]
-          [given (materialize (ex from vars 0) 0)]
+    (let ([given (materialize (ex from vars 0) 0)]
           [maybe (at-maybe? (node.type given))]
-          [place (asked-of "case-is" (sure family) none given)])
+          [place (asked-of "case-is" (sure family) none given)]
+          [b (match-source given place)]
+          [s (capture b place)])
      (when (and maybe (= other none))
        (oops (string-of "case-is: "
                         (str (type-name (at-of (i32 family) 0 0 0 1)))
@@ -5065,7 +5129,7 @@
                        (sure family)
                        (sure
                         (cond [(= b none) (instr-with op-local.get (i64 local))]
-                          [maybe (node.first (materialize (ex from vars 0) 0))]
+                          [maybe (again place)]
                           [else place]))
                        since)]
           ;; none has a number that is no kind's, and goes to else
@@ -5108,9 +5172,7 @@
           (set! (word seen i)
                 (cond
                   [(= (form-atom (form-car head)) w-_) vars]
-                  [b (bind (bind vars from local narrow)
-                           (form-car head) local narrow)]
-                  [else (bind vars (form-car head) local narrow)])))
+                  [else (bind-match vars (form-car head) local narrow s)])))
         (set! from-kind (word kind-ends i))
         (set! c (form-cdr c)))
       (let ([node (if other
@@ -5118,11 +5180,7 @@
                                hint)
                       (case-of index clauses tested (list-last clauses) keys
                                ends seen (word seen tested) hint))])
-        (if before
-            (let ([(a z) (row-join before before (node.first node)
-                                   (node.last node))])
-              (node-new (node.type node) a z))
-            node))))))
+        (finish-match s (make-seq before before node hint)))))))
 
 ;; A branch of an if: a form, or several, the first branch's as (then
 ;; form ...) and the second's as (else form ...).
@@ -5177,68 +5235,28 @@
       (when (= (vec-i32 seen i) (i32 (gvar.lib g))) (return 1))))
   0)
 
-;;; A form that tests a variable and names what it found, if-some,
-;;; if-is or case-is, makes no variable: the name it gives is another
-;;; name of the same one, with a narrower type. The variable may have
-;;; older names, and those keep the types they had. So a value that a
-;;; variable is set to must be right for every name the variable has in
-;;; scope, and not only for the name that the set is written with.
+;; Resolve the destination in its own scope. A jump back to a loop
+;; leaves the matches inside it. Only a snapshot live at the destination
+;; needs its address preserved. The right side still sees the inner scope.
+(func (check-write! [b (@ binding)] [scope (@? binding)])
+  (case (binding.access b)
+    [(counter-name)
+     (oops (string-of (str (name-of (binding.name b)))
+                      " is a for counter: (break) ends the loop, "
+                      "and a while sets its own"))]
+    [(match-name)
+     (oops (string-of (str (name-of (binding.name b)))
+                      " is a read-only match. Bind a mutable copy with let"))]
+    [else (nop)])
+  (when (and scope (at-type? (binding.type b)))
+    (while-some (s (binding.matches (sure scope)) (snapshot.next s))
+      (when (= (snapshot.source s) b)
+        (set! (snapshot.written s) 1)))))
 
-;; The first name of b's variable, from `at` on, that whoever wrote b's
-;; name can use in `vars`: no nearer variable has it too, it is not _,
-;; and no macro wrote it unless one wrote b's. b's own is one, and is
-;; the one where there is no other: b may be nearer than `at`.
-(func (seen-name [at (@? binding)] [b (@ binding)] [vars (@? binding)])
-  -> (@ binding)
-  (while-some (at at (binding.next at))
-    (let ([name (binding.name at)])
-      (when (or (= at b)
-                (and (= (binding.local at) (binding.local b))
-                     (= (find-var vars name) at)
-                     (!= (form-atom name) w-_)
-                     (or (= (form-kind name) kind-symbol)
-                         (= (form-kind (binding.name b)) kind-ident))))
-        (return at))))
-  b)
-
-;; Checks that a value of type t, which variable `b` is to be set to, is
-;; of the type of every name that the variable has in `scope`. Only a
-;; place's type can be narrowed. `vars` is what there is in scope where
-;; the set is written.
-(func (fits-names! [b (@ binding)] [scope (@? binding)] [t i32]
-                   [vars (@? binding)])
-  (when (binding.counter b)
-    (oops (string-of (str (name-of (binding.name b)))
-                     " is a for counter: (break) ends the loop, "
-                     "and a while sets its own")))
-  (when (at-type? t)
-    (while-some (at scope (binding.next at))
-      (unless (or (!= (binding.local at) (binding.local b))
-                  (type-fits? t (binding.type at)))
-        ;; the names after it are those that were tested: a copy of
-        ;; what one of them names is a variable apart
-        (let ([seen (seen-name at b vars)]
-              [tested (seen-name (binding.next at) b vars)]
-              [type (type-name (binding.type at))])
-          (oops (string-of (str (name-of (binding.name b))) " is "
-                           (str (if (= seen b)
-                                    (string-of "an " (str type) " here")
-                                    (string-of
-                                     (str (name-of (binding.name seen)))
-                                     " here, an " (str type))))
-                           ": what sets it must be one, and this is an "
-                           (str (type-name t))
-                           ". To set it, test a copy, (let ([copy "
-                           (str (name-of (binding.name tested)))
-                           "]) ...)")))))))
-
-;; Expands the value that a set gives variable `b`, and returns the
-;; instruction that leaves it. `scope` is the names there are where the
-;; set leads: those around the set, or of a jump back to a loop, those
-;; where the loop begins, as the jump leaves the forms that gave more.
 (func (ex-given [b (@ binding)] [value (@? form)] [vars (@? binding)]
                 [scope (@? binding)] [who (@ str)])
   -> (@ instr)
+  (check-write! b scope)
   (let ([n (ex value vars (binding.type b))])
     (unsaid-given! who (binding.type b) (node.type n) value vars)
     (when (and (narrower? (binding.type b) (node.type n)) (unsaid? b))
@@ -5246,31 +5264,7 @@
                        ", has " (str (type-name (node.type n)))
                        (str (unsaid-text b (binding.type b)
                                          (node.type n))))))
-    (maybe-given! who b vars (node.type n))
-    (let ([i (co n (binding.type b) who)])
-      (fits-names! b scope (node.type n) vars)
-      i)))
-
-;; Refuses what may be none, of a type t, for a name of a variable that
-;; is a place in there as a test found: says so, and which variable.
-(func (maybe-given! [who (@ str)] [b (@ binding)] [vars (@? binding)]
-                    [t i32])
-  (when (and (at-type? t) (at-maybe? t) (= (binding.type b) (at-sure t)))
-    (while-some (of vars (binding.next of))
-      (when (and (= (binding.local of) (binding.local b))
-                 (= (binding.type of) t))
-        (let ([name (name-of (binding.name of))]
-              [same (str=? name who)])
-          (oops (string-of (str who) " wants " (str (type-name (at-sure t)))
-                           ", has " (str (type-name t)) ": a test found "
-                           (str name) " to be a place here"
-                           (str (if same
-                                    ""
-                                    (string-of ", and " (str who)
-                                               " is that variable")))
-                           ", and (while-some (" (str (if same "x" who))
-                           " " (str name)
-                           " step) ...) goes on until there is none")))))))
+    (co n (binding.type b) who)))
 
 ;; (set! name value) sets a variable, or a global. A global is set only
 ;; by its own library's code: to the libraries that import it, it is
@@ -5332,12 +5326,12 @@
        (let ([p places])
          (for (i 0 count)
            (let ([b ((@ binding) (word locals i))])
+             (check-write! b vars)
              (unless (type-fits? (word types i) (binding.type b))
                (oops (string-of (str (name-of (form-car p))) " is "
                                 (str (type-name (binding.type b)))
                                 ", and is given "
-                                (str (type-name (word types i))))))
-             (fits-names! b vars (word types i) vars))
+                                (str (type-name (word types i)))))))
            (set! p (form-cdr p))))
        (for (i (- count 1) -1 -1)
          (set! (values first last)
@@ -7572,7 +7566,7 @@
       (oops "for: a counter needs a name and an integer variable"))
     (let ([b (sure b)]
           [c (bind vars name (binding.local b) (binding.type b))])
-      (set! (binding.counter c) 1)
+      (set! (binding.access c) counter-name)
       (ex-body (form-cdr (form-cdr args)) c hint))))
 
 ;; Returns a form with every `from` in it written as `to`.
@@ -8029,8 +8023,8 @@
 ;;; (shade.schwa).
 ;;;
 ;;; A parameter given a number can be folded into arithmetic and
-;;; branch tests. Its reads keep the identity of the parameter, even
-;;; through a narrowing alias. If the body writes it, earlier folds
+;;; branch tests. Its reads keep the identity of the parameter. A write
+;;; to that binding invalidates the decision. Earlier folds
 ;;; may already have discarded a branch. Give it a local and expand
 ;;; again. Each such retry removes one constant from consideration.
 ;;; Once the body is final, a number used often enough to make a
@@ -8047,16 +8041,11 @@
 ;;; instructions that say they are its reads are, and those that set it
 ;;; by what it is known by: a read of `a` by its own name is `a` still.
 ;;;
-;;; So what goes by a variable alone never touches a read that says
-;;; whose it is: a parameter's mending leaves a let's reads be. And
-;;; that is right only if no let borrows what a parameter of the
-;;; function being written out has borrowed, so none does (let-borrows?);
-;;; nor does one borrow what is itself borrowed, a let's variable or a
-;;; number. A read of a let's variable that is an operand makes the
-;;; parameter that variable, by the same name, while nothing has set
-;;; the name or the variable under it since. The lets around a call are
-;;; none of its body's: the body names their variables by its
-;;; parameters alone.
+;;; A parameter's mending leaves marked reads alone. An ordinary let
+;;; cannot borrow its inline parameter's local directly. But a read
+;;; already marked for a let or a match can keep that identity through
+;;; another let. Record the immediate lender. Resolve the inner name
+;;; first, restoring the lender's marker unless a copy was needed.
 
 ;; A let's variable that borrowed; they are a list, the innermost first.
 (layout borrowing
@@ -8070,7 +8059,7 @@
 
 (var borrowings (@? borrowing) none)
 
-;; Whether a let's variable can borrow the variable that its value is:
+;; Whether a let can borrow an unmarked local directly:
 ;; the value is a read of one and no more, which is no other's read and
 ;; which no parameter of the function being written out has borrowed.
 (func (let-borrows? [i (@ instr)]) -> i32
@@ -8302,9 +8291,13 @@
          (set! (instr.a at) (i64 to))]
         ;; a read that says so: nothing else has less than 0 there
         [(and (< from 0) (= (instr.other at) from))
-         (set! (instr.op at) op-local.get)
-         (set! (instr.a at) (i64 to))
-         (set! (instr.other at) 0)]
+         ;; A snapshot can be restored to a read of a borrower.
+         (if (< to 0)
+             (set! (instr.other at) to)
+             (begin
+               (set! (instr.op at) op-local.get)
+               (set! (instr.a at) (i64 to))
+               (set! (instr.other at) 0)))]
         ;; of a record in a record: the variable is its address now, so
         ;; the distance is taken from what is added to the read, in a
         ;; sum or in the offset of a field's load or store
@@ -8441,8 +8434,11 @@
                            (word (written.types w) k))])
     (set! (word (written.locals w) k) local)
     (set! (word (written.borrowed w) k) 0)
-    (while-some (b vars (binding.next b))
-      (when (= (binding.local b) name) (set! (binding.local b) local)))
+    ;; The parameter bindings are in reverse order. Keep the original
+    ;; identity when its temporary storage becomes a private local.
+    (for (j (+ k 1) (fn.params f))
+      (set! vars (binding.next (sure vars))))
+    (set! (binding.local (sure vars)) local)
     (set! (instr.other (borrowed-of name)) 0)
     (set-of local (borrowed-of name))))
 
@@ -9057,12 +9053,7 @@
      (let ([(b d whose) (resolve form vars)]
            [op (word-instr (form-atom form))])
        (cond
-         [b
-          (if (< (binding.local (sure b)) 0)
-              (borrowed-node (binding.local (sure b)) (binding.type (sure b)))
-              (node-of (binding.type (sure b))
-                       (instr-with op-local.get
-                                   (i64 (binding.local (sure b))))))]
+         [b (read-binding (sure b))]
          [(is? konst d)
           (konst-node (sure-is konst d))]
          [(is? gvar d)

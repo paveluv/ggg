@@ -1478,9 +1478,8 @@
   '(struct spot [x f32])
   '(struct other [x f32])
   '(var kept (ref spot) (struct.new other 1.0)))
-;;; A form that tests a variable and names what it found gives the
-;;; variable one name more, of a narrower type: what sets the variable by
-;;; an older name must be right for that one too.
+;;; A match introduces a read-only snapshot of the value that passed
+;;; the test. The source keeps its declared type and can be reassigned.
 
 (define (check-names what words . body)
   (check-user what words '()
@@ -1492,28 +1491,33 @@
        (when-some (y x)
          (when-is (z fn y) ,@body)))))
 
-(check-names "a variable is set by its older name" #f
+(check-names "the source can be set to the tested kind" #f
   '(set! x a))
-(check-names "but to what its newest name can be"
-  "x is z here, an (@ fn): what sets it must be one, and this is an \
-   (@ gvar). To set it, test a copy, (let ([copy y]) ...)"
-  '(set! x b))
-(check-names "by a local.tee too" "x is z here"
-  '(drop (local.tee x b)))
-(check-names "and where several are set" "x is z here"
-  '(set! (values x a) (values b a)))
-(check-names "and by a jump back to a loop in the form" "x is z here"
+(check-names "the source can be set to another kind" #f
+  '(set! x b) '(drop (fn.params z)))
+(check-names "by a local.tee too" #f
+  '(drop (local.tee x b)) '(drop (fn.params z)))
+(check-names "and where several are set" #f
+  '(set! (values x a) (values b a)) '(drop (fn.params z)))
+(check-names "and by a jump back to a loop in the form" #f
   '(loop again (br again x b)))
-(check-names "a name that a let hides is not in what is said"
-  "x is an (@ fn) here: what sets it must be one, and this is an (@ gvar). \
-   To set it, test a copy, (let ([copy x]) ...)"
-  '(let ([z 1] [y 2]) (set! x b)))
-(check-names "by the new name it is said as of any variable"
-  "z wants (@ fn), has (@ gvar)"
-  '(set! z b))
-(check-names "a let's variable is another" #f
-  '(let ([w z]) (set! x a) (drop (fn.params w))))
-(check-names "a copy leaves the older name alone" #f
+(check-names "a let can shadow the matches" #f
+  '(let ([z 1] [y 2]) (set! x b) (inc! z)))
+(check-names "a nested match cannot be assigned even the same type"
+  "z is a read-only match. Bind a mutable copy with let"
+  '(set! z a))
+(check-names "an outer match stays read-only" "y is a read-only match"
+  '(drop (local.tee y a)))
+(check-names "a multiple assignment cannot set a match"
+  "z is a read-only match"
+  '(set! (values x z) (values b a)))
+(check-names "a loop transfer cannot set a match" "z is a read-only match"
+  '(loop again (br again z a)))
+(check-names "a same-name match shadows the source" "x is a read-only match"
+  '(when-is (x fn x) (set! x a)))
+(check-names "a mutable copy can be assigned" #f
+  '(let ([w z]) (set! w a) (drop (fn.params z))))
+(check-names "wrapping the source in begin leaves the same rule" #f
   '(let ([w (@ def) z]) (when-is (v fn (begin w)) (set! w b))))
 
 ;;; What can't be none is given what it begins as, and is set by nothing

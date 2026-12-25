@@ -6,8 +6,8 @@
 ;;; copied as it was: the body sets its parameter, a later operand sets
 ;;; the variable, two parameters would have one variable, or the number
 ;;; is fewer bytes in a variable. And [b a] in a let makes no variable
-;;; while neither is set. Nor does a list's walk with its step in its
-;;; head, whose name is the variable that it walks by. A let where an
+;;; while neither is set. A walk can read its match from the cursor
+;;; until a write would change what a later read sees. A let where an
 ;;; operand is wanted, as a call written out with a copy, has no block
 ;;; around it.
 ;;;
@@ -336,14 +336,14 @@
 (func (chooses [a i32] [b i32]) -> i32
   (+ (chosen 1 a b) (chosen 0 a 70000)))
 
-;; a variable that is read as a test names it, and what sets the name
-;; there sets the parameter
+;; Advancing a parameter changes its own value. The match still names
+;; the cell that was tested, even when the next cell is none.
 (layout cell [value i32] [next (@? cell)])
 
 (func inline (next-value [at (@? cell)]) -> i32
   (if-some (c at)
-    (then (set! c (sure (cell.next c)))
-          (cell.value at))
+    (then (set! at (cell.next c))
+          (if-some (next at) (then (cell.value next)) (else (cell.value c))))
     (else 0)))
 
 (func (after [at (@? cell)]) -> i32
@@ -353,14 +353,13 @@
 (func (named-cell [at (@? cell)]) -> i32
   (let ([m at])
     (if-some (c m)
-      (then (set! c (sure (cell.next c)))
-            (+ (cell.value m) (if (= m at) 100 0)))
+      (then (set! m (cell.next c))
+            (+ (cell.value c) (if (= m at) 100 0)))
       (else 0))))
 
-;; a list's walk with its step in its head: the name is the variable
-;; itself, and the step rides the jump back, to where the variable may
-;; be none again. It is the bytes of the walk by `while`, which says
-;; `sure` at each use
+;; A stepped walk can use the cursor itself for the snapshot. Its last
+;; read precedes the jump back that assigns the cursor. The bytes match
+;; a walk by `while` with `sure` at each use.
 (func (cells-sum [at (@? cell)]) -> i32
   (let ([sum 0])
     (while-some (c at (cell.next c))
@@ -585,3 +584,110 @@
   (let ([y 3]) (inc! y) (+ y 49)))
 (expose "wide-call" wide-call)
 (expose "wide-call-by-hand" wide-call-by-hand)
+
+;; Whether a tested variable is written directly or through a macro
+;; that adds begin, retain the address when a later read needs it.
+(macro (tested x) (begin x))
+
+(func (kept [p (@? cell)]) -> i32
+  (if-some (q p)
+    (then (set! p none) (i32 q))
+    (else -1)))
+
+(func (wrapped [p (@? cell)]) -> i32
+  (if-some (q (tested p))
+    (then (set! p none) (i32 q))
+    (else -1)))
+
+(func (kept-by-hand [p (@? cell)]) -> i32
+  (let ([saved (@? cell)])
+    (if (local.tee saved p)
+      (then (set! p none) (i32 saved))
+      (else -1))))
+
+(expose "kept" kept)
+(expose "kept-by-hand" kept-by-hand)
+(expose "wrapped" wrapped)
+(expose "wrapped-by-hand" kept-by-hand)
+
+;; Renaming the snapshot twice does not require another local.
+(func (renamed-match [p (@? cell)]) -> i32
+  (if-some (q p)
+    (then (let ([a q] [b a]) (+ (i32 a) (i32 b))))
+    (else -1)))
+
+(func (renamed-match-by-hand [p (@? cell)]) -> i32
+  (if p (+ (i32 p) (i32 p)) -1))
+
+(expose "renamed-match" renamed-match)
+(expose "renamed-match-by-hand" renamed-match-by-hand)
+
+;; A write after the final read costs only the store. This includes
+;; reading the snapshot while computing the new value.
+(func (advance [p (@? cell)]) -> i32
+  (when-some (q p) (set! p (+ q 1)))
+  (i32 p))
+
+(func (advance-by-hand [p (@? cell)]) -> i32
+  (when p (set! p (+ (sure p) 1)))
+  (i32 p))
+
+(expose "advance" advance)
+(expose "advance-by-hand" advance-by-hand)
+
+(func (unused-match [p (@? item)]) -> i32
+  (when-is (_ link p) (set! p none))
+  (i32 p))
+
+(func (unused-match-by-hand [p (@? item)]) -> i32
+  (when (is? link p) (set! p none))
+  (i32 p))
+
+(expose "unused-match" unused-match)
+(expose "unused-match-by-hand" unused-match-by-hand)
+
+;; The store cannot reach the read in the other arm.
+(func (exclusive [p (@? cell)] [flag i32]) -> i32
+  (when-some (q p)
+    (if flag (then (set! p none)) (else (return (i32 q)))))
+  (i32 p))
+
+(func (exclusive-by-hand [p (@? cell)] [flag i32]) -> i32
+  (when p
+    (if flag (then (set! p none)) (else (return (i32 p)))))
+  (i32 p))
+
+(expose "exclusive" exclusive)
+(expose "exclusive-by-hand" exclusive-by-hand)
+
+;; A loop can read the snapshot again even though the only read in
+;; the loop text precedes the jump that sets the original variable.
+(func (across-jump [p (@? cell)]) -> i32
+  (let ([sum 0])
+    (when-some (q p)
+      (loop again
+        (inc! sum (i32 q))
+        (when p (br again p none))))
+    sum))
+
+;; The copy of a snapshot is writable. Let borrowing, shadowing and
+;; inline substitution must preserve all three logical identities.
+(func inline (separate [p (@? cell)]) -> i32
+  (if-some (q p)
+    (then
+      (let ([a q] [b a])
+        (set! p none)
+        (set! a (+ q 1))
+        (+ (i32 q) (i32 a) (i32 b) (i32 p))))
+    (else -1)))
+
+(func (separate-call [p (@? cell)]) -> i32
+  (+ (separate p) (i32 p)))
+
+;; A scope can return a private local with no explicit initializer.
+(func (empty-match) -> i32
+  (if-some (p (let ([x (@? i32)]) x)) (then (i32 p)) (else -1)))
+
+(expose "across-jump" across-jump)
+(expose "separate-call" separate-call)
+(expose "empty-match" empty-match)

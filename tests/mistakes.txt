@@ -463,21 +463,19 @@ line 4: f: if-some takes a place that may be none, and is given i32
 > a place tested with no name for it
 line 5: f: it is (if-some (name place) branch), or with a branch more
   in (if-some s (then 1) (else 0))
-> the variable that is tested set to none where it is a place
-line 6: f: none is no place, and (@ shot) is always one
-  in (set! s none)
-  in (if-some (t s) (then (set! s none) (shot.on t)) (else 0))
+> the source of a match can be set to none
+taken
 > and set there to what may be none
-line 8: f: s wants (@ shot), has (@? shot): a test found s to be a place here,
-and (while-some (x s step) ...) goes on until there is none
-  in (set! s (find 1))
-  in (when-some (t s) (set! s (find 1)) (set! n (shot.on t)))
+taken
 > the name of a place in the branch where it is none
 line 5: f: t is not defined
   in (shot.on t)
   in (if-some (t s) (then 1) (else (shot.on t)))
-> a variable that is tested is a place by its own name
-taken
+> only the match name narrows, even after assigning the source
+line 10: f: node.value: (@? node) may be none: it is compared by = and !=, and
+a test makes (@ node) of it
+  in (node.value n)
+  in (+ sum (node.value at) (node.value n))
 > each of a row of numbers
 taken
 > what the forms of a place that may be none do is taken
@@ -496,11 +494,7 @@ taken
 > a walk with its step in its head is taken
 taken
 > the variable of a walk set in its body to what may be none
-line 8: f: n wants (@ node), has (@? node): a test found n to be a place here,
-and (while-some (x n step) ...) goes on until there is none
-  in (set! n (node.next at))
-  in (while-some (at n (node.next at)) (set! sum (+ sum (node.value at))) (set!
-n (node.next at)))
+taken
 > a walk's step that is no place of the walk's
 line 7: f: n wants (@? node), has (@ shot)
   in (while-some (at n s) (set! sum (+ sum (node.value at))))
@@ -517,14 +511,9 @@ to a loop sets one, (br loop v value)
 > a walk of a kind with its step in its head is taken
 taken
 > the variable of a walk of a kind set to another in its body
-line 11: f: l wants (@ pair), has (@? form)
-  in (set! l (pair.cdr p))
-  in (while-is (p pair l (pair.cdr p)) (set! l (pair.cdr p)) (set! n (+ n 1)))
+taken
 > a jump back to a loop inside the form that found the place
-line 9: f: n wants (@ node), has (@? node): a test found n to be a place here,
-and (while-some (x n step) ...) goes on until there is none
-  in (br top n (node.next at))
-  in (when (< sum 9) (br top n (node.next at)))
+taken
 > a jump back to a loop that carries a value
 line 4: f: br: to a loop it is (br loop v value), v from before it
   in (br top 1)
@@ -910,123 +899,71 @@ line 10: f: case-is: fn is one of def's layouts, and disc of shape's
 line 9: f: gvar.type is of a record of gvar, and is given (@ fn)
   in (gvar.type g)
   in (case-is x ((g fn) (gvar.type g)) ((v gvar) 0))
-> a variable set by an older name to what its new name can't be
-line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (if-is (z fn y) (then (set! x b) (fn.params z)) (else -1))
+> an outer write can change kind while a snapshot keeps the old kind
+taken
 > and set so by a local.tee
-line 10: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (local.tee x b)
-  in (def.kind (local.tee x b))
+taken
 > and set among several, to a place of the family
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-def). To set it, test a copy, (let ([copy y]) ...)
-  in (set! (values x n) (two y))
-  in (when-is (z fn y) (set! (values x n) (two y)) (set! n (fn.params z)))
+taken
 > and in a case-is, further down a loop than the name is read
-line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (loop again (set! n (+ n (fn.params z))) (set! x b) (when (< n 9) (br
-again)))
+taken
 > and by a jump back to a loop that begins where it has the name
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (br again x b)
-  in (when n (br again x b))
+taken
 > and by a walk inside, whose own name for it is of another kind
-line 14: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (br top x b)
-  in (when-is (v gvar x) (inc! n) (br top x b))
+taken
 > and in what a try tries
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (try (set! x b) (throw gone) (catch_all (set! n (fn.params z))))
+taken
 > and in a function that is written out, by its parameter's name
-line 10: g: p is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! p b)
-  in (if-is (z fn y) (then (set! p b) (fn.params z)) (else -1))
+taken
 > and by a macro that is given the older name
-line 12: f: x is z here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (when-is (z fn y) (set! x b) (set! n (fn.params z)))
-> and where the new name is _, and the one before it is narrower too
-line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
+taken
+> a discard name does not narrow the source to the matched kind
+line 10: f: fn.params is of a record of fn, and is given (@ def)
+  in (fn.params y)
   in (if-is (_ fn y) (then (set! x b) (fn.params y)) (else -1))
 > and where every name that it was found by is _
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (if-is (_ fn _) (then (set! x b) (fn.params _)) (else -1))
+taken
 > and where a let hides the new name for a while
-line 10: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (let ((z 1)) (set! x b))
+taken
 > and where one hides every name that it was found by
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (let ((z 1) (y 2)) (set! x b))
-> and where it was tested twice, and each name found another kind
-line 9: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (when-is (z gvar x) (set! x b))
+taken
+> a second test does not narrow the source by its own name
+line 9: f: def.kind: (@? def) may be none: it is compared by = and !=, and a
+test makes (@ def) of it
+  in (def.kind x)
+  in (if-some (y x) (then (when-is (y fn y) (when-is (z gvar x) (set! x b)))
+(def.kind x)) (else -2))
 > several set at once, one of them to another kind
 line 10: f: x is (@ fn), and is given (@ def)
   in (set! (values x n) (two x))
   in (let ((n 0)) (set! (values x n) (two x)) n)
-> a variable set by an older name to what its new name can be is taken
+> the source can change while the snapshot stays in scope
 taken
 > a walk's jump back leaves the names that its body gave
 taken
 > a field and a variable of the module's are read once, and may be set
 taken
-> a set that is the last thing done is refused as any other is
-line 10: stripped: f is q here, an (@ quote): what sets it must be one, and
-this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f (quote.of q))
-  in (when-is (q quote at) (set! f (quote.of q)))
+> a final assignment to the source is permitted
+taken
 > and one that a jump back to a loop follows
-line 11: value-of: f is q here, an (@ quote): what sets it must be one, and
-this is an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f (quote.of q))
-  in (case-is at ((q quote) (set! f (quote.of q)) (br again)) ((n num) (return
-(num.value n))))
-> a copy that is tested is taken, and a jump that sets the variable
 taken
-> a walk of a kind, whose variable is set to another by its older name
-line 10: bare: f is q here, an (@ quote): what sets it must be one, and this is
-an (@ form). To set it, test a copy, (let ([copy at]) ...)
-  in (set! f other)
-  in (when (= (quote.of q) odd) (set! f other))
-> which a copy that walks is free of, as the message says
+> a begin leaves the match unchanged, and a jump can set the source
 taken
-> where a macro wrote the new name, the message has the tested one
-line 11: f: x is y here, an (@ fn): what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy y]) ...)
-  in (set! x b)
-  in (when-is (it fn y) (set! x b))
-> and neither where a macro wrote both
-line 10: f: x is an (@ fn) here: what sets it must be one, and this is an (@
-gvar). To set it, test a copy, (let ([copy x]) ...)
-  in (set! x b)
-  in (when-is (it fn some) (set! x b))
-> but all of them where the variable is the macro's own
-line 12: f: from is it here, an (@ fn): what sets it must be one, and this is
-an (@ gvar). To set it, test a copy, (let ([copy some]) ...)
-  in (set! from b)
-  in (when-is (it fn some) (set! from b))
-> a parameter set by the name that a form gave it, and given no variable
+> a stepped walk cannot use a read-only match as its cursor
+line 9: bare: at is a read-only match. Bind a mutable copy with let
+  in (while-is (q quote at (quote.of q)) (when (= (quote.of q) odd) (set! f
+other)))
+  in (when-some (at f) (while-is (q quote at (quote.of q)) (when (= (quote.of
+q) odd) (set! f other))))
+> a mutable copy can be the cursor
+taken
+> a macro can supply a match name and leave the source writable
+taken
+> and where a macro supplies both match names
+taken
+> and where the source is a variable of the macro
+taken
+> an inline parameter can change independently of its snapshots
 taken
 > and one set by a macro that stands for it
 taken
@@ -1996,3 +1933,43 @@ line 9: f: for: a step of 0 never comes to the end
 line 6: f: for: a step of 0 never comes to the end
   in (for (i 0 1 s) (nop))
   in (walk 0 0)
+> a match is read-only even when the new value fits
+line 3: f: y is a read-only match. Bind a mutable copy with let
+  in (set! y y)
+  in (when-some (y x) (set! y y))
+> a same-name match shadows its mutable source
+line 3: f: x is a read-only match. Bind a mutable copy with let
+  in (set! x x)
+  in (when-some (x x) (set! x x))
+> a macro cannot set a snapshot
+line 4: f: y is a read-only match. Bind a mutable copy with let
+  in (set! y y)
+  in (change! y)
+> an update cannot move a snapshot
+line 3: f: y is a read-only match. Bind a mutable copy with let
+  in (inc! y)
+  in (when-some (y x) (inc! y))
+> a match cannot receive one result of a multi-value assignment
+line 4: f: y is a read-only match. Bind a mutable copy with let
+  in (set! (values i y) (values 1 y))
+  in (when-some (y x) (set! (values i y) (values 1 y)))
+> a jump writes the match at the loop head even under a shadow
+line 5: f: y is a read-only match. Bind a mutable copy with let
+  in (br top y y)
+  in (let ((y y)) (br top y y))
+> an inner test cannot make its outer snapshot mutable
+line 8: f: y is a read-only match. Bind a mutable copy with let
+  in (set! y b)
+  in (when-is (z fn y) (set! y b))
+> local.tee cannot write the name of a kind match
+line 8: f: z is a read-only match. Bind a mutable copy with let
+  in (local.tee z z)
+  in (drop (local.tee z z))
+> a case arm cannot set its match
+line 8: f: z is a read-only match. Bind a mutable copy with let
+  in (set! z z)
+  in (case-is x ((z fn) (set! z z)) (else (nop)))
+> an inline function cannot set a computed match
+line 4: change: q is a read-only match. Bind a mutable copy with let
+  in (set! q q)
+  in (when-some (q (same p)) (set! q q))

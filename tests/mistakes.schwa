@@ -579,7 +579,7 @@
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some s (then 1) (else 0)))
-;;; the variable that is tested set to none where it is a place
+;;; the source of a match can be set to none
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some (t s)
@@ -598,7 +598,7 @@
 (layout shot [on i32] [x f32])
 (func (f [s (@? shot)]) -> i32
   (if-some (t s) (then 1) (else (shot.on t))))
-;;; a variable that is tested is a place by its own name
+;;; only the match name narrows, even after assigning the source
 (layout node [value i32] [next (@? node)])
 (func (f [n (@? node)] [m (@ node)]) -> i32
   (let ([sum 0])
@@ -649,7 +649,7 @@
 (func (f [n (@? node)]) -> i32
   (let ([sum 0])
     (while-some (at n (node.next at))
-      (set! sum (+ sum (node.value at) (node.value n))))
+      (set! sum (+ sum (node.value at))))
     (if n 1 sum)))
 ;;; the variable of a walk set in its body to what may be none
 (layout node [value i32] [next (@? node)])
@@ -691,7 +691,7 @@
 (func (f [l (@? form)]) -> i32
   (let ([n 0])
     (while-is (p pair l (pair.cdr p))
-      (when (pair.car l) (set! n (+ n 1))))
+      (when (pair.car p) (set! n (+ n 1))))
     n))
 ;;; the variable of a walk of a kind set to another in its body
 (consts 1 kind-pair kind-leaf)
@@ -1350,7 +1350,7 @@
   (case-is x
     [(g fn) (gvar.type g)]
     [(v gvar) 0]))
-;;; a variable set by an older name to what its new name can't be
+;;; an outer write can change kind while a snapshot keeps the old kind
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1369,7 +1369,7 @@
 (func (f [x (@? def)] [b (@ gvar)]) -> i32
   (if-some (y x)
     (then (if-is (z fn y)
-            (then (+ (def.kind (local.tee x b)) (fn.params z)))
+            (then (drop (local.tee x b)) (fn.params z))
             (else -1)))
     (else -2)))
 ;;; and set among several, to a place of the family
@@ -1465,7 +1465,7 @@
     (when-some (y x)
       (as-fn (z y) x b (set! n (fn.params z))))
     n))
-;;; and where the new name is _, and the one before it is narrower too
+;;; a discard name does not narrow the source to the matched kind
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1509,7 +1509,7 @@
             (then (let ([z 1] [y 2]) (set! x b)) (fn.params z))
             (else -1)))
     (else -2)))
-;;; and where it was tested twice, and each name found another kind
+;;; a second test does not narrow the source by its own name
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1528,7 +1528,7 @@
   (let ([n 0])
     (set! (values x n) (two x))
     n))
-;;; a variable set by an older name to what its new name can be is taken
+;;; the source can change while the snapshot stays in scope
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1541,7 +1541,7 @@
   (when-some (y x)
     (when-is (z fn y)
       (set! x a)
-      (drop (local.tee y a))
+      (drop (local.tee x a))
       (inc! n (fn.params z)))
     ;; after the form, and in its other branch, the name is gone
     (set! x b)
@@ -1552,7 +1552,7 @@
     (let ([w y])
       (when-is (z fn w) (set! x b) (inc! n (fn.params z)))
       (when-is (z fn y) (set! w b) (inc! n (fn.params z)))
-      (when-is (z fn y) (inc! n (last-of x)) (inc! n (fn.params z))))
+      (when-is (z fn y) (inc! n (last-of y)) (inc! n (fn.params z))))
     (when-is (z fn (begin y)) (set! x b) (inc! n (fn.params z)))
     (try (when-is (z fn y) (throw gone)) (catch_all (set! x b))))
   n)
@@ -1583,7 +1583,7 @@
     (when-some (y (def.next x))
       (when-is (z fn y) (set! (def.next x) b) (inc! n (fn.params z))))
     n))
-;;; a set that is the last thing done is refused as any other is
+;;; a final assignment to the source is permitted
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1605,7 +1605,7 @@
         [(q quote) (set! f (quote.of q)) (br again)]
         [(n num) (return (num.value n))])))
   -1)
-;;; a copy that is tested is taken, and a jump that sets the variable
+;;; a begin leaves the match unchanged, and a jump can set the source
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1622,7 +1622,7 @@
         [(q quote) (br again f (quote.of q))]
         [(n num) (return (num.value n))])))
   -1)
-;;; a walk of a kind, whose variable is set to another by its older name
+;;; a stepped walk cannot use a read-only match as its cursor
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1632,7 +1632,7 @@
     (while-is (q quote at (quote.of q))
       (when (= (quote.of q) odd) (set! f other))))
   f)
-;;; which a copy that walks is free of, as the message says
+;;; a mutable copy can be the cursor
 (layout form [kind i32])
 (layout num (sub form) [value i32])
 (layout quote (sub form) [of (@ form)])
@@ -1643,7 +1643,7 @@
       (while-is (q quote copy (quote.of q))
         (when (= (quote.of q) odd) (set! f other)))))
   f)
-;;; where a macro wrote the new name, the message has the tested one
+;;; a macro can supply a match name and leave the source writable
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1653,7 +1653,7 @@
 (func (f [x (@? def)] [b (@ gvar)])
   (when-some (y x)
     (as-fn y (set! x b))))
-;;; and neither where a macro wrote both
+;;; and where a macro supplies both match names
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1662,7 +1662,7 @@
   (when-some (some place) (when-is (it fn some) body ...)))
 (func (f [x (@? def)] [b (@ gvar)])
   (as-fn x (set! x b)))
-;;; but all of them where the variable is the macro's own
+;;; and where the source is a variable of the macro
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1673,7 +1673,7 @@
       (when-is (it fn some) (set! from other)))))
 (func (f [x (@? def)] [b (@ gvar)])
   (as-fn x b))
-;;; a parameter set by the name that a form gave it, and given no variable
+;;; an inline parameter can change independently of its snapshots
 (layout def [kind i32] [next (@? def)])
 (layout fn (sub def) [params i32])
 (layout gvar (sub def) [type i32])
@@ -1681,23 +1681,22 @@
 (buffer fns fn 2)
 (func inline (some-set [p (@? def)]) -> i32
   (if-some (y p)
-    (then (set! y (+ fns 1)) (def.kind y))
+    (then (set! p (+ fns 1)) (def.kind y))
     (else 0)))
 (func inline (is-set [p (@ def)]) -> i32
   (if-is (z fn p)
-    (then (drop (local.tee z (+ fns 1))) (def.kind p))
+    (then (drop (local.tee p (+ fns 1))) (def.kind z))
     (else 0)))
 (func inline (case-set [p (@ def)]) -> i32
   (case-is p
-    [(z fn) (set! z (+ fns 1)) (def.kind p)]
+    [(z fn) (set! p (+ fns 1)) (def.kind z)]
     [(g gvar) (gvar.type g)]))
 (func inline (walked [p (@? def)]) -> i32
   (let ([n 0])
-    (when-some (y p)
-      (loop again
+    (loop again
+      (when-some (y p)
         (inc! n)
-        (when-some (next (def.next y))
-          (br again y next))))
+        (br again p (def.next y))))
     n))
 (func (f) -> i32
   (+ (some-set fns) (some-set none) (is-set fns) (case-set fns)
@@ -3084,3 +3083,44 @@
   (when m (set! s 1))
   (for (i 0 1 s) (nop)))
 (func (f) (walk 1 -29791) (walk 0 0))
+;;; a match is read-only even when the new value fits
+(func (f [x (@? i32)]) (when-some (y x) (set! y y)))
+;;; a same-name match shadows its mutable source
+(func (f [x (@? i32)]) (when-some (x x) (set! x x)))
+;;; a macro cannot set a snapshot
+(macro (change! x) (set! x x))
+(func (f [x (@? i32)]) (when-some (y (begin x)) (change! y)))
+;;; an update cannot move a snapshot
+(func (f [x (@? i32)]) (when-some (y x) (inc! y)))
+;;; a match cannot receive one result of a multi-value assignment
+(func (f [x (@? i32)] [i i32])
+  (when-some (y x) (set! (values i y) (values 1 y))))
+;;; a jump writes the match at the loop head even under a shadow
+(func (f [x (@? i32)])
+  (when-some (y x)
+    (loop top (let ([y y]) (br top y y)))))
+;;; an inner test cannot make its outer snapshot mutable
+(layout def [kind i32])
+(layout fn (sub def))
+(layout gvar (sub def))
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)])
+  (when-some (y x) (when-is (z fn y) (set! y b))))
+;;; local.tee cannot write the name of a kind match
+(layout def [kind i32])
+(layout fn (sub def))
+(layout gvar (sub def))
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)])
+  (when-is (z fn x) (drop (local.tee z z))))
+;;; a case arm cannot set its match
+(layout def [kind i32])
+(layout fn (sub def))
+(layout gvar (sub def))
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@ def)])
+  (case-is x [(z fn) (set! z z)] [else (nop)]))
+;;; an inline function cannot set a computed match
+(func inline (same [p (@? i32)]) -> (@? i32) p)
+(func inline (change [p (@? i32)]) (when-some (q (same p)) (set! q q)))
+(func (f [x (@? i32)]) (change x))

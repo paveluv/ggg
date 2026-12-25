@@ -159,12 +159,11 @@
       (set! n (node.next at)))
     total))
 
-;; and with the step in the walk's head, where the name is the variable
-;; itself: the step is set on the way back, to where it may be none
+;; A stepped walk sets the cursor on the way back to the test.
 (func (stepped [n (@? node)]) -> i32
   (let ([total 0])
     (while-some (at n (node.next at))
-      (set! total (+ total (node.value n))))
+      (set! total (+ total (node.value at))))
     total))
 
 (func (fallen) -> never
@@ -187,9 +186,8 @@
        (walked ((@ node) (i32 room)))
        (- (stepped ((@ node) (i32 room))) (walked ((@ node) (i32 room)))))))
 
-;; where the place that is tested is a variable, the name is that
-;; variable and nothing is copied: the variable is a place by its own
-;; name too in the first branch, and what sets one sets the other
+;; A same-name match shadows the variable. A distinct name keeps the
+;; tested place even when the variable changes.
 (func (named [m (@? shot)] [other (@ shot)]) -> i32
   (let ([n 0])
     (when-some (m m)

@@ -120,3 +120,36 @@
 (alias small i64)
 (= (size-of rec) 8)
 (= (done) 7)
+
+;; A match survives a write to the source. A rejected redefinition
+;; leaves the previous inline body and its callers intact.
+(buffer snap-cells i32 2)
+(set! (^ snap-cells) 17)
+(set! (^ (+ snap-cells 1)) 23)
+(func inline (snap-read [x (@? i32)]) -> i32
+  (if-some (y x) (then (set! x (+ snap-cells 1)) (^ y)) (else 0)))
+(func (snap-call) -> i32 (snap-read snap-cells))
+(= (snap-call) 17)
+(func inline (snap-read [x (@? i32)]) -> i32
+  (if-some (y x) (then (set! y (+ snap-cells 1)) (^ y)) (else 0)))
+(= (snap-call) 17)
+(func inline (snap-read [x (@? i32)]) -> i32
+  (if-some (y x) (then (set! x (+ snap-cells 1)) (^ (sure x))) (else 0)))
+(= (snap-call) 23)
+(macro (snap-with name source value)
+  (if-some (name source) (then (set! source (+ snap-cells 1)) value) (else 0)))
+(func inline (snap-read [x (@? i32)]) -> i32 (snap-with y x (^ y)))
+(= (snap-call) 17)
+(macro (snap-with name source value)
+  (if-some (name (begin source))
+    (then (set! source (+ snap-cells 1)) value)
+    (else 0)))
+(= (snap-call) 17)
+(macro (snap-with name source value)
+  (if-some (name source) (then (set! name (+ snap-cells 1)) value) (else 0)))
+(= (snap-call) 17)
+(macro (snap-with name source value)
+  (if-some (name source)
+    (then (set! source (+ snap-cells 1)) (^ (sure source)))
+    (else 0)))
+(= (snap-call) 23)

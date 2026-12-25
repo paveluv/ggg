@@ -1914,6 +1914,7 @@
 (define (stays? w) (hashtable-ref *stays* w #f))
 
 (define (stays! n)
+  (hashtable-delete! *read-from* n)
   (let* ([w (node-wat n)]
          [w (if (and (seq? w) (pair? (cdr w)) (null? (cddr w)))
                 (cadr w)
@@ -2054,7 +2055,7 @@
 
 (define (set-of! w)
   (cond
-    ;; A constant parameter carries its index, including through an alias.
+    ;; A constant parameter carries its index.
     [(let ([n (number-named w)]) (and n (vector-ref n 1)))
      => (lambda (slot) ((vector-ref *inline-again* 4) slot))]
     [else
@@ -2327,6 +2328,8 @@
     [(_ (name form vars hint) body ...)
      (hashtable-set! *special* 'name (lambda (form vars hint) body ...))]))
 
+;; Each binder gets a fresh entry in vars. Its identity survives
+;; sharing or changing the WAT local used for its value.
 ;; Expands a form to a node. vars is the variables in scope, as
 ;; ((identifier wat-name . type) ...); hint is the type its place wants,
 ;; or #f, which only literals with no other clue use.
@@ -2345,13 +2348,24 @@
        (ex-pair form vars hint))]
     [else (schwa-error "~s is not a form" form)]))
 
+;; Remember a direct read by the binding it resolved to. A macro or a
+;; single-form begin can leave that same node.
+(define *read-from* (make-weak-eq-hashtable))
+
+(define (read-local wat type)
+  (if (number-named wat)
+      (borrowed-node wat type)
+      (make-node `(local.get ,wat) type)))
+
+(define (read-variable b)
+  (let ([n (read-local (cadr b) (cddr b))])
+    (when (place? (cddr b)) (hashtable-set! *read-from* n b))
+    n))
+
 (define (ex-id id vars)
   (let-values ([(what lib) (resolve id vars)])
     (cond
-      [(pair? what)
-       (if (number-named (cadr what))
-           (borrowed-node (cadr what) (cddr what))
-           (make-node `(local.get ,(cadr what)) (cddr what)))]
+      [(pair? what) (read-variable what)]
       [(konst? what)
        ;; a place, of one that is a buffer or data which says what it
        ;; holds, or is made of one
@@ -2921,8 +2935,8 @@
 ;;; is one parameter's.
 ;;;
 ;;; A parameter given a number can be folded into arithmetic and
-;;; branch tests. Its reads keep the identity of the parameter, even
-;;; through a narrowing alias. If the body writes it, earlier folds
+;;; branch tests. Its reads keep the identity of the parameter. A write
+;;; to that binding invalidates the decision. Earlier folds
 ;;; may already have discarded a branch. Give it a local and expand
 ;;; again. Each such retry removes one constant from consideration.
 ;;; Once the body is final, a number used often enough to make a
@@ -2939,16 +2953,11 @@
 ;;; reads are, and those that set it by its name: a read of `a` by its
 ;;; own name is `a` still.
 ;;;
-;;; So what goes by a variable alone never touches a read that is
-;;; known for whose it is: a parameter's mending leaves a let's reads
-;;; be. And that is right only if no let borrows what a parameter of
-;;; the function being written out has borrowed, so none does
-;;; (let-borrows?); nor does one borrow what is itself borrowed, a
-;;; let's variable or a number. A read of a let's variable that is an
-;;; operand makes the parameter that variable, by the same name, while
-;;; nothing has set the name or the variable under it since. The lets
-;;; around a call are none of its body's: the body names their
-;;; variables by its parameters alone.
+;;; A parameter's mending leaves marked reads alone. An ordinary let
+;;; cannot borrow its inline parameter's local directly. But a read
+;;; already marked for a let or a match can keep that identity through
+;;; another let. Record the immediate lender. Resolve the inner name
+;;; first, restoring the lender's marker unless a copy was needed.
 
 (define *inline-fns* (make-eq-hashtable))
 (define *written-out* (make-eq-hashtable)) ; used by the session
@@ -2997,7 +3006,7 @@
        (vector-set! r 2 #t)))
    *borrowings*))
 
-;; Whether a let's variable can borrow the variable that its value is:
+;; Whether a let can borrow an unmarked local directly:
 ;; the value is a read of one and no more, which is no other's read and
 ;; which no parameter of the function being written out has borrowed.
 (define (let-borrows? x)
@@ -3160,7 +3169,9 @@
       (let ([whose (and (pair? w) (number-name w))])
         (cond
           [(not (pair? w)) w]
-          [(eq? whose from) `(local.get ,to)]
+          [(eq? whose from)
+           ;; A snapshot of a borrowed variable may give back its read.
+           (if (number-named to) (number-read to) `(local.get ,to))]
           ;; as it is, for what it is known as (distance)
           [(eq? (car w) 'i32.const) w]
           ;; another's read stays the form that it is known by: what
@@ -3815,12 +3826,17 @@
                                             (place-or-none type)
                                             (nullable-of type)))))
              (let ([value (and init (co init type (id-name name)))])
-               (if (and value (let-borrows? value))
+               (if (and value
+                        (or (let-borrows? value)
+                            (and (eq? (car value) 'local.get)
+                                 (number-name value)
+                                 (hashtable-ref *read-from* init #f))))
                    ;; another variable's name and no more: it borrows
                    ;; that one
                    (let* ([w (gensym "variable")]
                           [read (list 'local.get (cadr value))]
-                          [r (vector w (cadr value) #f name type)])
+                          [from (or (number-name value) (cadr value))]
+                          [r (vector w from #f name type)])
                      (hashtable-set! *numbers* w (vector read #f))
                      (hashtable-set! *number-names* read w)
                      (set! *borrowings* (cons r *borrowings*))
@@ -3852,16 +3868,24 @@
            (stays! (make-seq stmts
                              (if (null? stmts) (materialize body hint) body)
                              hint)))]
-      [(vector-ref (car rs) 2)
+      [(or (vector-ref (car rs) 2) (number-named (vector-ref (car rs) 1)))
        (let* ([r (car rs)]
               [name (vector-ref r 0)]
-              [to (new-local! (vector-ref r 3) (vector-ref r 4))]
-              [copy `(local.set ,(set-of! to)
-                                (local.get ,(vector-ref r 1)))])
+              [from (vector-ref r 1)]
+              [changed (vector-ref r 2)]
+              [to (if changed
+                      (new-local! (vector-ref r 3) (vector-ref r 4))
+                      from)]
+              [copy (and changed
+                         `(local.set ,(set-of! to)
+                                     ,(if (number-named from)
+                                          (number-read from)
+                                          `(local.get ,from))))])
          (loop (cdr rs)
                (let from-it ([s stmts])
                  (if (eq? (car s) r)
-                     (cons copy (mend (cdr s) name to))
+                     (let ([more (mend (cdr s) name to)])
+                       (if copy (cons copy more) more))
                      (cons (car s) (from-it (cdr s)))))
                (make-node (mend (node-wat body) name to) (node-type body))))]
       [else (loop (cdr rs) (remq (car rs) stmts) body)])))
@@ -4006,15 +4030,71 @@
                             (else ,@(stmt-forms b "if")))
                        t)))))
 
-;; (if-some (name place) (then form ...) (else form ...)): the first
-;; branch if the place is one, with `name` for it there, a place that
-;; can't be none; and the second, if it has one, if the place is none.
-;; It costs what the test alone does. Where the place is a variable,
-;; `name` is that variable and no other: nothing is copied, and the
-;; variable is a place that can't be none by its own name too in the
-;; first branch, so that what it is set to there is one. Of anything
-;; else `name` is a new variable, set by the instruction that leaves
-;; the place for the test.
+;; Keys are the resolved bindings, compared by identity. A counter has
+;; no snapshot. A match has the binding whose value it tests, if it
+;; borrows that binding, and whether it needs a copy.
+(define *read-only* '())
+(define-record-type snapshot (fields source (mutable copy)))
+
+;; Follow execution order in the completed body, including the value
+;; before its store. Within a loop an earlier read may run again.
+(define (match-used-after-set? body mark local)
+  ;; 0 before a store, 1 after a store, 2 after a subsequent read.
+  (define (walk state w)
+    (cond
+      [(or (= state 2) (not (pair? w))) state]
+      [(and (= state 1) (eq? (number-name w) mark)) 2]
+      [(eq? (car w) 'if)
+       ;; Both arms start from the state after the test.
+       (let* ([args (if (eq? (caadr w) 'result) (cddr w) (cdr w))]
+              [in (walk state (car args))])
+         (max (walk in (cadr args)) (walk in (cddr args))))]
+      [else
+       (let ([out (fold-left walk state w)])
+         (cond
+           [(and (eq? (car w) 'loop) (> out 0) (> (reads-in w mark) 0)) 2]
+           [(and (memq (car w) '(local.set local.tee))
+                 (eq? (cadr w) local)) (max out 1)]
+           [else out]))]))
+  (= (walk 0 body) 2))
+
+;; A new match name denotes the value at the test. A simple local can
+;; lend that value until the source binding is assigned in the branch.
+;; Mark the test and the snapshot's reads so trim can combine any copy
+;; with the test. A constant parameter already retries on a write.
+;; A computed place is kept in a local as part of its test.
+(define (with-match n vars name type hint emit)
+  (let* ([read (node-wat n)]
+         [source (hashtable-ref *read-from* n #f)]
+         [b (and source
+                 (memq (car read) '(local.get i32.const i64.const)) source)]
+         [borrow (and b (eq? (car read) 'local.get)
+                      (not (assq b *read-only*)) b)]
+         [mark (and borrow (gensym "snapshot"))]
+         [wat (or mark (and b (cadr b)) (new-local! name type))]
+         [snapshot (make-snapshot borrow #f)])
+    (define (bind id t)
+      (let ([entry (cons* id wat t)])
+        (set! *read-only* (cons (cons entry snapshot) *read-only*))
+        (cons entry vars)))
+    (when mark
+      (hashtable-set! *numbers* mark (vector read #f)))
+    (let ([body (fluid-let ([*read-only* *read-only*])
+                  (emit b wat bind))])
+      (if mark
+          (let* ([copy (and (snapshot-copy snapshot)
+                            (match-used-after-set? (node-wat body) mark
+                                                   (cadr b)))]
+                 [to (if copy (new-local! (car b) (cddr b)) (cadr b))]
+                 [code (make-node (mend (node-wat body) mark to)
+                                  (node-type body))])
+            (if copy
+                (make-seq `((local.set ,(set-of! to) ,read)) code hint)
+                code))
+          body))))
+
+;; (if-some (name place) ...) binds the tested value in the first
+;; branch as a place that can't be none.
 (define (ex-if-some form vars hint)
   (unless (and (list? form) (<= 3 (length form) 4)
                (list? (cadr form)) (= (length (cadr form)) 2)
@@ -4022,26 +4102,18 @@
     (schwa-error "it is (if-some (name place) branch), or with a branch \
                   more"))
   (let* ([name (caadr form)]
-         [from (cadadr form)]
-         [b (and (id? from) (assq from vars))]
-         [n (materialize (ex from vars #f) #f)]
+         [n (materialize (ex (cadadr form) vars #f) #f)]
          [t (node-type n)])
     (unless (place? t)
       (schwa-error "if-some takes a place that may be none, and is given ~a"
                    (type-label t)))
     (let ([test (co (as-truth n "if-some") 'i32 "if-some")]
-          [sure (place-sure t)]
-          [rest (cddr form)])
-      (if b
-          (if-of test rest
-                 (cons* (cons* name (cadr b) sure)
-                        (cons* from (cadr b) sure)
-                        vars)
-                 vars hint)
-          (let ([wat-name (new-local! name sure)])
-            (if-of `(local.tee ,(set-of! wat-name) ,test) rest
-                   (cons (cons* name wat-name sure) vars)
-                   vars hint))))))
+          [sure (place-sure t)])
+      (with-match n vars name sure hint
+        (lambda (b wat bind)
+          (if-of (if b (node-wat (read-local wat t))
+                     `(local.tee ,(set-of! wat) ,test))
+                 (cddr form) (bind name sure) vars hint))))))
 
 ;;; -- blocks, and the jumps that leave them
 
@@ -5773,10 +5845,10 @@
           (begin
             (for-each
              (lambda (l t p)
+               (check-write! l vars)
                (unless (type-fits? t (cddr l))
                  (schwa-error "~s is ~a, and is given ~a" (id-name p)
-                              (type-label (cddr l)) (type-label t)))
-               (fits-names! l vars t vars))
+                              (type-label (cddr l)) (type-label t))))
              locals types places)
             (make-node `(%seq ,@(seq-forms init)
                               ,@(map (lambda (l)
@@ -5799,88 +5871,32 @@
                                   places keys)))
              'void))))))
 
-;;; A form that tests a variable and names what it found, if-some,
-;;; if-is or case-is, makes no variable: the name it gives is another
-;;; name of the same one, with a narrower type. The variable may have
-;;; older names, and those keep the types they had. So a value that a
-;;; variable is set to must be right for every name the variable has in
-;;; scope, and not only for the name that the set is written with.
+;; The destination scope of a jump is the loop head. A match it leaves
+;; cannot read the new value. A match enclosing that loop still can.
+(define (check-write! b scope)
+  (let ([entry (assq b *read-only*)])
+    (when entry
+      (if (cdr entry)
+          (schwa-error "~a is a read-only match. Bind a mutable copy with let"
+                       (id-name (car b)))
+          (schwa-error "~a is a for counter: (break) ends the loop, and a \
+                        while sets its own" (id-name (car b))))))
+  (when (place? (cddr b))
+    (for-each
+     (lambda (entry)
+       (let ([s (cdr entry)])
+         (when (and s (eq? b (snapshot-source s)) (memq (car entry) scope))
+           (snapshot-copy-set! s #t))))
+     *read-only*)))
 
-;; The first name of b's variable in `scope` that whoever wrote b's name
-;; can use in `vars`: no nearer variable has it too, it is not _, and no
-;; macro wrote it unless one wrote b's. b's own is one, and is the one
-;; where there is no other: b may be nearer than what `scope` begins with.
-(define (seen-name scope b vars)
-  (or (find (lambda (at)
-              (or (eq? at b)
-                  (and (eq? (cadr at) (cadr b))
-                       (eq? (assq (car at) vars) at)
-                       (not (named? (car at) '_))
-                       (or (not (ident? (car at))) (ident? (car b))))))
-            scope)
-      b))
-
-;; Checks that a value of type t, which variable b is to be set to, is
-;; of the type of every name that the variable has in `scope`. Only a
-;; place's type can be narrowed. `vars` is what there is in scope where
-;; the set is written.
-(define (fits-names! b scope t vars)
-  (when (memq b *counters*)
-    (schwa-error "~a is a for counter: (break) ends the loop, and a \
-                  while sets its own" (id-name (car b))))
-  (when (place? t)
-    (let each ([scope scope])
-      (unless (null? scope)
-        (let ([at (car scope)])
-          (unless (or (not (eq? (cadr at) (cadr b)))
-                      (type-fits? t (cddr at)))
-            ;; the names after it are those that were tested: a copy of
-            ;; what one of them names is a variable apart
-            (let ([seen (seen-name scope b vars)]
-                  [tested (seen-name (cdr scope) b vars)]
-                  [type (type-label (cddr at))])
-              (schwa-error "~a is ~a: what sets it must be one, and this is \
-                            an ~a. To set it, test a copy, \
-                            (let ([copy ~a]) ...)"
-                           (id-name (car b))
-                           (if (eq? seen b)
-                               (format "an ~a here" type)
-                               (format "~a here, an ~a" (id-name (car seen))
-                                       type))
-                           (type-label t)
-                           (id-name (car tested))))))
-        (each (cdr scope))))))
-
-;; Expands the value that a set gives variable b, and returns the form
-;; that leaves it. `scope` is the names there are where the set leads:
-;; those around the set, or of a jump back to a loop, those where the
-;; loop begins, as the jump leaves the forms that gave more.
 (define (ex-given b value vars scope who)
+  (check-write! b scope)
   (let ([n (ex value vars (cddr b))])
     (unsaid-given! who (cddr b) (node-type n) value vars)
     (when (and (narrower? (cddr b) (node-type n)) (unsaid? b))
       (schwa-error "~a wants ~a, has ~a~a" who (cddr b) (node-type n)
                    (unsaid-text b (cddr b) (node-type n))))
-    (maybe-given! who b vars (node-type n))
-    (let ([w (co n (cddr b) who)])
-      (fits-names! b scope (node-type n) vars)
-      w)))
-
-;; Refuses what may be none, of a type t, for a name of a variable that
-;; is a place in there as a test found: says so, and which variable.
-(define (maybe-given! who b vars t)
-  (when (and (place? t) (place-maybe? t) (eq? (cddr b) (place-sure t)))
-    (let ([of (find (lambda (v) (and (eq? (cadr v) (cadr b))
-                                     (eq? (cddr v) t)))
-                    vars)])
-      (when of
-        (let* ([name (id-name (car of))] [same? (eq? name who)])
-          (schwa-error "~a wants ~a, has ~a: a test found ~a to be a place \
-                        here~a, and (while-some (~a ~a step) ...) goes on \
-                        until there is none"
-                       who (type-label (place-sure t)) (type-label t) name
-                       (if same? "" (format ", and ~a is that variable" who))
-                       (if same? 'x who) name))))))
+    (co n (cddr b) who)))
 
 ;; Sets a variable or a global by its name.
 (define (ex-set-name place value vars)
@@ -6201,14 +6217,13 @@
 
 ;; Give the for body's name to the loop's variable, read-only. Its
 ;; step is outside the body and sets the variable by its other name.
-(define *counters* '())
 (define-special (for-turn form vars hint)
   (for-word! (car form))
   (let ([b (and (>= (length form) 3) (assq (caddr form) vars))])
     (unless (and b (id? (cadr form)) (int-type? (cddr b)))
       (schwa-error "for: a counter needs a name and an integer variable"))
     (let ([c (cons (cadr form) (cdr b))])
-      (fluid-let ([*counters* (cons c *counters*)])
+      (fluid-let ([*read-only* (cons (cons c #f) *read-only*)])
         (ex-body (cdddr form) (cons c vars) hint)))))
 
 ;; (unroll (i from to) form ...) writes the forms out once for each i
@@ -6491,15 +6506,8 @@
                   one
                   `(i32.or ,one ,(test (cdr numbers) #f)))))))))
 
-;; (if-is (name kind place) (then form ...) (else form ...)): the first
-;; branch if the place is of the kind, with `name` for it there, a
-;; place of the kind; and the second, if it has one, if it is not. A
-;; place that may be none is of no kind where it is none. It costs
-;; what the test alone does. Where the place is a variable,
-;; `name` is that variable and no other, and the variable is a place of
-;; the kind by its own name too in the first branch, as with if-some.
-;; Of anything else `name` is a new variable, which the place is put in
-;; before it is asked.
+;; (if-is (name kind place) ...) binds a read-only snapshot of the
+;; tested place in its first branch. A place that is none has no kind.
 (define (ex-if-is form vars hint)
   (unless (and (list? form) (<= 3 (length form) 4)
                (list? (cadr form)) (= (length (cadr form)) 3)
@@ -6508,48 +6516,30 @@
                   more"))
   (let* ([name (caadr form)]
          [kind (kind-named (cadr (cadr form)) "if-is")]
-         [from (caddr (cadr form))]
          [family (family-of kind)]
-         [b (and (id? from) (assq from vars))]
          [since *set-clock*]
-         [n (asked-of "if-is" family kind
-                      (materialize (ex from vars #f) #f))]
+         [arg (materialize (ex (caddr (cadr form)) vars #f) #f)]
+         [n (asked-of "if-is" family kind arg)]
          [narrow (at-type kind #f)]
          [maybe? (place-maybe? (node-type n))]
          [rest (cddr form)])
-    (cond
-      [b
-       (if-of (if maybe?
-                  (none-or-kind "if-is" family kind (node-wat n)
-                                (materialize (ex from vars #f) #f) since)
-                  (kind-test "if-is" kind (kind-number family n since)))
-              rest
-              (cons* (cons* name (cadr b) narrow)
-                     (cons* from (cadr b) narrow)
-                     vars)
-              vars hint)]
-      ;; a place that may be none is kept as it is tested for one
-      [maybe?
-       (let* ([wat (new-local! name narrow)]
-              [first `(local.tee ,(set-of! wat) ,(node-wat n))]
-              [test (none-or-kind "if-is" family kind first
-                                  (make-node `(local.get ,wat)
-                                             (at-type family #f))
-                                  *set-clock*)])
-         (if-of test rest (cons (cons* name wat narrow) vars) vars hint))]
-      [else
-       (let* ([wat (new-local! name narrow)]
-              [set `(local.set ,(set-of! wat) ,(node-wat n))]
-              [since *set-clock*]
-              [test (kind-test
-                     "if-is" kind
-                     (kind-number family
-                                  (make-node `(local.get ,wat)
-                                             (at-type family #f))
-                                  since))]
-              [node (if-of test rest (cons (cons* name wat narrow) vars)
-                           vars hint)])
-         (make-node `(%seq ,set ,@(seq-forms node)) (node-type node)))])))
+    (with-match arg vars name narrow hint
+      (lambda (b wat bind)
+        (let* ([kept (and (not b) (set-of! wat))]
+               [read (read-local wat (at-type family #f))]
+               [clock (if b since *set-clock*)]
+               [test (if maybe?
+                         (none-or-kind
+                          "if-is" family kind
+                          (if b (node-wat (read-local wat (node-type n)))
+                              `(local.tee ,kept ,(node-wat n)))
+                          read clock)
+                         (kind-test "if-is" kind
+                                    (kind-number family read clock)))]
+               [body (if-of test rest (bind name narrow) vars hint)])
+          (if (and kept (not maybe?))
+              (make-seq `((local.set ,kept ,(node-wat n))) body hint)
+              body))))))
 
 ;; (sure-is kind place) is a place of a family as a place of one of its
 ;; kinds: said by whoever writes it, and nothing is looked at, nor
@@ -6568,9 +6558,7 @@
 ;; (_ kind kind ...), with no name. With no else it has a clause for
 ;; every kind of the family, and its last clause is then what is left
 ;; when the others are not it: the sum says that the number is one of
-;; theirs. Where the place is a variable, a clause's name is that
-;; variable, which is of the kind by its own name too there, as with
-;; if-some.
+;; theirs. Each named arm gets its own binding of the same snapshot.
 (define (ex-case-is form vars hint)
   (unless (and (list? form) (>= (length form) 3))
     (schwa-error "it is (case-is place [(name kind) form ...] ...)"))
@@ -6626,68 +6614,50 @@
                          (said-all (map (lambda (k)
                                           (layout-def-name (car k)))
                                         lacks))))))
-      (let* ([b (and (id? from) (assq from vars))]
-             [wide (at-type family #f)]
-             [n (asked-of "case-is" family #f
-                          (materialize (ex from vars #f) #f))]
-             [maybe? (place-maybe? (node-type n))]
-             [_ (when (and maybe? (not other))
-                  (schwa-error "case-is: ~a may be none, which is of no \
-                                kind: an else is for that"
-                               (type-label (node-type n))))]
-             ;; the place in a variable: its own, or one made for it
-             [wat (if b (cadr b) (new-local! 'case-is (node-type n)))]
-             ;; one that may be none is kept as it is tested for one
-             [first (cond [(not maybe?) #f]
-                          [b (node-wat n)]
-                          [else `(local.tee ,(set-of! wat) ,(node-wat n))])]
-             [before (if (or b maybe?)
-                         '()
-                         `((local.set ,(set-of! wat) ,(node-wat n))))]
-             [since *set-clock*]
-             [number (kind-number
-                      family
-                      (cond [(not b) (make-node `(local.get ,wat) wide)]
-                            [maybe? (materialize (ex from vars #f) #f)]
-                            [else n])
-                      since)]
-             ;; none has a number that is no kind's, and goes to else
-             [index (if maybe?
-                        (make-node
-                         `(if (result i32) ,first
-                              (then ,(co number 'i32 "case-is"))
-                              (else (i32.const ,(none-number family))))
-                         'i32)
-                        number)]
-             [keys (map (lambda (ks) (apply append (map kind-numbers ks)))
-                        kinds)]
-             [arms (map (lambda (c ks)
-                          (cons
-                           (if (named? (caar c) '_)
-                               vars
-                               (let ([narrow (at-type (car ks) #f)])
-                                 (if b
-                                     (cons* (cons* (caar c) wat narrow)
-                                            (cons* from wat narrow)
-                                            vars)
-                                     (cons (cons* (caar c) wat narrow)
-                                           vars))))
-                           (cdr c)))
-                        clauses kinds)]
-             ;; with no else the last clause is what is left: the
-             ;; number is one of the kinds', by the sum's word, and is
-             ;; not asked whether it is the last one's
-             [node (if other
-                       (case-of index keys arms (cons vars (cdr other))
-                                hint)
-                       (let ([most (- (length arms) 1)])
-                         (case-of index (list-head keys most)
-                                  (list-head arms most)
-                                  (list-ref arms most) hint)))])
-        (if (null? before)
-            node
-            (make-node `(%seq ,@before ,@(seq-forms node))
-                       (node-type node)))))))
+      (let* ([wide (at-type family #f)]
+             [arg (materialize (ex from vars #f) #f)]
+             [n (asked-of "case-is" family #f arg)]
+             [maybe? (place-maybe? (node-type n))])
+        (when (and maybe? (not other))
+          (schwa-error "case-is: ~a may be none, which is of no kind: an \
+                        else is for that" (type-label (node-type n))))
+        (with-match arg vars 'case-is (node-type n) hint
+          (lambda (b wat bind)
+            (let* ([kept (and (not b) (set-of! wat))]
+                   [read (read-local wat wide)]
+                   [number (kind-number family read *set-clock*)]
+                   [index (if maybe?
+                              (let ([test
+                                     (if b (node-wat (read-local wat wide))
+                                         `(local.tee ,kept ,(node-wat n)))])
+                                (make-node
+                                 `(if (result i32) ,test
+                                      (then ,(co number 'i32 "case-is"))
+                                      (else (i32.const ,(none-number family))))
+                                 'i32))
+                              number)]
+                   [keys (map (lambda (ks)
+                                (apply append (map kind-numbers ks)))
+                              kinds)]
+                   [arms (map (lambda (c ks)
+                                (let ([id (caar c)])
+                                  (cons
+                                   (if (named? id '_)
+                                       vars
+                                       (bind id (at-type (car ks) #f)))
+                                   (cdr c))))
+                              clauses kinds)]
+                   ;; With no else the last kind is what is left.
+                   [body (if other
+                             (case-of index keys arms (cons vars (cdr other))
+                                      hint)
+                             (let ([most (- (length arms) 1)])
+                               (case-of index (list-head keys most)
+                                        (list-head arms most)
+                                        (list-ref arms most) hint)))])
+              (if (and kept (not maybe?))
+                  (make-seq `((local.set ,kept ,(node-wat n))) body hint)
+                  body))))))))
 
 ;; A number that is no kind's of a family: one less than the least of
 ;; theirs, as an i32 has it. A place that may be none has it in a
