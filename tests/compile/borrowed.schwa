@@ -468,3 +468,9 @@
 (expose "out-and-in" out-and-in)
 (expose "chooses" chooses)
 (expose "after" after)
+
+;; No temporary is needed for a local update.
+(func (bump [n i32]) -> i32 (inc! n) n)
+(func (bump-by-hand [n i32]) -> i32 (set! n (+ n 1)) n)
+(expose "bump" bump)
+(expose "bump-by-hand" bump-by-hand)
