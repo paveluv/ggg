@@ -62,7 +62,14 @@
   [written i32]                         ; how it was written, for a
                                         ; message: 0 a number, 1 a
                                         ; character, 2 a truth
-  [value i64])
+  [apart i64])                          ; its value, with one bit of it
+                                        ; turned (whole-apart)
+
+;; A whole number is kept as one that is no address: a session looks for
+;; places in what its compiler made (sweep.schwa), and takes a number
+;; that could be one for one. A size, or a color, could be; with this
+;; bit turned, only one past a gigabyte could.
+(const whole-apart #x40000000)
 
 (layout form-flo (sub form) [pad i32] [value f64])
 
@@ -130,18 +137,21 @@
   ...)
 
 (form-of kind-int form-whole
-  (form-whole-new [written i32 form-written] [value i64 form-int-value]))
+  (form-whole-new [written i32 form-written] [apart i64 form-apart]))
+
+(func inline (form-int-value [f (@? form)]) -> i64
+  (bit-xor (form-apart f) whole-apart))
 
 (func (form-int [fs (@ forms)] [value i64]) -> (@ form-whole)
-  (form-whole-new fs 0 value))
+  (form-whole-new fs 0 (bit-xor value whole-apart)))
 
 ;; Returns a whole number that was written as a character, #\a, or as a
 ;; truth, #t: the number it is, which a message writes as it was.
 (func (form-char [fs (@ forms)] [value i64]) -> (@ form-whole)
-  (form-whole-new fs 1 value))
+  (form-whole-new fs 1 (bit-xor value whole-apart)))
 
 (func (form-truth [fs (@ forms)] [value i64]) -> (@ form-whole)
-  (form-whole-new fs 2 value))
+  (form-whole-new fs 2 (bit-xor value whole-apart)))
 
 (form-of kind-float form-flo
   (form-float [value f64 form-float-value]))
@@ -275,7 +285,7 @@
 (func (form-dump! [fs (@ forms)] [out (@ (vec u8))] [f (@? form)])
   (case-is f
     [(_ form-sym form-id) (text-str! out (form-name fs f))]
-    [(n form-whole) (text-int! out (form-whole.value n))]
+    [(n form-whole) (text-int! out (form-int-value n))]
     ;; a float's bits, and the float as it is written
     [(x form-flo)
      (text-str! out "#f")
@@ -323,14 +333,14 @@
      (case (form-whole.written n)
        [(1)
         (text-str! out "#\\")
-        (case (i32 (form-whole.value n))
+        (case (i32 (form-int-value n))
           [(32) (text-str! out "space")]
           [(10) (text-str! out "newline")]
           [(9) (text-str! out "tab")]
           [(0) (text-str! out "nul")]
-          [else (text-byte! out (i32 (form-whole.value n)))])]
-       [(2) (text-str! out (if (= (form-whole.value n) 0) "#f" "#t"))]
-       [else (text-int! out (form-whole.value n))])]
+          [else (text-byte! out (i32 (form-int-value n)))])]
+       [(2) (text-str! out (if (= (form-int-value n) 0) "#f" "#t"))]
+       [else (text-int! out (form-int-value n))])]
     [(x form-flo) (float-text! (forms.who fs) out (form-flo.value x))]
     [(s form-text) (write-string out (form-text.str s))]
     [(p form-pair)
@@ -357,7 +367,7 @@
   (case-is a
     [(s form-sym) (= (form-sym.atom s) (form-sym.atom (sure-is form-sym b)))]
     [(n form-whole)
-     (= (form-whole.value n) (form-whole.value (sure-is form-whole b)))]
+     (= (form-int-value n) (form-int-value b))]
     [(x form-flo)
      (= (i64.reinterpret_f64 (form-flo.value x))
         (i64.reinterpret_f64 (form-flo.value (sure-is form-flo b))))]

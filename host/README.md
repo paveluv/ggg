@@ -130,11 +130,22 @@ reads its own (`(ggg args)`: `arg-count`, `arg`).
 
 An app that runs threads needs a page that is isolated from other
 sites. Where the server does not say so, the page has a worker add the
-headers (`web/isolate.js`) and loads itself again. Such a page also
-has a finer clock: `performance.now()`, and so `host-now`, step by
-5 µs in Chromium, where a page that is not isolated has 100. A page is
-heard
+headers (`isolate.js`, above both the pages and the threads' files, as
+it reaches no further than its folder) and loads itself again. Such a
+page also has a finer clock: `performance.now()`, and so `host-now`,
+steps by 5 µs in Chromium, where a page that is not isolated has 100. A
+page is heard
 only once a key or a button has gone down: that is the browser's rule.
+
+Chromium puts every page's GPU work, and the screen's own, through one
+thread of its GPU process, where one that waits makes every page on
+the screen miss a frame: so the host asks it for as little as it can.
+A frame the same as the last, when nothing else that is drawn has
+changed, is not drawn again, and the canvas goes on showing the last.
+A frame is timed only if the app asked how long one took
+(`(gpu-took)`), and otherwise one in 30: being told when the GPU has
+done one costs that thread a turn of its own. Tailwind alone, on an
+NVIDIA GPU, takes 125 of its turns a second, where it took 183.
 
 **To step through a module in the browser's debugger**, build it with
 its variables' names, which a module leaves out unless it is asked:
@@ -1279,7 +1290,9 @@ not yet, so an app with more than 2 GB of memory would fail there.
   those names, if it has. How long a frame took to
   make (`took`) is the host's to measure, and -1 from one that can't:
   the wait for the screen is not in it, so the GPU's work is to be
-  known done apart from the frame's being shown.
+  known done apart from the frame's being shown. A host may time only
+  some frames, where that costs; it times the one after each that the
+  app asked in.
 - A session gives its layer shaders again as it runs, those that are
   new or another (the console's pane). One that draws, given in place
   of one that draws, takes over at the next frame or pass that the
@@ -1288,6 +1301,17 @@ not yet, so an app with more than 2 GB of memory would fail there.
   by it as often as the screen is, while the new one may ask for a
   memory that the module binds only as it draws anew. So a frame that
   the session made before it gave the shaders is not drawn either.
+  What the session asks of the GPU after it gave a shader is done with
+  that shader, in the order it was asked: a pass or a run that a
+  statement does once is not done again, as a frame is. If the GPU
+  refuses the text, it is done with the shader there was. A host that
+  makes a shader at once, as the hosts in C do, has nothing to do for
+  this. In JavaScript the GPU answers later, so `js/ggg.js` holds what
+  the layer's module asks, and what its frames bring, until the answer
+  comes, and draws the layer as it was meanwhile. In a browser that is
+  about 5 ms for a small shader and 25 ms for the one that draws
+  records. In the window under Node it is up to 0.1 s, since its
+  package asks for the GPU's answers ten times a second.
   `js/ggg.js` and `js/ggg-app.js`, and `c/session.c` with each GPU's
   files, do so.
 - `ggg/shell.schwa`: what the host calls: `resize`, `init`, `frame`,
@@ -1298,6 +1322,56 @@ not yet, so an app with more than 2 GB of memory would fail there.
   nothing was (From a key to the screen, above). `js/ggg.js` does it
   for a host in JavaScript, which tells it when each key and pointer
   happened; `c/window.c` for one in C, with `gpu_shown` of each GPU.
+- How the apps that the host runs draw (`ggg/watch.schwa`, the group
+  "watch"), for an app that watches them, as Monitor does: `read`
+  writes all that the host tells at a place of the module's, laid out
+  as the library says, where it fits, and says how big it is either
+  way, or 0 when nothing is new since it last wrote it. The first call
+  has the host begin. Of each app, half a second at a time, for two
+  minutes: when each frame began, and so those the screen's refresh
+  says were missed; how long each frame took to be given to the GPU,
+  and to be done by it, of those timed; the frames not drawn again;
+  the input's latency; and the memory. `js/ggg-watch.js` does it for a
+  browser's pages, a desktop's and one that runs an app alone, which
+  tell each other of their apps by a `BroadcastChannel`. The host in C
+  and the window under Node tell nothing yet: the function returns 0.
+- The windows of a desktop's apps (`ggg/windows.schwa`, the group
+  "windows"), for the app that is the desktop alone. `show` is a table
+  of the windows, from the lowest to the top one, and which has the
+  keys, and the host does as it says. A row says where a window is, how
+  high its bar is, whether it is put away, and how it is framed: its
+  edge, its corners and its shadow. `keep` is the keys that no app is
+  told of; `open` is an app opened for a window, whose number is its
+  argument; `close` and `stop` are of one window; and `full-screen`
+  takes the whole screen for the desktop, or gives it back. The host
+  calls `windows-opened`, with the window that it was opened for and,
+  as a pasted text, its app's name, and `windows-closed`, also for those
+  there were before the desktop first said a table; `windows-told`, for
+  how a window draws, when that changes; `windows-pointer`, for a
+  window's bar and edges, and for a button that goes down inside;
+  `windows-key`; and `windows-full-screen-left`. What an app is told
+  goes to it straight, by the last table, so that it waits for no other
+  app. While the desktop can't be told, the host sees to the windows
+  itself, with bars of its own.
+- What a desktop draws beside its frame (`ggg/faces.schwa`, the same
+  group's `face`): a picture for a canvas that the host puts on the
+  screen, made of records and extras as a frame is, and drawn by the
+  same shader over nothing. A window's number is the face of its bar,
+  which moves with the window, and numbers from -3 down are faces of the
+  desktop's own, with rows in the table of windows. The desktop says
+  every face again at each frame, and the host draws those that changed.
+  `js/ggg.js` draws them, and `web/desktop.js` has their canvases;
+  another host has no windows, and the functions do nothing.
+- The sessions of a desktop's windows (`ggg/sessions.schwa`, the group
+  "sessions"), for an app that is a console of one. `join` has the app
+  told of a session, first of the last lines that were said of it;
+  `ask` asks the compiler something of it, a statement or a list of
+  what it has, and is answered later, in order; `stop` breaks off what
+  it runs. The host calls `sessions-said`, `sessions-answered`,
+  `sessions-changed` and `sessions-ended`, each text written where
+  `shell-room` says, as a paste is. A statement is answered once that
+  session has run it. `web/desktop.js` does it;
+  another host has no such sessions, and the functions do nothing.
 - `ggg/sound.schwa`: a second instance of the module, in the thread
   that the sound device calls: `sound-room` for records, a record at
   a time, as the game sent each; `sound-fill` for frames. A module
@@ -1305,7 +1379,23 @@ not yet, so an app with more than 2 GB of memory would fail there.
   nothing to a host.
 - `ggg/thread.schwa`: an instance for each thread, on one memory. The
   program in C runs each in a thread of the system's, with a stack of
-  8 MB.
+  8 MB. A session's thread has an instance of each of its pieces, those
+  that come later too, and `end` (`threads-end!` in schwa) ends those
+  that were started with one function. What a host does so that every
+  thread has a piece before anything calls it, and to put right what a
+  stop or a trap left half done, is at the head of `js/ggg-thread.js`.
+  The code of the libraries that it calls for that, `lock-broken-off`,
+  `thread-broken-off`, `pool-broken-off` and `pool-rouse`, it finds
+  among the pieces by name, and leaves out where a session has none.
+- A session's compiler names the pieces that nothing needs any more, in
+  a line `forget` with their numbers: a host counts the `piece` lines
+  as they come, the first being 1. It is about the pieces that a host
+  keeps to give to a session or a thread that begins later. A host that
+  lets go of them has a session that can go on without end
+  (`js/ggg-session.js`); one that doesn't know the line may ignore it.
+  The program in C ignores it: its console is one session with no
+  others below it, and wasmtime frees the instances of a store only
+  with the store. So the console in C still grows with every statement.
 - The network, `ggg/host.schwa`'s group "net", and `host` `random`
   (NETWORK.md): a name looked up, a connection begun, bytes handed on
   and taken as the system has them, a connection ended, a sleep until

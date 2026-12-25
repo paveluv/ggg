@@ -108,7 +108,10 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
   on the screen, and to be given to it, since they were last asked
   (host/README.md, From a key to the screen); 0 where a host can't tell,
   or nothing was.
-- **Globals** are set only by their own library's code.
+- **Globals** are set only by their own library's code. In a session
+  below the one whose global it is, code may set it too, and sets a copy
+  of that session's own ([tools.md](tools.md), "A session at the
+  terminal").
 
 An app's entry points are hooks of `ggg/shell`. Each does nothing until
 the app gives it a body, `(impl (app-draw [w f32] [h f32]) ...)`:

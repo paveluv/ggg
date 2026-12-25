@@ -1,0 +1,272 @@
+;;; tests/tree.schwa — sessions below a session, and tests/tree.txt what
+;;; they must answer (tools/repl.mjs). A line that begins with a colon
+;;; makes a session below the one typed for (:child), says which one is
+;;; typed for (:use), or ends one (:end). Each session has a memory and
+;;; a table of its own; it has its own names and those of the sessions
+;;; above it, and no other's.
+
+;; the first session, and one below it, which has its names
+(func (twice [x i32]) -> i32 (* 2 x))
+(var count i32 0)
+(const step 10)
+(signature (un [n i32]) -> i32)
+:child
+(func (four [x i32]) -> i32 (twice (twice x)))
+(func (stepped [x i32]) -> i32 (+ x step))
+(four 3)
+(stepped 1)
+
+;; a variable of the session above is the child's own: it begins as
+;; the first value, and what one session sets the other doesn't see
+(set! count 5)
+count
+:use 0
+count
+(set! count 7)
+:use 1
+count
+
+;; the first session doesn't have the child's names
+:use 0
+(four 3)
+
+;; what is defined again above is what is called below from then on,
+;; and what was made of it there is made again
+(func (twice [x i32]) -> i32 (* 3 x))
+(const step 20)
+:use 1
+(four 3)
+(stepped 1)
+
+;; a name means one thing in all the sessions below the one that has
+;; it: a child can't define it again, and a session can't define, or
+;; import, a name that a session below it has
+(func (twice [x i32]) -> i32 x)
+(func (count [x i32]) -> i32 x)
+(func (row-of [n i32]) -> i32 n)
+:use 0
+(func (row-of [n i32]) -> i32 n)
+(import (ggg heap) (ggg vec))
+
+;; what no longer builds below is said, with which session, and the
+;; statement is refused: the sessions are as they were
+(func (twice [x i32] [y i32]) -> i32 x)
+(twice 4)
+:use 1
+(four 3)
+
+;; a sibling has the names above it, and none of the other's
+:use 0
+;; one that is refused, for a mistake inside a file, leaves nothing of
+;; what it loaded: it is refused again for the same, and no other session
+;; has the first library's names
+:child (tests fixtures beside) (tests fixtures mistaken)
+(beside-one)
+:child (tests fixtures mistaken)
+
+:child (tests fixtures caller)
+(four 3)
+(func (four [x i32]) -> i32 (+ x 4))
+(four 3)
+(call-twice 3)
+:use 1
+(call-twice 3)
+
+;; data and the places of functions are laid out for all the sessions
+;; at once: a string that one has first, and a library's function whose
+;; value one takes first, are the others' as they come to them
+:use 2
+(func (words) -> i32 (str-len "words of a session's"))
+(words)
+(func (via [f un] [n i32]) -> i32 (un f n))
+(via (function un call-twice) 5)
+:use 1
+(import (tests fixtures caller))
+(func (also) -> i32 (str-len "words of a session's"))
+(also)
+(un (function un call-twice) 6)
+
+;; a hook's body is the nearest one up the tree: a session below
+;; another gives a library's hook a body of its own, which the sessions
+;; below it have too; the first session's reaches the sessions that
+;; gave none, and not those that gave one
+(impl (on-call [n i32]) -> i32 (* n 10))
+(call-twice 3)
+(hook (on-step [n i32]) -> i32)
+(impl (on-step [n i32]) -> i32 (+ n 1))
+(on-step 1)
+:use 0
+(import (tests fixtures caller))
+(impl (on-call [n i32]) -> i32 (+ n 1))
+(call-twice 3)
+:use 2
+(call-twice 3)
+(via (function un call-twice) 5)
+:use 1
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (* n 100))
+(call-twice 3)
+(on-call 5)
+(impl (on-call [n i32]) -> i32 (* n 100))
+
+;; a body that is refused leaves the hook as it was in the session
+:use 2
+(impl (on-call [n i32]) -> i32 (nothing n))
+(impl (on-call [n i64]) -> i32 1)
+(on-call 2)
+(call-twice 3)
+
+;; a session below a session below: it has the names of both, and is
+;; built again with what changes in either
+:use 1
+:child
+(func (eight [x i32]) -> i32 (four (four x)))
+(eight 1)
+:use 0
+(func (twice [x i32]) -> i32 (+ x x))
+:use 3
+(eight 1)
+:use 1
+(func (four [x i32]) -> i32 (* x 5))
+:use 3
+(eight 1)
+
+;; and has the body of the session above it, or one of its own, which
+;; the one above doesn't reach
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (- n 1))
+(call-twice 3)
+:use 1
+(call-twice 3)
+(impl (on-call [n i32]) -> i32 (* n 2))
+(call-twice 3)
+:use 3
+(call-twice 3)
+:use 0
+(impl (on-call [n i32]) -> i32 (+ n 2))
+(call-twice 3)
+:use 2
+(call-twice 3)
+:use 1
+(call-twice 3)
+:use 3
+(call-twice 3)
+
+;; what is written out where it is called is written again below
+:use 0
+(func inline (sq [x i32]) -> i32 (* x x))
+:use 1
+(func (sq4 [x i32]) -> i32 (sq (four x)))
+(sq4 1)
+:use 0
+(func inline (sq [x i32]) -> i32 (* x x x))
+:use 1
+(sq4 1)
+
+;; a statement that builds again in one session below and not in
+;; another is refused in both: the one that built is as it was too
+:use 0
+(const n 3)
+:use 1
+(const m (+ n n))
+m
+:use 2
+(func (n2) -> i32 (* n 1))
+(n2)
+:use 0
+(const n 1.5)
+:use 1
+m
+(func (m2) -> i32 (+ m 1))
+(m2)
+
+;; what a session only imports, one below it has on loan: a name of its
+;; own takes its place, for it and those below it, and what was made of
+;; the loan is built again; or the statement is refused, and it is on
+;; loan as before. What it imports itself is no loan
+:use 0
+(import (only (ggg text) text-size text-of text-byte!))
+:use 2
+(func (empty) -> i32 (text-size (text-of none)))
+(func (emptier) -> i32 (- (empty) 1))
+(empty)
+(func (text-size [n i32]) -> i32 n)
+(empty)
+(import (ggg vec))
+;; made of both of these, and as it was after a mistake
+(begin (func (text-size [t (@ (vec u8))]) -> i32 50)
+       (func (text-of [n i32]) -> i32 n)
+       (func (wrong) -> i32 1.5))
+(const right 1)
+(empty)
+(func (text-size [t (@ (vec u8))]) -> i32 50)
+(empty)
+(emptier)
+:child
+(func (fuller) -> i32 (+ (text-size (text-of none)) (empty)))
+(fuller)
+(func (text-size [n i32]) -> i32 n)
+(import (only (ggg text) text-size))
+(import (only (ggg text) text-of))
+:use 2
+(func (text-of [a i32]) -> (@? (vec u8)) none)
+(func (text-byte! [n i32]) -> i32 (+ n 1))
+(text-byte! 1)
+:use 0
+(text-size (text-of none))
+:use 4
+(text-byte! 2)
+:end 4
+
+;; a statement that is refused at a piece after its first, here for the
+;; memory that a variable's first value needs, has given nothing: what
+;; its first piece carried, data and strings, is given again with what
+;; asks for it next, in every session, and a hook's body is what it was
+:use 0
+(import (ggg heap))
+(buffer vast i32 5000000)
+(data odds i32 11 13 17)
+(hook (told [n i32]) -> i32 0)
+(impl (told [n i32]) -> i32 (+ n 1))
+(begin (func (odd [n i32]) -> i32 (i32.load (+ odds n)))
+       (func (named) -> (@ str) "a string of this one")
+       (impl (told [n i32]) -> i32 (+ n (odd 1)))
+       (impl (on-call [n i32]) -> i32 (odd n))
+       (var from i32 (i32 vast)))
+(told 1)
+(on-call 1)
+(call_ref un (ref.func un on-call) 1)
+(str-len "a string of this one")
+(i32.load (+ odds 2))
+:use 2
+(str-len "a string of this one")
+(i32.load (+ odds 1))
+(told 1)
+(begin (func (named) -> (@ str) "a string of its own")
+       (var from i32 (i32 vast)))
+(func (named) -> (@ str) "a string of its own")
+(str-len (named))
+(+ (i32 vast) (str-len "and one that is only run"))
+(str-len "and one that is only run")
+:use 0
+(str-len "a string of its own")
+(str-len "and one that is only run")
+;; and a library's function whose value the first that was refused took
+;; is in its place in the table, which the second's first piece had
+(+ (un (function un frame-alloc) 8) (i32 vast))
+(begin (func (nothing) -> i32 0) (var from i32 (i32 vast)))
+(> (un (function un frame-alloc) 8) 0)
+:use 2
+(> (un (function un frame-alloc) 8) 0)
+
+;; a session ends with those below it; statements are then for the one
+;; above, and the ended are none
+:end 1
+(twice 5)
+:use 3
+:use 2
+(four 3)
+:end 0
+:end 9
+:use 9
+:what

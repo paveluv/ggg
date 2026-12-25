@@ -1,0 +1,152 @@
+;;; desktop/checks.schwa — what there is to try of the desktop, a check
+;;; at a time: what to do, and what should then be seen. It is an app
+;;; like any other, opened from the launcher into a window, which is one
+;;; more window to try things with.
+;;;
+;;; Return, or the button, is the next check, and Backspace the one
+;;; before.
+
+(module (desktop checks)
+  (import (ggg base) (ggg gfx) (ggg shell) (ggg ui kit) (ggg ui themes)
+          (ggg ui controls)))
+
+(layout chk-row [about (@ str)] [do (@ str)] [see (@ str)])
+
+(data chk-rows i32
+  "The launcher"
+  "Press F1."
+  "A panel opens over everything, with a field, and every app under it. \
+The first app is lit."
+
+  "The launcher"
+  "With the launcher open, type fi, and press Return."
+  "As you type, only the apps stay that have it in their names, or in what \
+is said of them; Fireflies is the first. Return closes the launcher. The \
+game opens in a window over the others, and has a button in the taskbar."
+
+  "The launcher"
+  "Press F1, press Down twice and Up once, then press Escape."
+  "The light goes from app to app. Escape closes the launcher, and nothing \
+was opened."
+
+  "A window's bar"
+  "Drag a window by its bar, fast and in circles."
+  "The bar and the picture under it move as one, right under the pointer. \
+The window comes over the others, and its edge takes the theme's accent."
+
+  "A window's bar"
+  "Rest the pointer on each button of a bar in turn, for a second."
+  "A tip under each says what it does, and by which key. It is gone as the \
+pointer leaves."
+
+  "A window's bar"
+  "Click a bar twice, quickly. Then do it once more."
+  "The window fills the desktop, down to the taskbar, with no round corners. \
+Then it is back where it was."
+
+  "A window's edges"
+  "Drag the right edge of a window, and then its lower left corner."
+  "The window is made bigger and smaller there, and the edges across from \
+them stay still. The buttons stay at the end of the bar."
+
+  "Stopping an app"
+  "Click the square on the bar of Fireflies, wait, and click it again."
+  "The game stands still, its bar says stopped, and the square is a triangle. \
+The second click has the game go on."
+
+  "The taskbar"
+  "Click the dash on a window's bar. Then click its name in the taskbar."
+  "The window goes away, and its name in the taskbar is dim with no line \
+under it. The second click has it back, over the others."
+
+  "The taskbar"
+  "Click the name of the window that is on top, and click it again."
+  "The window goes away, and comes back."
+
+  "Menus"
+  "Click the bar of a window with the right button. Then click the picture \
+of a game beside the menu."
+  "A menu opens at the pointer, and lights the row that it is over. The \
+click closes the menu, and the game does nothing of it."
+
+  "Menus"
+  "Click the ground with the right button, and choose Tile the windows."
+  "The windows are side by side in rows, and all of the desktop is covered \
+but for narrow gaps."
+
+  "Menus"
+  "Click the ground with the right button. Press Down until the last row is \
+lit, and then Return."
+  "Down goes over the line between the rows. The ground, the bars, the \
+taskbar and the apps are in the next theme; Fireflies has its own colors."
+
+  "The full screen"
+  "Click a window, and press Alt+F. Then press Alt+F again, or Escape."
+  "The window has the whole screen, with no bar and no taskbar. Then all is \
+as it was."
+
+  "The keys"
+  "Press Alt+N a few times."
+  "Another window comes to the top each time, and all have their turn."
+
+  "The console"
+  "Click the ground, press Alt+C, and type (const desk-bar-h 50.0) and \
+Return. Then the same with 30.0."
+  "The desktop's console opens. All the bars are higher at once, and then as \
+they were."
+
+  "Closing"
+  "Click the cross of a window that has a console."
+  "The window closes, and its console with it. Their buttons are gone from \
+the taskbar.")
+
+(const chk-count (/ (size-of chk-rows) (size-of chk-row)))
+(consts 1 chk-prev chk-next)            ; the buttons' names for the kit
+
+(var chk-shown i32 0)
+
+(func (chk-show! [k i32])
+  (set! chk-shown (max 0 (min (- chk-count 1) k))))
+
+(impl (app-draw [w f32] [h f32])
+  (ui-begin w h)
+  (let ([row (+ ((@ chk-row) chk-rows) chk-shown)]
+        [p (* 1.5 (ui-pad))]
+        [tw (- w p p)]
+        [ch (ui-control-h)]
+        [bw (* 3.4 ch)]
+        [y p])
+    (ui-ground 0.0 0.0 w h)
+    (ui-label p y tw ch
+              (string-of "Check " (int (+ chk-shown 1)) " of " (int chk-count))
+              label-dim)
+    (inc! y ch)
+    (ui-label p y tw (* 1.4 ch) (chk-row.about row) label-heading)
+    (inc! y (* 1.7 ch))
+    (inc! y (ui-wrap p y tw (string-of "Do: " (str (chk-row.do row)))
+                     label-strong))
+    (inc! y (ui-gap))
+    (drop (ui-wrap p y tw (string-of "See: " (str (chk-row.see row)))
+                   label-plain))
+    (let ([by (- h p ch)])
+      (when (ui-button chk-next (- w p bw) by bw ch "Next"
+                       (bit-or ui-primary (with-glyph glyph-right)))
+        (chk-show! (+ chk-shown 1)))
+      (ui-tip "The next check (Return)")
+      (when (ui-button chk-prev (- w p bw bw (ui-gap)) by bw ch "Back"
+                       (with-glyph glyph-left))
+        (chk-show! (- chk-shown 1)))
+      (ui-tip "The check before (Backspace)")))
+  (ui-end))
+
+(impl (app-init)
+  (themes-begin! 0))
+
+(impl (app-pointer [what i32] [x f32] [y f32] [button i32])
+  (ui-pointer what x y button))
+
+(impl (app-key [key i32] [mods i32])
+  (unless (or (ui-key key mods) (command? mods))
+    (case key
+      [(key-return) (chk-show! (+ chk-shown 1))]
+      [(key-backspace) (chk-show! (- chk-shown 1))])))

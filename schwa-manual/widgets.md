@@ -21,7 +21,10 @@ lasts between frames, by the id the app gives each widget. Hooks
   (set! volume (ui-slider id-volume x y2 200.0 (ui-control-h) volume
                           0.0 100.0))
   (ui-end))                             ; popups and tips over all
-(theme-use! (function maker paper))     ; any time: the next frame shows it
+(theme-begin! (function maker paper))   ; in app-init; on a desktop, the
+                                        ; desktop's theme is used instead
+(theme-use! (function maker glass))     ; any time: the next frame shows
+                                        ; it, and it is kept
 ```
 
 - **Ids** are `consts`, one a widget; `(ui-id id k)` for a list's rows.

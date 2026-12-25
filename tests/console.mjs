@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { nodeImports, nodeMemory } from '../host/node/node.mjs';
-import { session } from '../host/js/ggg-session.js';
+import { LOGGED, session } from '../host/js/ggg-session.js';
 
 const fail = (said) => { console.log(`FAIL ${said}`); process.exit(1); };
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
@@ -29,6 +29,9 @@ let app;
 let frames = 0;
 let offered = '';
 let shaded = '';                // the session's shader, as it was given
+let given = 0;                  // how often it was
+const order = [];               // what came of the session, in order: a
+                                // shader, and what its code logged
 // what the session drew last: how many frames, records, and where the
 // first record's left edge is
 const drew = { frames: 0, records: 0, left: 0 };
@@ -58,6 +61,7 @@ const groups = {
   session: session({
     string,
     said(kind, text) {
+      if (kind === LOGGED) order.push(text);
       give(text);
       app.said(kind);
     },
@@ -78,7 +82,11 @@ const groups = {
         font: font(shared),
       }),
     // the shader of what the session draws, as its compiler wrote it
-    shader(code) { shaded = code; },
+    shader(code) {
+      shaded = code;
+      given++;
+      order.push('a shader');
+    },
     word(buffer, at) {
       page = new Worker(`
         const { workerData: { buffer, at, told } } =
@@ -118,16 +126,19 @@ function seen() {
            about: (about ?? '').split('\n') };
 }
 
-// Waits until the session's lines have one, and returns what is seen.
-async function until(line) {
+// Waits until the session's lines have one, and returns what is seen;
+// or one that has a text in it.
+async function untilOne(is, line) {
   for (let tries = 0; tries < 500; tries++) {
     const now = seen();
-    if (now.lines.includes(line)) return now;
+    if (now.lines.some(is)) return now;
     await turn(10);
   }
   return fail(`the console never said "${line}"; its lines:\n`
               + seen().lines.join('\n'));
 }
+const until = (line) => untilOne((one) => one === line, line);
+const untilSaid = (part) => untilOne((one) => one.includes(part), part);
 
 const want = (what, got, wanted) => {
   if (got !== wanted) fail(`${what}: ${JSON.stringify(got)}, not `
@@ -419,6 +430,178 @@ type('(lane (glow (f32x2 1.0 2.0) (f32x4 0.0)) 0)');
 key(RETURN);
 await until('2 0.75');
 
+// a library that is refused leaves the session none of its shaders,
+// which a GPU could not do: what is defined next would be refused for it
+shadedWas = shaded;
+type('(import (tests fixtures mistaken))');
+key(RETURN);
+await until('1 tests/fixtures/mistaken.schwa:29: nothing-says-this is not '
+            + 'defined');
+type('(func (after-it [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+await until('0 defined after-it');
+want('nothing of a refused library is sent', shaded === shadedWas, true);
+// a statement that only runs may be the first to paint with a function:
+// the host has the shader with it before the statement's code runs, as
+// what that draws may be drawn once
+type('(func (dots [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.5))');
+key(RETURN);
+await until('0 defined dots');
+const wereGiven = given;
+order.length = 0;
+const paint = (by) => `(drop (shaded ${by} 0.0 0.0 0.0 0.0))`;
+type(`(begin (log "it paints") ${paint('dots')} 101)`);
+key(RETURN);
+await until('2 101');
+want('a paint that a statement only runs with is in the shader',
+     given - wereGiven === 1 && shaded.includes('// dots'), true);
+want('the shader is given before what paints by it runs',
+     order.join(', '), 'a shader, it paints');
+await until('0 the shader rec-shader is rewritten, with glow, dots');
+// but not again for one that paints with it again, nor for one that
+// takes the value of a function that is no paint
+type(`(begin ${paint('dots')} 102)`);
+key(RETURN);
+await until('2 102');
+type('(signature (step-of [x i32]) -> i32)');
+key(RETURN);
+await until('0 defined step-of');
+type('(func (next-of [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+await until('0 defined next-of');
+type('(step-of (function step-of next-of) 102)');
+key(RETURN);
+await until('2 103');
+want('a statement with no new paint gives no shader', given - wereGiven, 1);
+// such a function that is defined again as a paint is another: the value
+// that was taken is the old one's still, and nothing has the new one's
+type('(func (next-of [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.25))');
+key(RETURN);
+await until('0 redefined next-of');
+want('a function whose value nothing has taken is in no shader',
+     given - wereGiven, 1);
+// until something paints with it
+type(`(begin ${paint('next-of')} 103)`);
+key(RETURN);
+await until('0 the shader rec-shader is rewritten, with glow, dots, next-of');
+
+// one that paints with what a GPU can't do is refused, and is not run;
+// and the session is as it was: what comes after it is not refused for
+// that paint, whose value nothing has taken
+type('(func (peeks [p f32x2] [with f32x4]) -> f32x4');
+key(RETURN);
+type('(f32x4 (f32 (i32.load ((@ i32) 64)))))');
+key(RETURN);
+await until('0 defined peeks');
+order.length = 0;
+type(`(begin (log "it peeks") ${paint('peeks')} 104)`);
+key(RETURN);
+await untilSaid('by way of rec-pixel, paint-at, shaded-at, peeks');
+type(`(func (peeking) ${paint('peeks')})`);
+key(RETURN);
+type('(+ 100 5)');
+key(RETURN);
+await until('2 105');
+type('(func (paints-on) -> i32 106)');
+key(RETURN);
+await until('0 defined paints-on');
+want('a statement that is refused is not run', order.join(', '), '');
+want('and gives no shader', given - wereGiven, 2);
+
+// one that is refused once its shader is written, for more memory than
+// the session has, gives no shader either: and the session knows that
+// the host hasn't got it, which it gives with the next that paints so
+type('(buffer vast i32 5000000)');
+key(RETURN);
+await until('0 defined vast');
+type('(func (hoops [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.125))');
+key(RETURN);
+await until('0 defined hoops');
+type(`(begin ${paint('hoops')} (i32 vast))`);
+key(RETURN);
+await untilSaid('pages of memory, and has 256 for that');
+type('(+ 100 9)');
+key(RETURN);
+await until('2 109');
+want('what is refused for its memory gives no shader', given - wereGiven, 2);
+want('nor is it said to be in one', seen().has.includes(
+  'func hoops [p f32x2] [with f32x4] -> f32x4'), true);
+order.length = 0;
+type(`(begin (log "hoops") ${paint('hoops')} 110)`);
+key(RETURN);
+await until('2 110');
+want('and the next that paints so gives it', order.join(', '),
+     'a shader, hoops');
+// so it is of a statement that defines a function of the shader's again
+const hoops = (gray, more) => '(begin (func (hoops [p f32x2] [with f32x4])'
+  + ` -> f32x4 (f32x4 ${gray})) (func (at-most) -> i32 ${more}))`;
+type(hoops(0.625, '(i32 vast)'));
+key(RETURN);
+type('(+ 100 11)');
+key(RETURN);
+await until('2 111');
+want('a paint defined again in vain gives no shader', given - wereGiven, 3);
+type(hoops(0.625, '112'));
+key(RETURN);
+await until('0 redefined hoops');
+want('and does where it is not in vain',
+     given - wereGiven === 4 && shaded.includes('0.625'), true);
+
+// a library that is imported gives the shader bodies of its own, and
+// the import itself has the shader rewritten
+type('(import (ggg transform) (ggg record))');
+key(RETURN);
+await until('0 imported (ggg transform) (ggg record)');
+want('an import that fills a hook of the shader\'s gives the shader',
+     given - wereGiven === 5 && shaded.includes('// glyph-cover'), true);
+// one with a paint that a GPU can't do is imported all the same, since
+// its libraries are loaded by then: the paint is in no shader, which is
+// said, and what comes after it is not refused for it
+type('(import (tests fixtures peeking))');
+key(RETURN);
+await until('0 imported (tests fixtures peeking)');
+await until('0 the shaders are left as they were, because then the shader '
+            + 'rec-shader no longer builds:');
+type('(seven-of 20)');
+key(RETURN);
+await until('2 140');
+type('(func (paints-yet) -> i32 108)');
+key(RETURN);
+await until('0 defined paints-yet');
+want('its paint gives no shader', given - wereGiven, 5);
+// and so does a hook of it that the session fills, though a shader was
+// refused since the last was written
+type(`(func (peeking) ${paint('peeks')})`);
+key(RETURN);
+type('(func (still-on) -> i32 107)');
+key(RETURN);
+await until('0 defined still-on');
+want('no shader comes of what is refused', given - wereGiven, 5);
+// a body for that hook which calls no paint, refused for its memory,
+// leaves the shader that the host has: a paint that is new goes in it
+type('(func (rings [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.375))');
+key(RETURN);
+await until('0 defined rings');
+type('(begin (impl (rec-pixel [at f32x4] [head i32] [paint i32]');
+key(RETURN);
+type('[box f32x4] [ab f32x2]) -> f32x4 at) (func (at-most) -> i32');
+key(RETURN);
+type('(i32 vast)))');
+key(RETURN);
+type('(+ 100 15)');
+key(RETURN);
+await until('2 115');
+type(`(begin ${paint('rings')} 116)`);
+key(RETURN);
+await until('2 116');
+want('a paint after a hook\'s body that was refused',
+     given - wereGiven === 6 && shaded.includes('// rings'), true);
+type('(impl (rec-pixel [at f32x4] [head i32] [paint i32] [box f32x4]');
+key(RETURN);
+type('[ab f32x2]) -> f32x4 (if head (dots (f32x2 0.0) box) at))');
+key(RETURN);
+await until('0 the shader rec-shader is rewritten, with dots, rec-pixel');
+
 // where a function can run is said as it is defined, with what makes
 // it so, by name: one that sets a global is the CPU's alone, and one
 // of numbers alone is said nothing of
@@ -450,6 +633,25 @@ type('(fill 1 2)');
 key(RETURN);
 await until('1 what is run here is run on the CPU, and this calls fill, '
             + 'shader-only itself');
+// the module's memory that one of them names is the GPU's to no end,
+// and is not kept: there is no room for it, and what comes next is not
+// refused
+type('(func (fills [x i32] [y i32]) (i32.store (+ cells x) (i32 vast)))');
+key(RETURN);
+await untilSaid('defined fills');
+type('(+ 100 14)');
+key(RETURN);
+await until('2 114');
+// a shader that names no function is refused, and is none from then on:
+// what is defined next is not refused for it, and gives no shader
+type('(shader filling nothing-of)');
+key(RETURN);
+await untilSaid('shader filling: what it names are to be functions of');
+const thenGiven = given;
+type('(func (goes-on) -> i32 113)');
+key(RETURN);
+await until('0 defined goes-on');
+want('a shader that was refused is not given later', given, thenGiven);
 shadedWas = shaded;
 type('(shader filling fill)');
 key(RETURN);
@@ -471,6 +673,17 @@ if (/^\/\/! shader 0 /m.test(shaded)) {
 type('filling');
 key(RETURN);
 await until('2 1');
+// what a shader has is said in the order that it was defined in,
+// whatever else was typed before
+type('(begin (func (zeta [x i32]) -> i32 (+ x 1))');
+key(RETURN);
+type('(func (mid [x i32]) -> i32 (* 2 (zeta x)))');
+key(RETURN);
+type('(func (early [x i32]) -> i32 (- (mid x) 3))');
+key(RETURN);
+type('(func (fill [x i32] [y i32]) (i32.store (+ cells x) (early y))))');
+key(RETURN);
+await until('0 the shader filling is rewritten, with zeta, mid, early, fill');
 // and a function that could run nowhere is refused, with both reasons
 type('(func (mixed [x i32]) (i32.store cells (i32 level)))');
 key(RETURN);
@@ -495,15 +708,92 @@ shading('');
 type('(import (out mended shading))');
 key(RETURN);
 await until('0 imported (out mended shading)');
+want('the shader of a library that was mended is given once',
+     shaded.match(/^\/\/! shader \d+ pouring/mg)?.length, 1);
 type('(shader again fill)');
 key(RETURN);
-await until('0 the shader again is written, with fill');
-want('the shader of a library that was mended is there once',
-     shaded.match(/^\/\/! shader \d+ pouring/mg)?.length, 1);
+await until('0 the shader again is written, with zeta, mid, early, fill');
+want('and is not given again', /pouring/.test(shaded), false);
+
+// a paste of several statements with a mistake among them: those before
+// it are made, a variable, a function and a shader, and are there to be
+// used; it and those after it are not
+give('(var kept i32 70)\n'
+     + '(func (more [x i32]) -> i32 (+ kept x))\n'
+     + '(shader-memory spots i32)\n'
+     + '(func (spot [x i32] [y i32]) (i32.store (+ spots x) y))\n'
+     + '(shader spotting spot)\n'
+     + '(no-such-thing 1)\n'
+     + '(var late i32 1)');
+app.paste();
+key(RETURN);
+now = await until('1 no-such-thing is not defined');
+for (const line of ['0 defined kept', '0 defined more',
+                    '0 the shader spotting is written, with spot']) {
+  if (!now.lines.includes(line)) {
+    fail(`before a mistake in a paste, "${line}" is not among:\n${
+      now.lines.join('\n')}`);
+  }
+}
+if (!/^\/\/! shader 4 spotting computes$/m.test(shaded)) {
+  fail('a shader before a mistake in a paste is not given to the host');
+}
+if (now.has.some((line) => line.startsWith('var late'))) {
+  fail('what comes after a mistake in a paste was defined');
+}
+type('(more 7)');
+key(RETURN);
+await until('2 77');
+type('(+ spotting kept)');
+key(RETURN);
+await until('2 74');
+type('late');
+key(RETURN);
+await until('1 late is not defined');
+
+// An app that goes on saying things has the last of them kept, the last
+// 5000 at least, and takes no more memory for them. The line that is
+// picked stays so as the oldest go, and so does each line's place.
+let count = 0;
+const says = (n) => {
+  for (let i = 0; i < n; i++) {
+    give(`line ${++count} of an app that says one a frame`);
+    app.said(0);
+    if (i % 50 === 0) frame();
+  }
+  frame();
+};
+const click = (y) => {
+  offered = '';
+  app.pointer(1, 100, y, 0);
+  app.pointer(2, 100, y, 0);
+  frame();
+  return Number(offered.match(/^line (\d+) of/)?.[1] ?? 0);
+};
+says(5980 - seen().lines.length);
+while (seen().lines.length > 5900) {
+  if (seen().lines.length > 6100) fail('a console keeps every line');
+  click(450);                           // the line there, and no more
+  says(1);
+  want('the picked line, clicked again', click(450 - 19), 0);
+}
+const kept = seen().lines.length;
+if (kept < 5000) fail(`a console keeps ${kept} lines, and not 5000`);
+const there = click(450);
+says(7);
+want('the line in its place, once 7 more are said', click(450), there + 7);
+click(450);
+says(20000);
+const held = memory.buffer.byteLength;
+says(60000);
+want('the last line', seen().lines.at(-1),
+     `0 line ${count} of an app that says one a frame`);
+want('the memory after 60000 lines more', memory.buffer.byteLength, held);
 
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));
 await page.terminate();
 console.log('the console defines, runs, edits, pastes, tells of a '
             + 'definition, stops what runs, shows what a session draws '
-            + 'as it is changed, and has its shaders rewritten');
+            + 'as it is changed, has its shaders rewritten, and keeps '
+            + 'the last lines of an app that never stops saying them');

@@ -26,10 +26,11 @@ const plain = (line) =>
                              : line;
 
 // Where a function can run, and by what, is the compiler in schwa's
-// alone to say (schwa/fits.schwa): those lines are no part of what the
-// two are held to.
+// alone to say (schwa/fits.schwa), and so is which pieces nothing needs
+// any more, as Chez's keeps a session's for ever: those lines are no
+// part of what the two are held to.
 const common = (lines) => lines.filter(
-  (line) => !/^say\t(cpu|shader)-only: /.test(line));
+  (line) => !/^(say\t(cpu|shader)-only: |forget\t)/.test(line));
 
 // Says where two answers differ, and returns whether they do.
 function differ(a, b, what) {

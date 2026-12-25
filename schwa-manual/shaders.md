@@ -195,6 +195,11 @@ functions. Values: `shader-position`, `shader-front-facing`,
 `ln`, `log2`, `log10`, `exp`, `pow` of `ggg/math`. Write your own twin
 with `(if (shading?) (shader-x ...) (cpu ...))`.
 
+A session reads a function that uses a shader's memory, and what that
+function calls, as a shader would, with `(shading?)` true. So such a
+function is shader-only in a session, as it is in a module, even if it
+has a form for the CPU.
+
 ## Textures
 
 ```scheme

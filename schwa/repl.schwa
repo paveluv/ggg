@@ -8,6 +8,16 @@
 ;;;   (begin)       the text is the libraries that the session imports,
 ;;;                 as "(ggg base) (ggg math)"
 ;;;   (statement)   the text is statements, each a form
+;;;   (child)       the text is the libraries that a session below the
+;;;                 one that statements are for imports; statements
+;;;                 are for the new one then
+;;;   (use n)       statements are for session n
+;;;   (end n)       session n ends, and those below it
+;;;   (load)        the text names a file, as "(games tailwind)", which
+;;;                 the session that statements are for loads as its own
+;;;   (in)          the text is the name of a library that the session
+;;;                 loaded so, as "(games tailwind field)", and then
+;;;                 statements that are for that library
 ;;;
 ;;; Each returns the address of what the session answers, a string: its
 ;;; length, and then lines, as session.schwa says them.
@@ -31,6 +41,26 @@
 (func (statement) -> (@ str)
   (session-statement (sure sent)))
 
+(func (child) -> (@ str)
+  (session-child (sure sent)))
+
+(func (use [n i32]) -> (@ str)
+  (session-use n))
+
+(func (end [n i32]) -> (@ str)
+  (session-end n))
+
+(func (load) -> (@ str)
+  (session-load (sure sent)))
+
+(func (in) -> (@ str)
+  (session-in (sure sent)))
+
 (expose "room" room)
 (expose "begin" begin-session)
 (expose "statement" statement)
+(expose "child" child)
+(expose "use" use)
+(expose "end" end)
+(expose "load" load)
+(expose "in" in)

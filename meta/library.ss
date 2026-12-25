@@ -309,7 +309,7 @@
       (apply append
              (map cdr (filter (lambda (c) (clause? c kind)) clauses))))
     (hashtable-set! *libs* name lib)
-    (guard (c [#t (hashtable-delete! *libs* name) (taken-back! lib) (raise c)])
+    (guard (c [#t (hashtable-delete! *libs* name) (raise c)])
       (fluid-let ([*lib* lib]
                   [*more-exports* '()]
                   [*cur-fn* #f]
@@ -334,26 +334,7 @@
         ;; writes definitions does of the names it makes
         (for-each (lambda (n) (export! lib n)) (reverse *more-exports*))))
     (lib-ready?-set! lib #t)
-    (settled!)
     lib))
-
-;; What a library or a statement sets that is the whole module's, as the
-;; last of them to be done left it: what the host is given, and what
-;; starts the module.
-(define *settled* '(() . #f))
-
-(define (settled!)
-  (set! *settled* (cons *exports* *start*)))
-
-;; Takes back what a library that a mistake left half loaded has set of
-;; the module's, and the bodies that it gave others' hooks: a session can
-;; import it again.
-(define (taken-back! lib)
-  (set! *exports* (car *settled*))
-  (set! *start* (cdr *settled*))
-  (for-each (lambda (was)
-              (when (eq? (fn-body-lib (car was)) lib) (hook-back! was)))
-            *hooks-given*))
 
 ;; Returns the library named, loading its file if it isn't loaded yet.
 (define (load-library! name)

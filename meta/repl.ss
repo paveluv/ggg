@@ -7,7 +7,10 @@
 ;;; The session is a module's top file that is written as it is used: it
 ;;; imports the libraries named, and each statement it is sent is a
 ;;; definition of its own, or a form to run. A statement is built whole
-;;; or not at all: after a mistake, the session is as it was.
+;;; or not at all: after a mistake, the session is as it was. A text may
+;;; hold several statements. They are built in turn, up to the first that
+;;; has a mistake: those before it are answered as they would be alone,
+;;; and stay; those after it are not built.
 ;;;
 ;;; What is built is pieces (piece.ss). A function of the session's own
 ;;; is called through its place in the session's table, so one that is
@@ -27,7 +30,8 @@
 ;;;   run    type              call the last piece's "%run", whose
 ;;;                            result is of that type
 ;;;   say    text              something to tell whoever typed
-;;;   error  text              the statement was refused, and why
+;;;   error  text              the statement was refused, and why, after
+;;;                            what the statements before it answered
 ;;;   done                     the statement is answered
 
 (load "meta/load.ss")
@@ -137,13 +141,22 @@
 
 ;; Builds a library's piece: all of its functions that build in a
 ;; session, and what else of it runs. A function that doesn't build is
-;; left out, with why, and so is one that calls it.
+;; left out, with why, and so is one that calls it. One that doesn't has
+;; nothing in memory, where there might have been no room for it.
 (define (library-piece! lib)
   (let ([fns (library-fns lib)])
+    ;; a hook of a library that has its piece may have its default in the
+    ;; table: this library's body takes the place
+    (for-each (lambda (f)
+                (unless (eq? (fn-lib f) lib) (hashtable-delete! *placed* f)))
+              fns)
     (for-each
      (lambda (f)
-       (guard (c [#t (hashtable-set! *unusable* f (why c (fn-name f)))])
-         (expand-fn! f)))
+       (guard (c [#t (memory-back!)
+                     (hashtable-set! *unusable* f (why c (fn-name f)))])
+         (expand-fn! f)
+         (within-pages!)
+         (memory-keep!)))
      fns)
     (let again ()
       (let ([more #f])
@@ -160,9 +173,6 @@
                  (set! more #t)))))
          fns)
         (when more (again))))
-    ;; a hook of a library that has its piece already is in its place
-    ;; without this body, and is put there again
-    (for-each (lambda (f) (hashtable-delete! *placed* f)) fns)
     (let ([others '()])
       (vector-for-each
        (lambda (d)
@@ -173,13 +183,28 @@
                     (not (memq d others)))
            (set! others (cons d others))))
        (hashtable-values (lib-defs lib)))
-      ;; in the order they were defined in, and not the table's own
-      (answer-piece! (lib-label lib)
-                     (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
-                                   others)
-                             (filter (lambda (f)
-                                       (not (hashtable-ref *unusable* f #f)))
-                                     fns))))))
+      ;; what its globals begin as may have no room in memory: then it
+      ;; has no piece, and none of its functions is in the session
+      (guard (c [#t (memory-back!)
+                    (for-each
+                     (lambda (f)
+                       (unless (hashtable-ref *unusable* f #f)
+                         (hashtable-set! *unusable* f (why c (fn-name f)))))
+                     fns)
+                    (answer! "say\t" (lib-label lib)
+                             " is left out, because "
+                             (one-line
+                              (if (schwa-error? c)
+                                  (apply format (condition-message c)
+                                         (condition-irritants c))
+                                  (condition-text c))))])
+        ;; in the order they were defined in, and not the table's own
+        (answer-piece! (lib-label lib)
+                       (append (sort (lambda (a b) (< (def-seq a) (def-seq b)))
+                                     others)
+                               (filter (lambda (f)
+                                         (not (hashtable-ref *unusable* f #f)))
+                                       fns)))))))
 
 ;; Returns where a definition that runs is among the definitions.
 (define (def-seq d)
@@ -217,11 +242,34 @@
 (define (signature-of f)
   (cons (map cdr (fn-params f)) (fn-result f)))
 
+;; Whether a function that is defined again may have the place of the one
+;; it replaces. It may not, if it is called otherwise and something took
+;; the old one's value, which may be kept somewhere: that is the old
+;; one's still. Those that call the old one by its name are built again.
+(define (takes-place? new old)
+  (or (not (hashtable-contains? *valued* old))
+      (equal? (signature-of old) (signature-of new))))
+
 ;; Gives a function that is defined again the place of the one it
-;; replaces.
+;; replaces, and what took the old one's value has this one's now.
 (define (take-place! new old)
   (fn-slot-set! new (fn-slot old))
+  (when (hashtable-contains? *valued* old) (hashtable-set! *valued* new #t))
   (set! *table-fns* (map (lambda (f) (if (eq? f old) new f)) *table-fns*)))
+
+;; Returns a hook with what giving it a body changes, and puts that back.
+(define (hook-was f)
+  (list f (fn-params f) (fn-body f) (fn-body-lib f) (fn-where f)
+        (fn-seq f) (fn-hook? f)))
+
+(define (hook-back! h)
+  (let ([f (car h)])
+    (fn-params-set! f (list-ref h 1))
+    (fn-body-set! f (list-ref h 2))
+    (fn-body-lib-set! f (list-ref h 3))
+    (fn-where-set! f (list-ref h 4))
+    (fn-seq-set! f (list-ref h 5))
+    (fn-hook?-set! f (list-ref h 6))))
 
 ;; If a form gives a body to a hook that had one, makes the hook one
 ;; again, and notes how it was.
@@ -309,12 +357,9 @@
                       (not (only-written-out? new)))
              (hashtable-set! *late* new #t)
              ;; the old one has a place by now, if only for this: what
-             ;; was built to call it calls there. One that is called
-             ;; otherwise has a place of its own: a value of the old one
-             ;; that is kept somewhere is the old one's still
+             ;; was built to call it calls there
              (cond
-               [(and old (fn? old)
-                     (equal? (signature-of old) (signature-of new)))
+               [(and old (fn? old) (takes-place? new old))
                 (fn-slot! old)
                 (take-place! new old)]
                [else (fn-slot! new)]))))
@@ -413,8 +458,15 @@
                       (equal? (signature-of old) (signature-of new)))))))
    *session-defs*))
 
+;; Takes a function's place in the table back, if it was given one after
+;; so many had theirs.
+(define (place-back! f count)
+  (when (and (fn-slot f) (> (fn-slot f) count))
+    (fn-slot-set! f #f)
+    (hashtable-delete! *placed* f)))
+
 ;; Puts the session back as it was before a statement that failed.
-(define (undo! table-fns sources)
+(define (undo! table-fns sources valued)
   (for-each
    (lambda (e)
      (let ([name (car e)] [old (cadr e)])
@@ -429,14 +481,24 @@
      (hook-back! h)
      (hashtable-set! *placed* (car h) #t))
    *hooks-filled*)
+  ;; the functions that it gave places have none, a library's and one
+  ;; that was to leave its own to another among them
+  (let ([count (length table-fns)])
+    (for-each (lambda (f) (place-back! f count)) *table-fns*)
+    (for-each (lambda (e)
+                (when (and (cadr e) (fn? (cadr e)))
+                  (place-back! (cadr e) count)))
+              *session-defs*))
   (set! *table-fns* table-fns)
-  (set! *sources* sources))
+  (set! *sources* sources)
+  (set! *valued* valued))
 
 ;; A statement that defines.
 (define (define-statement! form)
-  (let ([table-fns *table-fns*] [sources *sources*] [unchanged '()])
+  (let ([table-fns *table-fns*] [sources *sources*] [unchanged '()]
+        [valued (hashtable-copy *valued* #t)])
     (fluid-let ([*session-defs* '()] [*hooks-filled* '()])
-      (guard (c [#t (undo! table-fns sources) (raise c)])
+      (guard (c [#t (undo! table-fns sources valued) (raise c)])
         (let* ([own (fold-left
                      (lambda (made part)
                        (let ([was (as-it-was part (map car *session-defs*))])
@@ -570,13 +632,60 @@
          (and old (gvar? old)
               (equal? (gvar-type old) (resolve-type (caddr form)))))))
 
+;; Imports into the session all that a statement names, or none of it:
+;; after a mistake, in the name of the second library or inside a file,
+;; the session has no name of the first, and no file is loaded. What
+;; loading changes besides is put back as it was (loads-back!,
+;; schwa/defs.schwa).
+(define (import-all! specs)
+  (let ([scope (hashtable-copy (lib-scope session))]
+        [imports (hashtable-ref *imports* session '())]
+        [loaded *loaded*]
+        [promised *promised*]
+        [shaders *shader-names*]
+        [exports *exports*]
+        [shared *shared-memory*]
+        [start *start*]
+        [given *host-memory*]
+        [hooks (map hook-was
+                    (vector->list (hashtable-keys *declared-hooks*)))])
+    (guard (c [#t
+               (vector-for-each
+                (lambda (name)
+                  (unless (hashtable-contains? scope name)
+                    (hashtable-delete! (lib-scope session) name)))
+                (hashtable-keys (lib-scope session)))
+               (hashtable-set! *imports* session imports)
+               ;; one that has a mistake is out of them already
+               (for-each (lambda (lib)
+                           (unless (memq lib loaded)
+                             (hashtable-delete! *libs* (lib-name lib))))
+                         *loaded*)
+               (set! *loaded* loaded)
+               (set! *promised* promised)
+               (set! *shader-names* shaders)
+               (set! *exports* exports)
+               (set! *shared-memory* shared)
+               (set! *start* start)
+               (set! *host-memory* given)
+               (for-each hook-back! hooks)
+               (raise c)])
+      (for-each (lambda (spec) (import! session spec)) specs))))
+
+;; Builds a statement. Whether it is refused or not, what it placed in
+;; memory is taken back, but for what is in a piece: nothing else that
+;; runs has its address.
 (define (statement! form)
-  (settled!)
+  (guard (c [#t (memory-back!) (raise c)])
+    (build-statement! form))
+  (memory-back!))
+
+(define (build-statement! form)
   (fluid-let ([*lib* session] [*cur-fn* #f] [*cur-forms* '()]
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))
-       (for-each (lambda (spec) (import! session spec)) (cdr form))
+       (import-all! (cdr form))
        (piece-libraries!)
        (answer! "say\timported "
                 (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]
@@ -610,17 +719,20 @@
       (let ([line (read-line in)])
         (when line
           (let* ([n (or (string->number line) 0)]
-                 [text (if (> n 0) (get-bytevector-n in n) (bytevector))])
+                 [text (if (> n 0) (get-bytevector-n in n) (bytevector))]
+                 [kept '()])            ; what whole statements answered
             ;; each form of the text is a statement of its own, read
             ;; before any is built, as schwa/session.schwa reads them; a
-            ;; mistake is said with no place, and the rest of the text is
-            ;; left. A file beside the libraries may have been written since
-            ;; the last text
+            ;; mistake is said with no place, after what the statements
+            ;; before it answered, and the rest of the text is left. A
+            ;; file beside the libraries may have been written since the
+            ;; last text
             (files-forget!)
-            (guard (c [#t (set! *answers* '())
-                          (taken-back! #f)
+            (guard (c [#t (set! *answers* kept)
                           (answer! "error\t" (one-line (condition-text c)))])
-              (for-each (lambda (form) (statement! (form-datum form)))
+              (for-each (lambda (form)
+                          (statement! (form-datum form))
+                          (set! kept *answers*))
                         (read-source text #f)))
             (send-answers!)
             (loop)))))))

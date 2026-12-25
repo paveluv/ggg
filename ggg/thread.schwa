@@ -31,7 +31,7 @@
 (library (ggg thread)
   (layer 30)
   (import (ggg lock) (ggg heap) (ggg base) (ggg host))
-  (export thread-body thread-start thread-cores))
+  (export thread-body thread-start thread-cores threads-end!))
 
 ;; What a thread runs: a function of one number, which is most often the
 ;; address of what it is to work on.
@@ -47,16 +47,41 @@
 (func (thread-cores) -> i32
   (host-thread-cores))
 
+;; Ends the threads that were started to call `body`, wherever each is,
+;; and returns once they are over. What they were at is half done. It is
+;; for a session, whose threads can be stopped, and for the first of its
+;; threads, which has the others.
+(func (threads-end! [body thread-body])
+  (static-assert (interruptible?)
+                 "a thread is ended by its host only in a session that \
+                  is (interruptible)")
+  (host-threads-end body))
+
 ;; What the host calls in a new thread's instance: a function's value is
 ;; the same number in every instance of the module. The thread has its
 ;; frame memory from the heap, and gives it back as it ends.
 (func (thread-run [body thread-body] [arg i32])
   (when (shared-memory?)
     (let ([frame (heap-alloc frame-bytes)])
+      (when (interruptible?) (set! thread-frame frame))
       (frame-memory! ((@ u8) frame) frame-bytes)
       (thread-body body arg)
       (when (built-for? checks) (frame-spare-free!))
+      (when (interruptible?) (set! thread-frame 0))
       (heap-free frame frame-bytes))))
+
+;; The frame memory of a thread that may be broken off, to give back.
+(var thread-frame i32 0)
+
+;; Gives back what a thread had that was broken off: a lock, the heap,
+;; and its frame memory. A session's host calls this in the thread's
+;; instance; the first thread's frame memory is not the heap's, and stays.
+(func (thread-broken-off)
+  (when (shared-memory?)
+    (lock-broken-off)
+    (heap-broken-off)
+    (heap-free thread-frame frame-bytes)    ; 0 if it has none yet
+    (set! thread-frame 0)))
 
 (expose "thread" thread-run)
 

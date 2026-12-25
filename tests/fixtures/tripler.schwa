@@ -1,0 +1,14 @@
+;;; tests/fixtures/tripler.schwa — a library that fills a hook of
+;;; another's, and has nothing of a shader's, which the compiler that
+;;; Chez runs would build otherwise (tests/imports.schwa).
+
+(library (tests fixtures tripler)
+  (layer 101)
+  (import (tests fixtures caller))
+  (export triples))
+
+(var triples i32 0)
+
+(impl (on-call [n i32]) -> i32
+  (inc! triples)
+  (* n 3))

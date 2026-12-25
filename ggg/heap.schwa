@@ -55,7 +55,8 @@
   (import (ggg lock))
   (export heap-alloc heap-free heap-resize heap-check! heap-check-some!
           heap-look-also
-          arena arena-new arena-alloc arena-reset! arena-free!
+          heap-broken-off
+          arena arena-new arena-alloc arena-reset! arena-free! arena-own
           mem-alloc mem-free mem-resize mem-new mem-unset! mem-unset?
           must-be-set size-must-be-set memory-used-up))
 
@@ -92,15 +93,21 @@
 ;; is whole: no list of the heap's is half changed where a function is
 ;; called, or memory is asked for; and from where a block is taken, or
 ;; given back, to the end of heap-alloc or heap-free, nothing is called.
+;; Other threads wait for the heap until that thread comes to it again; so
+;; a session's host has it given up at once (heap-broken-off).
 (var heap-held i32 0)
 (macro (heap-hold!)
   (if (and (shared-memory?) (interruptible?))
-      (then (unless heap-held (lock! (heap-lock)))
+      (then (unless heap-held (own-lock! (heap-lock)))
             (set! heap-held 1))
-      (else (lock! (heap-lock)))))
+      (else (own-lock! (heap-lock)))))
 (macro (heap-let-go!)
-  (unlock! (heap-lock))
+  (own-unlock! (heap-lock))
   (if (and (shared-memory?) (interruptible?)) (set! heap-held 0)))
+
+;; Gives up the heap, if what was broken off had it.
+(func (heap-broken-off)
+  (when heap-held (heap-let-go!)))
 
 ;; The place that a run of n pages ends at, which is where the pages
 ;; after it begin.
@@ -290,10 +297,19 @@
     (set! (arena.end a) 0)
     a))
 
+;; What has memory of its own for an arena, in place of chunks: given an
+;; arena and how many bytes a block is, it returns the block, or 0 if
+;; it has none for that arena. An arena whose `end` is 0 asks for every
+;; block. The compiler of a session has one (schwa/swept.schwa).
+(hook (arena-own [a (@ arena)] [n i32]) -> i32 0)
+
 ;; Takes a chunk that has room for a block of n bytes. It is a multiple
 ;; of 8 bytes, so that where the next block goes is never past its end.
 (func (arena-grow [a (@ arena)] [n i32])
   (when (>u n #xfffffff0) (memory-used-up))
+  (when-some (at ((@? u8) (arena-own a n)))
+    (set! (arena.top a) (i32 at))
+    (return))
   (let ([bytes (max-u (bit-and (+ n (+ (size-of arena-chunk) 7)) -8)
                       arena-chunk-bytes)]
         [chunk ((@ arena-chunk) (heap-alloc bytes))])
@@ -307,8 +323,9 @@
 ;; freed, at a multiple of 8.
 (func (arena-alloc [a (@ arena)] [n i32]) -> i32
   (when (built-for? checks) (return (arena-block a n)))
-  (let ([at (bit-and (+ (arena.top a) 7) -8)])
-    (when (or (= (arena.chunk a) none) (>u n (- (arena.end a) at)))
+  (let ([at (bit-and (+ (arena.top a) 7) -8)]
+        [end (arena.end a)])
+    (when (or (>=u at end) (>u n (- end at)))
       (arena-grow a n)
       (set! at (arena.top a)))
     (set! (arena.top a) (+ at n))

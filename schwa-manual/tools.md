@@ -116,6 +116,60 @@ the file too. A function written out where it is called, by schwa
 (`inline`) or by V8, is its caller's time; there are no lines. `./build
 bench` times programs against C.
 
+## A session at the terminal
+
+`node tools/repl.mjs` starts a session: it builds and runs what you type,
+one statement at a time. When you define a function again, everything that
+calls it calls the new one from then on. A few commands begin with a
+colon:
+
+- `:child (ggg text)` begins a session below this one, with the
+  libraries that are named.
+- `:use 1` types for session 1 from now on.
+- `:end 1` ends session 1.
+- `:load (games tailwind)` loads a program's files as the session's own.
+- `:in (games tailwind field) statement ...` runs statements inside one
+  of the loaded libraries.
+
+**Sessions below others.** A session below another has a memory of its
+own. It can use every name of the sessions above it, and none of a
+session beside it. When you define something again, the sessions below
+get the new one. If something they built from it no longer builds, the
+new definition is refused.
+
+A name that a session defines means the same in every session below it,
+so none of those can define it again. There are two exceptions:
+
+- A session can give a hook a body of its own with `impl`. That body is
+  used in the session and in those below it.
+- A name that a session only imports can be defined, or imported as
+  something else, in a session below it.
+
+README.md ("A session") says how this works, and `tests/tree.schwa` tests
+it.
+
+**Loading files.** `:load` takes a program's file, and with it the
+libraries whose names begin as the program's does. When you load them
+again, what changed is defined again, and what didn't change keeps its
+state (`tests/load.mjs`). `:in` can use all the names of a library, those
+that it doesn't export too. What you define with it lasts until the file
+is loaded again.
+
+Two programs can be loaded in two sessions side by side. Each session has
+the shaders that it can reach through its imports, and no others
+(`tests/side.mjs`).
+
+`:load (ggg ui controls)` loads a library that every session has. It is
+loaded again for all of them at once, or refused if anything in one of
+them no longer builds with it.
+
+The desktop in a browser is such a tree of sessions, with a window for
+each (`host/web/desktop.html`; README.md, "A desktop").
+
+**Stopping.** Control-C stops what runs, and the session goes on.
+Control-C again, before it has stopped, stops it at once
+([memory.md](memory.md), "Stopping from outside").
+
 ## What the tree needs
 
 Node 26 is needed, and Chez Scheme to build the compiler the first

@@ -154,7 +154,7 @@ that had it.
   of them, in a memory of its own too.
 - **Runs in:** Chrome 74, Firefox 79, Safari 14.1 (iOS 14.5), Node 16.4,
   Wasmtime 15. In a browser the page must be isolated from other sites;
-  `host/web/isolate.js` sees to it where a server doesn't.
+  `host/isolate.js` sees to it where a server doesn't.
 
 ### Tail calls (`tailCall`)
 

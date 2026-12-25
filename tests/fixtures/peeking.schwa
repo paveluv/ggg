@@ -1,0 +1,15 @@
+;;; tests/fixtures/peeking.schwa — a library with a paint that a GPU
+;;; can't do, since it reads the module's own memory, for a session to
+;;; import (tests/console.mjs).
+
+(library (tests fixtures peeking)
+  (layer 60)
+  (import (ggg base) (ggg gfx))
+  (export peeking-paint seven-of))
+
+(func (peeks-too [p f32x2] [with f32x4]) -> f32x4
+  (f32x4 (f32 (i32.load ((@ i32) 64)))))
+
+(func (peeking-paint) -> i64 (shaded peeks-too 0.0 0.0 0.0 0.0))
+
+(func (seven-of [n i32]) -> i32 (* 7 n))

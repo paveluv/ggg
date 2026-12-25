@@ -62,8 +62,10 @@ A vector, a map or a text is made as a place that says what it holds, by
 `vec-of`, `map-of` or `text-of`: no maker gives a number. `(vec-begin!
 (game.shots g) who)` is the same bytes as `(vec-init! (game.shots g) who
 (size-of shot))`, and takes the size from the type. Reaching past a
-vector's end, or taking from an empty one, is a trap. `(vec-i32 v i)`
-and `(vec-push-i32! v x)` are of whole numbers.
+vector's end, or taking from an empty one, is a trap. A vector that is
+all zeros, as one in a buffer is at first, must be begun before anything
+is added to it: if it wasn't, the first push traps. `(vec-i32 v i)` and
+`(vec-push-i32! v x)` are of whole numbers.
 
 A vector or a map that grows moves what it holds, so a place in it is
 good only until something is added. `(vec-add! v x)` and `(map-set! m
@@ -191,6 +193,10 @@ pool, that thread ends. These are in `ggg/pool`, `thread-cores` is in
 `ggg/thread`, and `lock!` and `unlock!` are in `ggg/lock`.
 `(i32.atomic.rmw.add at 1)` and the other atomic instructions are there
 by name. A `var` is each thread's own; what is shared is in memory.
+
+All this works in a session too. After `(import (ggg pool))` and
+`(pool-start! 7)`, a function that is defined again is what every thread
+runs from then on.
 
 ## Stopping from outside
 

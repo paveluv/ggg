@@ -1,0 +1,373 @@
+;;; schwa/sweep.schwa — an arena that goes on for good: what nothing
+;;; leads to any more is found and given back.
+;;;
+;;;   (swept! arena)       has an arena hand out memory that can be swept
+;;;   (sweep-due?)         whether enough was taken for that to pay
+;;;   (sweep-begin!)       begins a sweep;
+;;;   (sweep-root! word)   says a word that may be a place: what it is
+;;;                        in stays, and all that it leads to
+;;;   (sweep-text! word)    the same of what is bytes alone, and leads
+;;;                        nowhere, whatever its bytes look like: said
+;;;                        before what else may lead to it
+;;;   (sweep-kept? word)   whether what the word is a place in stays, by
+;;;                        what was said so far: for a list of what is
+;;;                        of use only as long as something else has it
+;;;   (sweep-end!)         gives the rest back, and returns how many
+;;;                        bytes stayed
+;;;   (roots (name!) variable ...)   the function that says a library's
+;;;                        variables to it
+;;;
+;;; A session is built on for as long as it is used (session.schwa), and
+;;; most of what the compiler makes is of no use after the next change:
+;;; a function's forms, its code, the piece that it went out in. An
+;;; arena gives nothing back until it is freed, so it would fill the
+;;; memory in the end.
+;;;
+;;; Nothing says of a word whether it is a place or a number, and it
+;;; need not be known: a word that says where a block is keeps the
+;;; block, and one that does so by chance keeps a block too many until
+;;; the next sweep. Nothing is moved, so nothing has to be set right.
+;;; What it asks of the compiler is this:
+;;;
+;;;   - a place is kept as a word of its own, at a multiple of four. It
+;;;     may be any place in its block, as a type's is that says more in
+;;;     its low bits, and it may be kept as less than 0 (expand.schwa);
+;;;   - a sweep is begun while no function of the compiler's has places
+;;;     in its own variables: as an answer begins (session.schwa);
+;;;   - every variable of a library that holds a place is among those
+;;;     that its `roots` says (tests/sweep.ss looks).
+;;;
+;;; The memory is taken in units of 32 KB, and a block that is too big
+;;; for one has a unit of its own, as big as it needs. A unit begins
+;;; with two rows of bits, one for each eight bytes of it: where a block
+;;; begins, and which of those are kept. What is free is all zeros, so
+;;; looking through it finds nothing.
+
+(library (schwa sweep)
+  (layer 0) (uninterruptible)
+  (import (ggg heap) (ggg vec))
+  (export swept! swept-alloc sweep-due? sweep-begin! sweep-root!
+          sweep-text! sweep-kept? sweep-end! roots sweep-always))
+
+;; Whether every answer sweeps, and what is given back is written over:
+;; then a place that a sweep was not told of is found at once. The suite
+;; builds a compiler in which it is 1 (tests/swept.sh).
+(const sweep-always 0)
+;; What is written over it: no place, whichever way it is read.
+(const spoilt #xa5)
+
+(const unit-shift 15)
+(const unit-bytes (shl 1 unit-shift))
+(const bit-words 128)                   ; a bit for every 8 bytes
+
+(layout unit
+  [next (@? unit)]
+  [bytes i32]                           ; how big it is
+  [starts i32 bit-words]                ; where a block begins
+  [kept i32 bit-words])                 ; and which are kept
+(const unit-head (size-of unit))
+(static-assert (= (rem unit-head 8) 0) "a block is at a multiple of 8")
+(const first-bit (shr-u unit-head 3))
+
+;; The arena, and its units.
+(var swept (@? arena) none)
+(var units (@? unit) none)
+
+;; What is free: holes, which are not too small to be worth it. The
+;; small blocks are handed out of one hole, one after another, and the
+;; big ones of another, each until the next doesn't fit; so a big block
+;; that doesn't has no small hole be given up. The rest are in two
+;; lists: those that any small block fits in, and the wide ones, where
+;; the big ones are looked for first.
+(layout room [top i32] [end i32])
+(buffer rooms room 2)                   ; for the small ones, and the big
+(layout hole [next (@? hole)] [bytes i32])
+(buffer holes (@? hole) 2)              ; the narrow ones, and the wide
+(const hole-least 256)                  ; as big as a small block can be
+(const hole-wide 4096)
+(const looks 8)                         ; how many wide ones are tried
+
+;; How many bytes were handed out since the last sweep, and how many
+;; stayed after it.
+(var taken i32 0)
+(var stayed i32 0)
+(const sweep-least #x1000000)
+
+;; Has an arena hand out what can be swept from now on: it says of no
+;; block that it has room, and so asks here for each (heap.schwa). What
+;; it had handed out before stays as long as it does.
+(func (swept! [a (@ arena)])
+  (set! swept a)
+  (set! (arena.end a) 0)
+  (set! units none)
+  (memory.fill rooms 0 (* 2 (size-of room)))
+  (memory.fill holes 0 (* 2 (size-of i32)))
+  (set! taken 0)
+  (set! stayed 0))
+
+(func inline (unit-of [at i32]) -> (@ unit)
+  ((@ unit) (bit-and at (- 0 unit-bytes))))
+
+;; The word of a row of bits that has the ith.
+(macro (bits-at row i) (+ row (shr-u i 5)))
+(macro (bit-of i) (shl 1 (bit-and i 31)))
+
+(func (start-note! [at i32])
+  (let ([i (shr-u (bit-and at (- unit-bytes 1)) 3)]
+        [word (bits-at (unit.starts (unit-of at)) i)])
+    (set! (^ word) (bit-or (^ word) (bit-of i)))))
+
+;; Takes a unit of so many bytes, with nothing in it.
+(func (unit-new [bytes i32]) -> (@ unit)
+  (let ([u ((@ unit) (heap-alloc bytes))])
+    (memory.fill u 0 bytes)
+    (set! (unit.next u) units)
+    (set! (unit.bytes u) bytes)
+    (set! units u)
+    u))
+
+;; Has what is left of a room be a hole, if it is big enough: it is
+;; where a block may begin, though none does, so that the block before
+;; it ends there.
+(func (room-left! [r (@ room)])
+  (when (< (room.top r) (room.end r))
+    (start-note! (room.top r))
+    (hole-note! (room.top r) (- (room.end r) (room.top r))))
+  (set! (room.top r) 0)
+  (set! (room.end r) 0))
+
+(func (hole-note! [at i32] [bytes i32])
+  (when (>= bytes hole-least)
+    (let ([h ((@ hole) at)]
+          [list (+ holes (>= bytes hole-wide))])
+      (set! (hole.next h) (^ list))
+      (set! (hole.bytes h) bytes)
+      (set! (^ list) h))))
+
+;; Takes the first hole of a list that has n bytes, of the first few.
+(func (hole-taken! [list (@ (@? hole))] [n i32]) -> (@? hole)
+  (let ([at list])
+    (for (i 0 looks)
+      (let ([h (^ at)])
+        (if-some (h h)
+          (then
+            (when (>= (hole.bytes h) n)
+              (set! (^ at) (hole.next h))
+              (return h))
+            ;; where it says the next, its first field
+            (set! at ((@ (@? hole)) h)))
+          (else (return none)))))
+    none))
+
+;; Finds a room for a block of n bytes: a hole, or else a new unit.
+(func (room-for! [r (@ room)] [n i32])
+  (let ([h (if (<=u n hole-least) (hole-taken! holes n) none)]
+        [h (if h h (hole-taken! (+ holes 1) n))])
+    (room-left! r)
+    (if-some (h h)
+      (then
+        (set! (room.top r) (i32 h))
+        (set! (room.end r) (+ (i32 h) (hole.bytes h)))
+        (set! (hole.next h) none)
+        (set! (hole.bytes h) 0))
+      (else
+        (let ([u (unit-new unit-bytes)])
+          (set! (room.top r) (+ (i32 u) unit-head))
+          (set! (room.end r) (+ (i32 u) unit-bytes)))))))
+
+;; Hands out a block of n bytes of the arena, if it is the one that is
+;; swept; or returns 0. Whoever sweeps has the heap ask here, by its
+;; hook arena-own (swept.schwa): a compiler that builds one module and
+;; is done has none of this.
+(func (swept-alloc [a (@ arena)] [n i32]) -> i32
+  (unless (= swept a) (return 0))
+  (let ([n (bit-and (+ (max-u n 1) 7) -8)])
+    (inc! taken n)
+    (when (>u n (- unit-bytes unit-head))
+      (let ([at (+ (i32 (unit-new (+ n unit-head))) unit-head)])
+        (start-note! at)
+        (return at)))
+    (let ([r (+ rooms (>u n hole-least))])
+      (when (>u n (- (room.end r) (room.top r))) (room-for! r n))
+      (let ([at (room.top r)])
+        (set! (room.top r) (+ at n))
+        (start-note! at)
+        at))))
+
+;;; ---------------------------------------------------------------- sweeping
+
+;; For each 32 KB of memory, the unit that it is in, or none; how many
+;; there are; and the blocks that are kept, and are yet to be looked
+;; through.
+(var unit-map (@? (vec i32)) none)
+(var to-look (@? (vec i32)) none)
+
+(func (sweep-due?) -> i32
+  (or sweep-always (>=u taken (max-u sweep-least stayed))))
+
+(func (sweep-begin!)
+  (let ([map (vec-of none i32)]
+        [count (shl (memory.size) (- 16 unit-shift))])
+    (for (k 0 2)
+      (room-left! (+ rooms k)))
+    ;; the holes are found again
+    (for (k 0 2)
+      (while-some (h (^ (+ holes k)))
+        (set! (^ (+ holes k)) (hole.next h))
+        (set! (hole.next h) none)
+        (set! (hole.bytes h) 0)))
+    (vec-reserve! map count)
+    (memory.fill (vec-end map) 0 (shl count 2))
+    (vec-added! map count)
+    (let ([at units])
+      (while-some (u at (unit.next u))
+        (memory.fill (unit.kept u) 0 (shl bit-words 2))
+        (for (k 0 (shr-u (+ (unit.bytes u) (- unit-bytes 1)) unit-shift))
+          (set! (vec-i32 map (+ (shr-u (i32 u) unit-shift) k)) (i32 u)))))
+    (set! unit-map map)
+    (set! to-look (vec-of none i32))))
+
+;; The last bit of a row that is one, up to the ith; or -1.
+(func (bit-before [row (@ i32)] [i i32]) -> i32
+  (let ([k (shr-u i 5)]
+        [bits (bit-and (^ (+ row (shr-u i 5)))
+                       (shr-u -1 (- 31 (bit-and i 31))))])
+    (while (= bits 0)
+      (dec! k)
+      (when (< k 0) (return -1))
+      (set! bits (^ (+ row k))))
+    (+ (shl k 5) (- 31 (i32.clz bits)))))
+
+;; The first bit of a row that is one, from the ith; or how many bits
+;; there are.
+(func (bit-after [row (@ i32)] [i i32]) -> i32
+  (let ([k (shr-u i 5)])
+    (when (>= k bit-words) (return (* 32 bit-words)))
+    (let ([bits (bit-and (^ (+ row k)) (shl -1 (bit-and i 31)))])
+      (while (= bits 0)
+        (inc! k)
+        (when (>= k bit-words) (return (* 32 bit-words)))
+        (set! bits (^ (+ row k))))
+      (+ (shl k 5) (i32.ctz bits)))))
+
+;; The block of the arena's that a word is a place in, as its unit and
+;; the number of its bit there; or none.
+(func (block-of [word i32]) -> ((@? unit) i32)
+  (let ([at (if (< word 0) (- 0 word) word)]
+        [map (sure unit-map)]
+        [k (shr-u at unit-shift)])
+    (when (>=u k (vec-count map)) (return (values none 0)))
+    (when-some (u ((@? unit) (vec-i32 map k)))
+      (let ([in (- at (i32 u))]
+            [i (if (< in unit-bytes)
+                   (bit-before (unit.starts u) (shr-u in 3))
+                   first-bit)])
+        (unless (or (< in unit-head) (< i first-bit))
+          (return (values u i)))))
+    (values none 0)))
+
+;; Keeps the block that a word is a place in, if it is one of the
+;; arena's.
+(func (sweep-root! [word i32])
+  (let ([(u i) (block-of word)])
+    (when-some (u u)
+      (when (keep! u i)
+        (vec-push-i32! (sure to-look) (+ (i32 u) (shl i 3)))))))
+
+(func (sweep-text! [word i32])
+  (let ([(u i) (block-of word)])
+    (when-some (u u) (drop (keep! u i)))))
+
+;; Keeps the block of a bit, and returns whether it wasn't kept yet.
+(func (keep! [u (@ unit)] [i i32]) -> i32
+  (let ([word (bits-at (unit.kept u) i)])
+    (when (bit-and (^ word) (bit-of i)) (return 0))
+    (set! (^ word) (bit-or (^ word) (bit-of i)))
+    1))
+
+(func (sweep-kept? [word i32]) -> i32
+  (look-through!)
+  (let ([(u i) (block-of word)])
+    (if-some (u u)
+      (then (!= (bit-and (^ (bits-at (unit.kept u) i)) (bit-of i)) 0))
+      (else 0))))
+
+;; Where a block ends, whose bit is the ith of its unit's: where the
+;; next begins.
+(func (block-end [u (@ unit)] [i i32]) -> i32
+  (if (> (unit.bytes u) unit-bytes)
+      (+ (i32 u) (unit.bytes u))
+      (+ (i32 u) (shl (bit-after (unit.starts u) (+ i 1)) 3))))
+
+;; Keeps all that is led to by what is kept.
+(func (look-through!)
+  (let ([look (sure to-look)]
+        [map (sure unit-map)])
+    (while (vec-count look)
+      (let ([at (^ (vec-pop! look))]
+            [u ((@ unit) (vec-i32 map (shr-u at unit-shift)))]
+            [end (block-end u (shr-u (- at (i32 u)) 3))])
+        (while (< at end)
+          (let ([word (i32.load ((@ i32) at))])
+            (when word (sweep-root! word)))
+          (inc! at 4))))))
+
+(func (sweep-end!) -> i32
+  (look-through!)
+  (vec-free! (sure to-look))
+  (vec-free! (sure unit-map))
+  (set! to-look none)
+  (set! unit-map none)
+  (let ([at units]
+        [stay 0])
+    (set! units none)
+    (while-some (u at)
+      (set! at (unit.next u))
+      (let ([left (unit-swept! u)])
+        (cond
+          [left
+           (inc! stay left)
+           (set! (unit.next u) units)
+           (set! units u)]
+          [else
+           (let ([bytes (unit.bytes u)])
+             (when sweep-always (memory.fill u spoilt bytes))
+             (heap-free (i32 u) bytes))])))
+    (set! taken 0)
+    (set! stayed stay)
+    stay))
+
+;; Has all of a unit that is not kept be free, and returns how many of
+;; its bytes are kept.
+(func (unit-swept! [u (@ unit)]) -> i32
+  (when (= (bit-after (unit.kept u) first-bit) (* 32 bit-words)) (return 0))
+  (when (> (unit.bytes u) unit-bytes) (return (unit.bytes u)))
+  (let ([i first-bit]
+        [end (shr-u unit-bytes 3)]
+        [kept 0])
+    (while (< i end)
+      (let ([next (bit-after (unit.kept u) i)])
+        (when (> next i)
+          (let ([from (+ (i32 u) (shl i 3))]
+                [n (shl (- next i) 3)])
+            (memory.fill ((@ u8) from) (if sweep-always spoilt 0) n)
+            ;; no block begins in it but where it does
+            (set! i (bit-after (unit.starts u) (+ i 1)))
+            (while (< i next)
+              (let ([word (bits-at (unit.starts u) i)])
+                (set! (^ word) (bit-xor (^ word) (bit-of i))))
+              (set! i (bit-after (unit.starts u) (+ i 1))))
+            (start-note! from)
+            (unless sweep-always (hole-note! from n))))
+        (when (< next end)
+          (let ([after (bit-after (unit.starts u) (+ next 1))])
+            (inc! kept (shl (- after next) 3))
+            (set! i after)))
+        (when (>= next end) (set! i end))))
+    kept))
+
+;; (roots (name!) variable ...) defines the function that says each of a
+;; library's variables that holds a place, or may.
+(macro (roots (name) variable ...)
+  (func (name)
+    (sweep-root! (i32 variable)) ...))

@@ -5,6 +5,8 @@
 ;;;                               text's name, for what goes wrong
 ;;;   (read-form r)               the next form, or read-end after the
 ;;;                               last; and the line it began on
+;;;   (form-text-of r)            where the form that was last read is in
+;;;                               the text, and how many bytes it is
 ;;;
 ;;; What is read:
 ;;;
@@ -34,7 +36,7 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa float))
-  (export reader reader-new read-form read-end))
+  (export reader reader-new read-form read-end form-text-of))
 
 ;; What read-form returns after the last form: no form's address.
 (const read-end -1)
@@ -47,6 +49,7 @@
   [line i32]                            ; the line `at` is on
   [scratch (@ (vec u8))]                ; a text, for a string being read
   [start (@ u8)]                        ; the text's first byte
+  [from (@ u8)]                         ; the first of the form last read
   ;; the first line of the form being read that begins at or left of a
   ;; list still open there, or 0; and that list's bracket and its line
   [astray i32]
@@ -66,6 +69,7 @@
     (set! (reader.path r) path)
     (set! (reader.at r) (str-bytes text))
     (set! (reader.start r) (str-bytes text))
+    (set! (reader.from r) (str-bytes text))
     (set! (reader.end r) (+ (str-bytes text) (str-len text)))
     (set! (reader.line r) 1)
     (set! (reader.scratch r) (text-of (forms-who fs)))
@@ -419,6 +423,10 @@
   (set! (reader.astray r) 0)
   (set! (reader.astray-bracket r) none)
   (set! deep 0)
+  (set! (reader.from r) (reader.at r))
   (let ([line (reader.line r)])
     (values (if (= (reader-byte r) -1) read-end (i32 (read-any r)))
             line)))
+
+(func (form-text-of [r (@ reader)]) -> ((@ u8) i32)
+  (values (reader.from r) (- (reader.at r) (reader.from r))))

@@ -10,18 +10,25 @@
 ;;; throw.
 ;;;
 ;;; A module that is (interruptible) may be stopped between the two, if
-;;; there is a loop there. The lock is then held for good, and whoever
-;;; waits for it waits until it is stopped too. A library that says
-;;; (uninterruptible), as the heap does, reaches its unlock! before it is
-;;; stopped, unless it is asked to stop twice. A trap between the two
-;;; leaves the lock held as well.
+;;; there is a loop there, and any module may trap there. The lock is
+;;; then held, and whoever waits for it waits until it is stopped too. A
+;;; library that says (uninterruptible), as the heap does, reaches its
+;;; unlock! before it is stopped, unless it is asked to stop twice.
 ;;;
-;;; In a module whose memory isn't shared there is one thread, and
-;;; lock! and unlock! are nothing at all.
+;;; A session goes on after that, and so its host has the lock given up
+;;; (lock-broken-off). The lock that is known is the last one that the
+;;; thread took. A library that sees to its lock itself, as the heap and
+;;; the pool do, takes it by other names, and it is not that one:
+;;;
+;;;   (own-lock! at) ... (own-unlock! at)
+;;;
+;;; In a module whose memory isn't shared there is one thread, and all
+;;; of these are nothing at all.
 
 (library (ggg lock)
   (layer 0) (uninterruptible)
-  (export lock! unlock! sleep-while wake no-sleeping!))
+  (export lock! unlock! own-lock! own-unlock! lock-broken-off
+          sleep-while wake no-sleeping!))
 
 ;; Whether this thread may sleep. A browser's first thread may not: its
 ;; host says so, and it asks again and again instead.
@@ -77,7 +84,7 @@
 ;; first stop. In a function of this library, which is uninterruptible, it
 ;; would take a second. The loop looks for a stop at its top, where the
 ;; lock isn't this thread's yet.
-(macro (lock! at)
+(macro (own-lock! at)
   (if (shared-memory?)
       (if (interruptible?)
           (then (let ([lock at])
@@ -89,8 +96,28 @@
 ;; and a stack may run out wherever a function is called. So in such a
 ;; module giving up a lock calls nothing, and nothing can end the code
 ;; between that and what comes after it (heap-let-go! in heap.schwa).
-(macro (unlock! at)
+(macro (own-unlock! at)
   (if (shared-memory?)
       (if (interruptible?)
           (then (inline lock-give at))
           (else (lock-give at)))))
+
+;; The lock that this thread has, if what it runs may be broken off: the
+;; last that it took and has not given up.
+(var held (@? i32) none)
+
+(macro (lock! at)
+  (if (and (shared-memory?) (interruptible?))
+      (then (let ([taken at])
+              (own-lock! taken)
+              (set! held taken)))
+      (else (own-lock! at))))
+
+(macro (unlock! at)
+  (if (and (shared-memory?) (interruptible?)) (set! held none))
+  (own-unlock! at))
+
+;; Gives up the lock that what was broken off had. A session's host
+;; calls this, in the instance that it was broken off in.
+(func (lock-broken-off)
+  (when-some (at held) (unlock! at)))

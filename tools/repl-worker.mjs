@@ -4,127 +4,75 @@
 //
 // The compiler is the one in schwa (schwa/repl.schwa, which ./build
 // repl makes), a module beside the session's own: it is sent each
-// statement, and answers with pieces, small modules that this host
-// makes, each on the session's one memory and its one table of
-// functions, and with what to run. What a piece exports is kept by its
-// library's name, for the pieces after it to import.
+// statement, and answers with pieces, small modules, and with what to
+// run. Making the pieces and running them is the session's host, the
+// same that a browser has (host/js/ggg-session.js), with Node's
+// functions for the pieces to call (host/node/node.mjs). So a session
+// here may start threads (ggg/thread.schwa), each a worker, which
+// host/node-sdl/browser.mjs makes as a browser does.
 //
 // The session is interruptible, on a memory that threads share: its
 // code looks at a word of the memory wherever it goes round, and the
 // terminal's thread, which is told where the word is, raises bit 1 of
-// it to have what runs stopped (ggg/host.schwa says the bits).
+// it to have what runs stopped, and the top bit too to have it stopped
+// at once (ggg/host.schwa says the bits).
 //
-// It is sent { begin } and then { statement: text }, one at a time, and
-// answers each with { say: line } for every line to write, and then
-// { done }.
+// A session may have sessions below it (schwa/session.schwa), each
+// with a memory and a table of its own, and its own pieces' exports:
+// one begins with every piece that the session above it was given, in
+// order, and then is given what the compiler says is for it. Only the
+// one that statements are for runs, and only then.
+//
+// It is sent { begin } and then { statement: text }, { child: text },
+// { use: n }, { endSession: n }, { load: text } or { in: text }, one at
+// a time, and answers each with { say: line } for every line to write,
+// and then { done, at }, where `at` is the number of the session that
+// statements are for.
 import { parentPort, workerData } from 'node:worker_threads';
-import { nodeImports, nodeMemory } from '../host/node/node.mjs';
+import '../host/node-sdl/browser.mjs';
+import { nodeImports } from '../host/node/node.mjs';
+import { session } from '../host/js/ggg-session.js';
 import { chezSession, schwaSession } from './session.mjs';
 
 const { libraries, chez } = workerData;
 const say = (line) => parentPort.postMessage({ say: line });
 
-// What the compiler lays out goes in the memory's first pages, as many
-// as it is told there are (schwa/link.schwa); the heap's come after
-// them. The first piece says what memory the session is to have, if it
-// is one that threads share.
-let memory;
-const table = new WebAssembly.Table({ element: 'anyfunc', initial: 65536 });
-// a library's name -> what its pieces export
-const kept = { session: { table } };
-// the word that is raised to stop what runs, once there is one
-let word;
-
-// Makes a piece: a module of the bytes, with what it imports found among
-// the host's own and what the pieces before it export.
-function make(library, hex) {
-  const module = new WebAssembly.Module(Buffer.from(hex, 'hex'));
-  for (const { module: from, name, kind } of
-       WebAssembly.Module.imports(module)) {
-    if (from.startsWith('(') && kept[from]?.[name] === undefined) {
-      throw new Error(`${name} of ${from} is in no piece (a ${kind})`);
-    }
-  }
-  const [mark] = WebAssembly.Module.customSections(module, 'interruptible');
-  if (!memory) {
-    memory = nodeMemory(module) ?? new WebAssembly.Memory({ initial: 256 });
-    if (mark && memory.buffer instanceof SharedArrayBuffer) {
-      const at = Number(new TextDecoder().decode(mark));
-      word = new Int32Array(memory.buffer, at, 1);
-      parentPort.postMessage({ word: { buffer: memory.buffer, at } });
-    }
-  }
-  // a session that can be stopped takes no piece that can't be
-  if (word && !mark) {
-    throw new Error(`a piece of ${library} is not interruptible`);
-  }
-  const imports = nodeImports(module, () => memory, [], memory, kept);
-  // a stop that was asked for while it was compiled is not for its start
-  if (word) Atomics.store(word, 0, 0);
-  const { exports } = new WebAssembly.Instance(module, imports);
-  Object.assign(kept[library] ??= {}, exports);
+// A session as this host has it: its own host; the word that is raised
+// to stop what runs, once there is one; and the lines it was sent that
+// it has not done yet, which `done` is told of.
+function sessionNew(label, above) {
+  const one = { label, above, word: undefined, done: null };
+  one.host = session({
+    string: () => '',
+    said: (kind, text) => say(text),
+    ran: () => one.done(),
+    imports: (piece, memory, kept) =>
+      nodeImports(piece, () => memory, [], memory, kept),
+    word: (buffer, byte) => { one.word = { buffer, at: byte }; },
+  });
+  return one;
 }
 
-// A float as the shortest number that is that float.
-function shortest(x, float32) {
-  if (!float32 || !Number.isFinite(x)) return String(x);
-  for (let digits = 1; digits < 10; digits++) {
-    const short = Number(x.toPrecision(digits));
-    if (Math.fround(short) === x) return String(short);
+// The sessions by their numbers, and the one that statements are for.
+const sessions = [sessionNew('(repl)', -1)];
+let at = 0;
+
+// Has a session do some lines, each its words, and returns once it has.
+const does = (one, lines) => new Promise((done) => {
+  one.done = done;
+  one.host.lines(lines);
+});
+
+// Tells the terminal which word stops the session that runs, if it is
+// another than it was told last.
+let told;
+function tell() {
+  const { word } = sessions[at];
+  if (word && word !== told) {
+    told = word;
+    parentPort.postMessage({ word });
   }
-  return String(x);
 }
-
-function written(value, type) {
-  switch (type) {
-    case 'f32': return shortest(value, true);
-    case 'reference': return value === null ? 'none' : 'a reference';
-    default: return String(value);
-  }
-}
-
-// Calls what a statement asked to have run, and writes its values. What
-// was asked for before it began is not for it.
-function run(types) {
-  let result;
-  if (word) Atomics.store(word, 0, 0);
-  stops = 0;
-  try {
-    result = kept['(repl)']['%run']();
-  } catch (e) {
-    say(e instanceof WebAssembly.Exception
-      ? 'it threw, and nothing caught it'
-      : e.message === 'unreachable' && stopped() ? wasStopped()
-      : `it stopped: ${e.message}`);
-    return;
-  }
-  if (types.length === 0) return;
-  const values = types.length === 1 ? [result] : result;
-  say(values.map((v, i) => written(v, types[i])).join(' '));
-}
-
-// Whether the host has just told the code to stop: its "attention" was
-// asked with bit 1. And whether that was asked for twice, the top bit:
-// then it may have been in the middle of a change.
-let stops = 0;
-let atOnce = false;
-const wasStopped = () => (atOnce
-  ? 'it was stopped, perhaps in the middle of a change' : 'it was stopped');
-function stopped() {
-  const was = stops;
-  stops = 0;
-  return was > 0;
-}
-kept.host = {
-  attention(raised) {
-    if (raised & 1) stops++;
-    atOnce = raised < 0;
-    return raised & 1;
-  },
-};
-
-const plain = (text) => text.replace(/\\(.)/g, (_, c) =>
-  c === 'n' ? '\n' : c === 't' ? '\t' : c);
 
 // -- the compiler
 
@@ -132,31 +80,72 @@ const compiler = chez
   ? chezSession(libraries)
   : schwaSession(['(interruptible)', '(shared-memory 16384)', ...libraries]);
 
-// Does what the compiler answered.
-function act(answers) {
-  for (const line of answers) {
-    const [what, a, b] = line.split('\t');
-    try {
-      if (what === 'piece') make(a, b);
-      else if (what === 'run') run(a ? a.split(' ') : []);
-      else if (what === 'say') say(plain(a));
-      else if (what === 'error') {
-        say(plain(a).replace(/Exception in schwa: /g, '')
-            .replace(/^%run: /, ''));
+let count = 0;                          // how many pieces there were
+
+// Does what the compiler answered. A piece is for the session that
+// statements are for, or for those that the line before it says.
+async function act(answers) {
+  let to;
+  for (const answer of answers) {
+    const line = answer.split('\t');
+    const [what, a, b, c] = line;
+    if (what === 'piece') {
+      const bytes = Buffer.from(b, 'hex');
+      const piece =
+        ['piece', a, new WebAssembly.Module(bytes), bytes, ++count];
+      for (const n of to ?? [at]) await does(sessions[n], [piece]);
+      to = undefined;
+    } else if (what === 'forget') {
+      // pieces that nothing needs any more, by their numbers
+      const numbers = a.split(' ').map(Number);
+      for (const n in sessions) sessions[n].host.forget(numbers);
+    } else if (what === 'to') {
+      to = a.split(' ').map(Number);
+    } else if (what === 'session') {
+      // a session below another, which has what that one was given
+      const s = sessionNew(b, Number(c));
+      await does(s, sessions[s.above].host.pieces.map(
+        ([library, module, number]) =>
+          ['piece', library, module, undefined, number]));
+      sessions[a] = s;
+      at = Number(a);
+    } else if (what === 'end') {
+      // a session and those below it, which come after it: statements
+      // are for the one above it, if they were for one of them
+      const ended = a.split(' ').map(Number);
+      if (ended.includes(at)) at = sessions[ended[0]].above;
+      for (const n of ended) {
+        sessions[n].host.end();
+        delete sessions[n];
       }
-    } catch (e) {
-      say(stopped() ? wasStopped() : `the host: ${e.message}`);
-    }
+    } else await does(sessions[at], [line]);
   }
+}
+
+// What the terminal asks, as the compiler is asked it: a statement, or
+// what a line that begins with a colon says.
+function answered(asked) {
+  if (asked.begin) return compiler.begun;
+  if (asked.child !== undefined) return compiler.child(asked.child);
+  if (asked.use !== undefined) return compiler.use(asked.use);
+  if (asked.endSession !== undefined) {
+    return compiler.endSession(asked.endSession);
+  }
+  if (asked.load !== undefined) return compiler.load(asked.load);
+  if (asked.in !== undefined) return compiler.in(asked.in);
+  return compiler.statement(asked.statement);
 }
 
 parentPort.on('message', async (asked) => {
   if (asked.end) {
     compiler.end();
+    for (const one of sessions) one?.host.end();
     parentPort.close();
     return;
   }
-  act(asked.begin ? await compiler.begun
-                  : await compiler.statement(asked.statement));
-  parentPort.postMessage({ done: true });
+  const answers = await answered(asked);
+  if (asked.use !== undefined && answers.length === 0) at = asked.use;
+  await act(answers);
+  tell();
+  parentPort.postMessage({ done: true, at });
 });

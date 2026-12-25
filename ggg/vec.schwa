@@ -122,6 +122,9 @@
   (when (built-for? checks) (must-be-set n))
   (let ([want (+ (i64-u (vec-count v)) (i64 n))])
     (when (>u want (i64-u (vec.room v)))
+      ;; one that was never begun, a buffer of zeros, has elements of no
+      ;; size, which would all be written over one another
+      (when (= (vec.size v) 0) (unreachable))
       (let ([room (shl (i64 1) (- 64 (i64.clz (bit-or (- want 1) 7))))]
             [bytes (* room (i64-u (vec.size v)))])
         ;; fewer than none in all is more than memory has, too

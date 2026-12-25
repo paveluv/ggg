@@ -19,6 +19,14 @@
 (func (theme!)
   (theme-use! (themes 0)))
 
+;; What is around the app wants this theme, by its maker, or none if 0.
+(var around i32 0)
+
+(impl (theme-wanted! [t (@ theme)]) -> i32
+  (unless around (return 0))
+  (maker around t)
+  1)
+
 ;; Presses the left button at (x, y) and lets it go, a frame apart: the
 ;; frames are drawn by whoever calls, between.
 (func (down! [x f32] [y f32])
@@ -44,6 +52,56 @@
 ;; "hello" and "helo" with an e that has an acute accent, in UTF-8.
 (data hello u8 104 #xc3 #xa9 108 108 111)
 (data helo u8 104 #xc3 #xa9 108 111)
+
+;;; ---------------------------------------------------------------- themes
+
+(buffer another theme 1)
+
+;; Whether the next frame is drawn in the theme that a maker makes.
+(func (drawn-in? [m i32]) -> i32
+  (begin!)
+  (ui-end)
+  (maker m another)
+  (= (theme.ground ui-theme) (theme.ground another)))
+
+(test theme-chosen
+  ;; the one that the app began in, with nothing around it
+  (themes-begin! 0)
+  (check (drawn-in? (function maker dusk)))
+  (check (= (themes-shown) themes-count))
+  (check (= (theme-now) 0))
+  ;; the one that is wanted, from the next frame on, and as it changes
+  (set! around (function maker paper))
+  (check (drawn-in? (function maker paper)))
+  (check (= (themes-shown) (+ themes-count 1)))
+  (check (= (theme-now) themes-count))
+  (set! around (function maker line))
+  (check (drawn-in? (function maker line)))
+  ;; which is made only when it changes
+  (let ([era theme-era])
+    (check (drawn-in? (function maker line)))
+    (check (= theme-era era)))
+  ;; the one after the last is the first, chosen here, and kept
+  (theme-go! (+ (theme-now) 1))
+  (check (= (theme-now) 0))
+  (check (drawn-in? (function maker dusk)))
+  (set! around (function maker glass))
+  (check (drawn-in? (function maker dusk)))
+  ;; an accent and a size are over whatever the theme is
+  (theme-accent! (rgb #x123456))
+  (theme-go! themes-count)
+  (check (drawn-in? (function maker glass)))
+  (check (= (theme.accent ui-theme) (rgb #x123456)))
+  (theme-accent! 0)
+  ;; none is wanted any more: the first, by its number
+  (set! around 0)
+  (check (drawn-in? (function maker dusk)))
+  (check (= (theme-now) 0))
+  (theme-go! (- (theme-now) 1))
+  (check (= (theme-now) (- themes-count 1)))
+  (check (drawn-in? (function maker line)))
+  (theme-go! themes-count)
+  (check (= (theme-now) 0)))
 
 ;;; ---------------------------------------------------------------- dates
 

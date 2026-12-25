@@ -115,9 +115,10 @@ one:
 | 19 | A long written step is no addition | build | 80 | 9.6 |
 
 schwac was 337,341 bytes in this branch, with the five fixes and row 4,
-when all this was measured, and is 338,136 since step 1 of part 12. It
+when all this was measured, and was 338,136 after step 1 of part 12. It
 was 341,942 before them: the first of the five saves more than the rest
-add. The joined compiler is 371,157, which is 33,816 more, or 10.0%. Of
+add. With `main` merged into the branch it is 345,180, and on `main` alone
+349,322. The joined compiler is 371,157, which is 33,816 more, or 10.0%. Of
 that 17,200 are rows 1 to 10, 5.1%, and 16,600 rows 12 and 13, 4.9%. The
 sizes of the rows are what each added as it was put in, rounded. Rows 14
 and 15 were never put in: each was measured on an earlier compiler. Rows 16
@@ -158,11 +159,11 @@ becomes of those.
 
 1. *Decided on 2026-12-24, and done:* **the faults that part 12 gives to
    step 1 are mended**. That is 18 here, for 795 bytes of schwac, 0.2%,
-   each with its test, but for a part of 17 and of 20. Three more no
-   longer happen on `main`, whose sessions were written anew, and come
-   here with its merge. The worst of all is mended here and still on
-   `main`: schwac builds a wrong `case` (fault 1). It waits only for this
-   branch to be merged.
+   each with its test, but for a part of 17 and of 20. Three more went
+   when `main` was merged into this branch, since its sessions had been
+   written anew. The worst of all is mended here and still on `main`:
+   schwac builds a wrong `case` (fault 1). It waits only for this branch
+   to be merged there.
 2. **The small ones, rows 1, 3, 5, 7, 8 and 9, for 7.2 KB, 2.1%?** I
    recommend yes. A no leaves four faults silent. Two have happened, three
    times or more: a place moved by bytes, and a field that was never set.
@@ -1036,8 +1037,7 @@ Leave `[depth 0]` out, and it does not build: "doc.depth is not said".
 
 Three real faults were of a field read before it was set. `doc.depth` is
 one of them, still on `main` and mended in this branch: the depth of a
-text's first
-paragraph was whatever the freed memory held.
+text's first paragraph was whatever the freed memory held.
 
 ## The forms
 
@@ -2046,7 +2046,7 @@ there and read again, not written anew. What I would not do is take the
 branch as it is: it is some 260 commits of eight trials.
 
 1. **Live faults, before any feature**: *done*, 18 of the list below, and
-   three that come from `main`.
+   three that came from `main`.
 2. **Refusals** (part 5), with the kind's number first, and the numbers
    from 2^63 on. `known?` comes here, for `each` of a buffer needs it. 5.2
    waits for step 5: its message, "a test makes (@ shot) of it", is only
@@ -2101,11 +2101,13 @@ Mistakes that are known to be taken.
 Each was run again on `main`, or read there where a run needs a server, a
 window or a GPU's driver. Three are not in `main`: 31 is of the heap that
 checks, 34 of a test that comes with row 12, and 37 of the joined compiler.
-Those marked *mended* are in this branch, not merged, so `main` still has
-them. Those marked *on `main`* don't happen there since its sessions were
-written anew, and come with its merge. The others go with the step that
-they name. What the mends cost: schwac grew by 795 bytes, 590 of them for
-fault 23, and builds itself in the same time. A program grew by 39 to 155
+Those marked *mended* are mended in this branch, which is not merged into
+`main`, so `main` still has them. Those marked *from `main`* went when
+`main`, whose sessions had been written anew, was merged into this branch.
+The others go with the step that they name. The tests of the mends pass
+after that merge, those of a session in the new sessions too. What the
+mends cost: schwac grew by 795 bytes, 590 of them for fault 23, and builds
+itself in the same time. A program grew by 39 to 155
 bytes where it uses a library that was mended. An append to a vector takes
 0.16 ns longer; adds, maps and the pool take what they took.
 
@@ -2157,7 +2159,7 @@ bytes where it uses a library that was mended. An append to a vector takes
     that a field's type names was given again, nor when a field of several
     goes from `u8` to `i8`, as `[tags u8 4]`. One made with `sub` keeps its
     base's old fields, in the joined compiler as well. *Mended*, in both
-    sessions, with a hook whose types changed so. `main` has it still.
+    sessions, with a hook whose types changed so.
 16. `tests/meta.ss` has `(+ names (shl i 2))` of a place of words: four
     words for each i (5.1). It only builds, so nobody saw it. *Step 2.*
 17. `alert!` and `key-update!` of `ggg/net/tls.schwa` read up to two bytes
@@ -2192,9 +2194,8 @@ bytes where it uses a library that was mended. An append to a vector takes
 24. A session builds what is stale in the order it was last defined, so a
     new layout can refuse a right function: "g: f wants (@ shot), has (@
     shot)", `stale-units` and `define-statement!` in `schwa/session.schwa`.
-    It did not come again here. By what the code says it can't on
-    `main`. The Chez compiler's session did the same, and is *mended*:
-    all is defined before a function is built. *On `main`.*
+    The Chez compiler's session did the same, and is *mended*: all is
+    defined before a function is built. *From `main`.*
 25. In a session of the Chez compiler, a buffer is not made again when its
     layout is given again, and a `const` made of another keeps its old
     value. schwac's session does both right. *Mended.*
@@ -2206,14 +2207,13 @@ bytes where it uses a library that was mended. An append to a vector takes
     `ggg/sound.schwa` and `ggg/clip.schwa`. It is given back after each
     instrument now. *Mended.*
 28. `(pool-start! 3)` typed in a session of `tools/repl.mjs` ends the
-    session with an error of the host's. *On `main`.*
+    session with an error of the host's. *From `main`.*
 29. The certificate's key of an unknown kind, and `fn.type` (part 7).
     *Step 6, by `new`.*
 30. A session can answer a `(begin ...)` with a piece that has one function
     twice, which no engine takes: it defines c, and then gives b, which c
     calls, another type. The session says "defined c", and a call of c
-    stops. The joined compiler does it too. *Mended*, and right on `main` as
-    well.
+    stops. The joined compiler does it too. *Mended.*
 31. In a build with checks, a stack that runs out inside the heap can
     leave a block that is later said to be used after it was freed. The
     manual says to begin again there. *Not to be mended: the checks' own
@@ -2238,7 +2238,7 @@ bytes where it uses a library that was mended. An append to a vector takes
     because a function no longer builds, leaves some of itself behind.
     After it `(pt.y (mk))` says "pt.y is of a record of pt, and is given (@
     pt)". It matters more with `new`, which makes such refusals common
-    (part 7). *On `main`.*
+    (part 7). *From `main`.*
 37. In the joined compiler a test that only a build with checks has makes
     a later `sure` needless there, while a normal build needs it (9.6).
     *Step 5.*

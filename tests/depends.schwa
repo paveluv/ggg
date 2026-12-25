@@ -93,6 +93,26 @@ b
 (got)
 (i32.load (+ room 1))
 
+;; a variable that begins with something else begins again: with a
+;; constant that is another, or memory that is elsewhere now; and one
+;; that begins with what is as it was keeps what it holds, with a
+;; function that is another, but called the same way, too
+(const lives-most 3)
+(var lives i32 lives-most)
+(var spare i32 3)
+(set! lives 1) (set! spare 1)
+(const lives-most 5)
+lives
+spare
+(var first-of-room (@ i32) ((@ i32) (i32 room)))
+(buffer room i32 8)
+(= (i32 first-of-room) (i32 room))
+(signature (turning [n i32]) -> i32)
+(func (turned [n i32]) -> i32 (+ n 1))
+(var turner i32 (function turning turned))
+(func (turned [n i32]) -> i32 (+ n 100))
+(turning turner 1)
+
 ;; what the collector keeps: a struct that is written the same is the
 ;; same, and one that changes has what is made of it built again
 (struct spot [x f32] [y f32])
@@ -223,3 +243,21 @@ k2
 (sum-to 100 0)
 (inline sum-to 10 0)
 (call sum-to 10 0)
+
+;; a statement that is refused leaves the table of functions as it was:
+;; a function whose value it took first has no place there, which the
+;; next one defined is given; and nor has one that has no code of its
+;; own, being for any type, and was defined again in it
+(signature (of-float [x f32]) -> f32)
+(func (lost) -> f32 (+ (of-float (function of-float cos) 0.0) (nowhere)))
+(func (nines [x f32]) -> f32 999.0)
+(of-float (function of-float cos) 0.0)
+(of-float (function of-float nines) 0.0)
+(func inline (fifth-of [x (@ T)]) -> f32 (any T) (* 0.2 (f32 (i32 x))))
+(begin
+  (func (fifth-of [x f32]) -> f32 (* 0.2 x))
+  (func (lost) -> f32 (nowhere)))
+(func (eights [x f32]) -> f32 888.0)
+(func (fifth-of [x f32]) -> f32 (* 0.2 x))
+(of-float (function of-float fifth-of) 15.0)
+(of-float (function of-float eights) 0.0)

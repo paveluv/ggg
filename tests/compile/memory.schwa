@@ -30,6 +30,11 @@
 (const names-size (size-of names))
 (buffer per-name i32 (/ (size-of names) 2))
 
+;; and so is a buffer's, and one of nothing has none
+(buffer three-wide f64 3)
+(buffer nothing-in i32 0)
+(data no-primes i32)
+
 ;; layouts: a field is at a multiple of its size
 (layout point [x f32] [y f32])
 (layout mixed
@@ -114,7 +119,12 @@
 (func (name-sizes) -> i32
   (+ names-size (i32.load per-name) (size-of names)))
 
+;; 24, and nothing for the two that hold nothing
+(func (buffer-sizes) -> i32
+  (+ (size-of three-wide) (size-of nothing-in) (size-of no-primes)))
+
 (expose "name-sizes" name-sizes)
+(expose "buffer-sizes" buffer-sizes)
 (expose "use-consts" use-consts)
 (expose "half-of" half-of)
 (expose "greet" greet)

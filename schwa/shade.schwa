@@ -86,9 +86,12 @@
 (library (schwa shade)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa words) (schwa float)
+          (schwa fail) (schwa forms) (schwa words) (schwa sweep)
+          (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
-  (export shades-begin! shade-into! shader-has? shader-fn-in?
+  (export shade-roots! shades-begin! shades-done! shades-had shades-had!
+          shade-into!
+          shader-has? shader-fn-in? shader-calls?
           shader-in-hand shader-writes?
           ;; a target, and the targets that the compiler has
           writer does does-1 does-2 does-3 does-6 gives gives-1 gives-2
@@ -1022,15 +1025,37 @@
                                         ; called it first, or -1
 (var calling i32 -1)                    ; the one being written, or -1
 
-;; The functions that the shaders written since (shades-begin!) are
-;; made of: two words each, a shader's number and a function's name.
+;; The functions that the shaders are made of, two words each, a
+;; shader's number and a function's name; and the signatures that they
+;; call through a function's value by. Both are of the shaders as they
+;; were last written whole: those of a writing are kept apart from
+;; (shades-begin!) to (shades-done!), which one that is refused never
+;; comes to.
 (var had (@? (vec i32)) none)
+(var had-sigs (@? (vec i32)) none)
+(var having (@? (vec i32)) none)
+(var having-sigs (@? (vec i32)) none)
 
 ;; The name of the shader that is being written, or was last.
 (var in-hand (@? str) none)
 
 (func (shades-begin!)
-  (set! had (vec-of c-who i32)))
+  (set! having (vec-of c-who i32))
+  (set! having-sigs (vec-of c-who i32)))
+
+(func (shades-done!)
+  (set! had having)
+  (set! had-sigs having-sigs))
+
+;; What the shaders last written are made of, their functions and then
+;; their signatures, and the same put back: a session keeps what its own
+;; shaders are made of while another's are written (session.schwa).
+(func (shades-had) -> ((@? (vec i32)) (@? (vec i32)))
+  (values had had-sigs))
+
+(func (shades-had! [fns (@? (vec i32))] [sigs (@? (vec i32))])
+  (set! had fns)
+  (set! had-sigs sigs))
 
 (func (shader-in-hand) -> (@ str)
   (sure in-hand))
@@ -1051,6 +1076,22 @@
     (for (k 0 (shr-u (vec-count (sure had)) 1))
       (when (= (vec-i32 (sure had) (+ (shl k 1) 1)) atom) (return 1))))
   0)
+
+;; Whether a function is one that a shader has among those it chooses
+;; from, once something takes its value.
+(func (shader-calls? [f (@ fn)]) -> i32
+  (when had-sigs
+    (for (k 0 (vec-count (sure had-sigs)))
+      (when (chosen-by? ((@ sig) (vec-i32 (sure had-sigs) k)) f)
+        (return 1))))
+  0)
+
+;; Whether a call through a value, by a signature, may be of a function.
+(func (chosen-by? [s (@ sig)] [f (@ fn)]) -> i32
+  (and (= (fn.params f) (sig.params s)) (= (fn.result f) (sig.result s))
+       (= (fn.module f) none)
+       (same-types? ((@ i32) (fn.param-types f)) ((@ i32) (sig.param-types s))
+                    (sig.params s))))
 
 (func (fn-number! [f (@ fn)]) -> i32
   (for (k 0 (vec-count (sure fns)))
@@ -1453,8 +1494,9 @@
 (func (shader-fn [number i32]) -> (@ fn)
   (fn-at number))
 
-(func (call! [f (@ fn)] [i (@ instr)])
-  (let ([n (fn.params f)]
+(func (call! [g (@ fn)] [i (@ instr)])
+  (let ([f (shade-body g)]
+        [n (fn.params g)]
         [args (mem-alloc c-who (max 8 (shl (fn.params f) 2)))]
         [arg-types (mem-alloc c-who (max 8 (shl (fn.params f) 2)))]
         [(count types) (results-of f)])
@@ -1470,7 +1512,7 @@
                           "calls, and no shader's")))
        (given! f args arg-types
                (if (bit-and (i32 (instr.b i)) 64)
-                   ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+                   ((@? memdef) (i32 (shr-u (instr.b i) 32)))
                    none))]
       [else
        (let ([number (fn-number! f)]
@@ -1514,13 +1556,13 @@
         (i32.store ((@ i32) (+ args (shl k 2))) v)))
     (when result
       (set! name (gives-1 (writer.var (sure w)) result)))
+    (vec-push-i32! (sure having-sigs) (i32 s))
     (does-1 (writer.switch (sure w)) place)
     (for (k 0 (vec-count (sure c-table-fns)))
       (let ([f ((@ fn) (vec-i32 (sure c-table-fns) k))])
-        (when (and (fn.valued f) (= (fn.params f) n)
-                   (= (fn.result f) result) (= (fn.module f) none)
-                   (same-types? ((@ i32) (fn.param-types f))
-                                ((@ i32) (sig.param-types s)) n))
+        ;; of what the session whose shaders these are can name, if
+        ;; they are a session's
+        (when (and (fn.valued f) (shade-sees? (def.lib f)) (chosen-by? s f))
           (let ([number (fn-number! f)])
             (vec-push-i32! (sure calls) (fn-number! (sure cur)))
             (vec-push-i32! (sure calls) number)
@@ -1706,7 +1748,7 @@
 (func (memory-op! [i (@ instr)] [by (@? instr)])
   (let ([op (instr.op i)]
         [m (if (bit-and (i32 (instr.b i)) 64)
-               ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+               ((@? memdef) (i32 (shr-u (instr.b i) 32)))
                none)]
         [atomic (atomic-op? (instr.op i))]
         [swaps (= (instr.op i) op-i32.atomic.rmw.cmpxchg)]
@@ -2829,8 +2871,8 @@
     (reach! second)
     (stages! second)
     (for (k 0 (vec-count (sure fns)))
-      (vec-push-i32! (sure had) number)
-      (vec-push-i32! (sure had) (fn.atom (fn-at k))))
+      (vec-push-i32! (sure having) number)
+      (vec-push-i32! (sure having) (fn.atom (fn-at k))))
     ;; what a host is to know, and the memories, each by its place
     (write-parts head "//! shader " (int number) " " (str name)
                  (str (if second " draws\n" " computes\n")))
@@ -2937,3 +2979,9 @@
                                          (shl k 2))))))
                           (i32.load ((@ i32) (+ types (shl k 2))))))))
     (does-2 (writer.end (sure w)) all (i32 (text->str c-who head)))))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (shade-roots!)
+  w stack cur varies names-set parts around fns calls callers had had-sigs
+  having having-sigs in-hand needs uses given memories touches atomics
+  written-ever waiting in-first in-second in-options named named-in)

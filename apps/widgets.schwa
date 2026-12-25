@@ -60,7 +60,6 @@
 (data size-px f32 12.0 0.0 17.0 20.0)
 
 (var page i32 0)
-(var theme-k i32 0)
 (var accent-k i32 0)
 (var size-k i32 1)
 (var all-off i32 0)
@@ -75,10 +74,6 @@
   (let ([t (sure status)])
     (text-is! t s)
     (text-int! t (i64 n))))
-
-(func (theme-k! [k i32])
-  (set! theme-k (rem (+ k themes-count) themes-count))
-  (theme-use! (themes theme-k)))
 
 ;;; ---------------------------------------------------------------- the checks
 ;;; Each check is on a page, which is shown when it is: what to do, and
@@ -1292,7 +1287,7 @@
   (set! reading (doc-new))
   (let ([(bytes n) (str-span (reading-text))])
     (doc-markdown! (sure reading) bytes n))
-  (theme-k! 0))
+  (themes-begin! 0))
 
 (impl (app-pointer [what i32] [x f32] [y f32] [button i32])
   (ui-pointer what x y button))
@@ -1306,7 +1301,7 @@
 (impl (app-key [key i32] [mods i32])
   (unless (or (ui-key key mods) (command? mods))
     (case key
-      [(#\t #\T) (theme-k! (+ theme-k 1))]
+      [(#\t #\T) (theme-go! (+ (theme-now) 1))]
       [(#\d #\D) (set! all-off (not all-off))]
       [(key-return) (show-check! (+ shown 1))]
       [(key-backspace) (show-check! (- shown 1))])))
@@ -1376,9 +1371,9 @@
       (ui-flow-begin x y w g)
       (let ([(dx dy) (ui-flow-place (* 4.0 ch) ch)]
             [now (ui-dropdown id-theme dx dy (* 4.0 ch) ch theme-names
-                              themes-count theme-k)])
-        (when (!= now theme-k)
-          (theme-k! now)))
+                              (themes-shown) (theme-now))])
+        (when (!= now (theme-now))
+          (theme-go! now)))
       (ui-tip "The theme (T)")
       (let ([(dx dy) (ui-flow-place (* 4.6 ch) ch)]
             [now (ui-dropdown id-accent dx dy (* 4.6 ch) ch accent-names 6
@@ -1432,7 +1427,7 @@
       (set! page (ui-nav id-nav nx ny nw page-names page-glyphs pages page))
       (ui-scroll-end nw (ui-nav-h pages)))
     (ui-label (+ m p) (- h m p (ui-control-h)) (- side p p) (ui-control-h)
-              (string-of "Theme: " (str (^ (+ theme-names theme-k))))
+              (string-of "Theme: " (str (^ (+ theme-names (theme-now)))))
               label-faint)
     ;; the bar over the page, the page, and the band of checks
     (let ([th (top-bar-h mw)]

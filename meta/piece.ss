@@ -39,6 +39,13 @@
 ;; out; the heap's pages come after them.
 (define session-pages 256)
 
+;; Refuses what was laid out, if it is more than a session has room for.
+(define (within-pages!)
+  (when (> (memory-pages) session-pages)
+    (schwa-error "the session lays out ~a pages of memory, and has ~a \
+                  for that"
+                 (memory-pages) session-pages)))
+
 ;; Whether a definition is something that a module holds as it runs,
 ;; and so is in a piece: the rest are the compiler's alone.
 (define (runs? d)
@@ -137,7 +144,10 @@
      (when (and (gvar? d) (procedure? (gvar-init d)))
        (gvar-init-set! d ((gvar-init d)))))
    own)
-  (let* ([named (piece-names own)]
+  (let* (;; so the session's table is to be as long as the places given
+         ;; out: the piece fills and calls none past them
+         [slots (+ 1 (length *table-fns*))]
+         [named (piece-names own)]
          [others (filter (lambda (d) (and (runs? d) (not (own? d)))) named)]
          ;; a function of another piece that has a place in the table
          ;; and isn't in it yet is put there by this one
@@ -155,10 +165,7 @@
          [elems (filter elemdef? named)]
          [new-segments (list-head *segments*
                                   (- (length *segments*) *segments-sent*))])
-    (when (> (memory-pages) session-pages)
-      (schwa-error "the session lays out ~a pages of memory, and has ~a \
-                    for that"
-                   (memory-pages) session-pages))
+    (within-pages!)
     (assign-ids! (append own others types asides elems))
     (line "(module")
     (print-type-defs port types)
@@ -182,7 +189,10 @@
                         ,@(if (tabledef-most d) (list (tabledef-most d)) '())
                         ,(wasm-type (tabledef-type d)))])))))
      (filter (lambda (d) (not (memdef? d))) others))
-    (field `(import "session" "table" (table ,fn-table 1 funcref)))
+    (field `(import "session" "table" (table ,fn-table ,slots funcref)))
+    ;; and says so in a section, for a host that can't read the import's
+    ;; least, as a browser can't: it makes the table longer first
+    (field `(@custom "table" ,(format "~a" slots)))
     ;; the session's memory is the first, as a module's own is
     (field `(import "host" "memory" (memory 1)))
     (for-each
@@ -266,7 +276,8 @@
     ;; places, and its data gone out
     (for-each (lambda (d) (hashtable-set! *home* d label)) own)
     (for-each (lambda (f) (hashtable-set! *placed* f #t)) to-place)
-    (set! *segments-sent* (length *segments*))))
+    (set! *segments-sent* (length *segments*))
+    (memory-keep!)))
 
 ;; Returns the bytes of the piece: the module that print-piece writes.
 (define (piece-bytes label own)

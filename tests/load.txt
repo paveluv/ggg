@@ -1,0 +1,344 @@
+> :load (out load app)
+loaded (out load app shades): 6 defined
+loaded (out load app sums): 3 defined
+loaded (out load app): 7 defined
+implemented tint
+> (show)
+1140
+> (sum-shade)
+14
+> (tinted)
+29
+> (name-length)
+5
+> white
+white is not defined: (out load app shades) has it, and doesn't export it
+> (helper)
+helper is not defined: (out load app shades) has it, and doesn't export it
+  in (helper)
+> (func (shade-count) -> i32 0)
+shade-count is (out load app shades)'s, loaded open:
+:in (out load app shades) defines it again, or its file, loaded again
+> (func (later [n i32]) -> i32 (* n 1000))
+redefined later
+> (show)
+2040
+> (count!)
+1
+> (count!)
+2
+> :load (out load app)
+loaded (out load app shades): 1 redefined, 5 unchanged
+loaded (out load app sums): 3 unchanged
+loaded (out load app): 1 redefined, 6 unchanged
+redefined in (out load app shades): helper
+redefined: later
+> (show)
+1160
+> (count!)
+3
+> (tinted)
+29
+> :load (out load app)
+loaded (out load app shades): 1 redefined, 5 unchanged
+loaded (out load app sums): 3 unchanged
+loaded (out load app): 7 unchanged
+redefined in (out load app shades): shade
+recompiled in (out load app sums): sum-shade
+recompiled: tint
+> (sum-shade)
+42
+> (tinted)
+85
+> :load (out load app)
+out/load/app/sums.schwa:9: broken: nowhere is not defined
+> (show)
+1160
+> (sum-shade)
+42
+> :load (out load app)
+out/load/app/sums.schwa:9: white is defined twice
+> :load (out load nothing)
+there is no library (out load nothing): no file out/load/nothing.schwa here
+> :load (ggg base)
+loaded (ggg base): 52 unchanged
+> :load (out load clash)
+out/load/clash.schwa:4 defines later again:
+then show no longer builds:
+show: later is not a function
+  in (later 1)
+  in (+ (later 1) (shade-count) (sum3 1 2 3))
+> (show)
+1160
+> :child
+> (show)
+1160
+> :load (out load app)
+out/load/app.schwa:1: (out load app shades) is loaded open by (out load app),
+a session above this one
+> :end 1
+> (show)
+1160
+> :child
+> :load (out load other)
+loaded (out load other tally): 2 defined
+loaded (out load other): 1 defined
+> (tick)
+1
+> (tick)
+2
+> :use 0
+> :child
+> :load (out load other)
+loaded (out load other tally): 2 defined
+loaded (out load other): 1 defined
+> (tick)
+1
+> :use 2
+> (tick)
+3
+> :load (out load lone)
+loaded (out load lone): 2 defined
+> (lone)
+42
+> (twice 4)
+twice is not defined: (out load lone) has it, and doesn't export it
+  in (twice 4)
+> :use 0
+> :load (out load within)
+loaded (out load within spots): 7 defined
+loaded (out load within): 1 defined
+implemented noted
+> :in (out load within spots) hidden
+3
+> hidden
+hidden is not defined: (out load within spots) has it, and doesn't export it
+> :in (out load within spots) (var hidden i32 9)
+> :in (out load within spots) hidden
+9
+> :in (out load within spots)
+(func (hid [n i32]) -> i32
+  (* n hidden))
+(hid 2)
+defined in (out load within spots): hid
+cpu-only: hid (reads hidden, a global)
+18
+> (hid 2)
+hid is not defined: (out load within spots) has it, and doesn't export it
+  in (hid 2)
+> :in (out load within spots) (const spots-most 5)
+redefined in (out load within spots): spots-most
+> spots-most
+5
+> (import (out load within spots))
+imported (out load within spots)
+> :in (out load within spots) (layout spot [x i32] [y i32])
+defined in (out load within spots): spot.y
+redefined in (out load within spots): spot
+unchanged in (out load within spots): spot.x
+begun again in (out load within spots): spots
+recompiled in (out load within spots): spot-at
+> (set! (spot.y (spot-at 1)) 6) (spot.y (spot-at 1))
+6
+> (func (second) -> i32 (spot.y (spot-at 1)))
+defined second
+cpu-only: second (goes to the module's own memory)
+> :in (out load within spots) (layout spot [x i32])
+out/load/within/spots.schwa:8 defines spot-at again:
+then second no longer builds:
+second: spot.y is not defined
+  in (spot.y (spot-at 1))
+> (spot.y (spot-at 1))
+6
+> (note-twice 1)
+3
+> :in (out load within spots) (impl (noted [n i32]) -> i32 (* n hidden))
+reimplemented in (out load within spots): noted
+cpu-only: noted (reads hidden, a global)
+> (note-twice 1)
+81
+> :in (out load within spots) (func (hid [n i32]) -> i32
+  (* n nowhere))
+hid: nowhere is not defined
+  in (* n nowhere)
+> :in (out load within spots) (import (nowhere at all))
+there is no library (nowhere at all): no file nowhere/at/all.schwa here
+> :in (out load within spots) (consts 0 (a-one)) (nowhere) (const no 1)
+a constant's name is a name
+> :in (out load within spots) (import (ggg text)) (text-size (text-of none))
+imported (ggg text)
+0
+> (text-size (text-of none))
+text-size is not defined: (ggg text) exports it
+  in (text-size (text-of none))
+> (func (second) -> i32 2)
+redefined second
+> :load (out load within)
+loaded (out load within spots): 5 redefined, 2 unchanged
+loaded (out load within): 1 unchanged
+redefined in (out load within spots): spot, spots, spot-at, spots-most, noted
+implemented noted
+begun again in (out load within spots): spots
+no longer defined in (out load within spots): spot.y, hid
+> (note-twice 1)
+3
+> spots-most
+4
+> :in (ggg base) (const x 1)
+(ggg base) is not a library that this session loaded:
+it loaded (out load app shades), (out load app sums), (out load within spots)
+> :in
+a library's name comes first:
+it loaded (out load app shades), (out load app sums), (out load within spots)
+> :in (out load within spots)
+after (out load within spots) is what to define or to run in it
+> :child
+> :in (out load within spots) hidden
+(out load within spots) is not a library that this session loaded
+> :load (out load roomy)
+the session lays out 307 pages of memory, and has 256 for that
+> (str-len "another sign")
+12
+> (sign-length)
+sign-length is not defined
+  in (sign-length)
+> :load (out load roomy)
+loaded (out load roomy signs): 4 defined
+loaded (out load roomy): 1 defined
+> (sign-length)
+22
+> (= from 0)
+0
+> :use 0
+> (import (out load paint) (out load wall))
+imported (out load paint) (out load wall)
+> (func (mine [n i32]) -> i32 (+ (wall-of n) (shade-of 1)))
+defined mine
+> (mine 1)
+16
+> :child
+> (func (theirs) -> i32 (+ (thicker 5) (filled 1)))
+defined theirs
+cpu-only: theirs (calls filled, cpu-only itself)
+> (coat!) (coat!)
+1
+2
+> (set! (pot.full (pot-at 1)) 7) (theirs)
+22
+> (impl (gloss [n i32]) -> i32 (+ n 1))
+implemented gloss
+> (worn)
+4
+> :load (out load paint)
+loaded (out load paint): 21 unchanged
+> :load (out load wall)
+loaded (out load wall): 5 unchanged
+> :load (out load paint)
+loaded (out load paint): 1 redefined, 20 unchanged
+redefined in (out load paint): dry
+recompiled: 1 function in (out load wall), 1 in (out load app)
+> (wall-of 1)
+1013
+> (drip 1)
+1001
+> (coat!)
+3
+> (theirs)
+22
+> :use 0
+> (mine 1)
+1015
+> (coat!)
+1
+> :load (out load paint)
+loaded (out load paint): 3 redefined, 18 unchanged
+redefined in (out load paint): thick, shade-of, dry
+recompiled: 1 function in (out load wall), 1 in (out load app), 1 in (repl 5)
+> (mine 1)
+30
+> :load (out load paint)
+loaded (out load paint): 4 redefined, 17 unchanged
+redefined in (out load paint): thick, shade-of, texture, gloss
+recompiled: 1 function in (out load wall), 1 in (out load app), 1 in (repl 5)
+> (worn)
+6000
+> :child
+> (worn)
+6000
+> :use 5
+> (worn)
+4
+> :load (out load paint)
+loaded (out load paint): 1 defined, 5 redefined, 16 unchanged
+redefined in (out load paint): pot, pots, pot-at, texture, gloss
+recompiled: 1 function in (out load wall), 1 in (repl 5)
+begun again in (out load paint): pots
+> (theirs)
+15
+> (size-of brick)
+12
+> (set! (pot.hue (pot-at 1)) 5) (pot.hue (pot-at 1))
+5
+> (link-of)
+0
+> :load (out load paint)
+(out load paint) has no shade-of to import now:
+then mine of (out load app) no longer builds:
+mine: shade-of is not defined: (out load paint) has it, and doesn't export it
+  in (shade-of 1)
+  in (+ (wall-of n) (shade-of 1))
+> (func (again) -> i32 (coat!))
+defined again
+cpu-only: again (calls coat!, cpu-only itself)
+> :load (out load paint)
+out/load/paint.schwa:8 defines coat! again:
+then again no longer builds:
+again: coat! takes 1, and is given fewer
+  in (coat!)
+> :load (out load paint)
+out/load/paint.schwa:25 defines gloss again:
+then gloss no longer builds:
+gloss doesn't have its hook's signature
+> :load (out load paint)
+out/load/paint.schwa:8: coat!: coat is not defined: the nearest name is coats
+  in (set! coat (+ coat 1))
+  in (inc! coat)
+> (coat!)
+4
+> (worn)
+4
+> :load (out load paint)
+loaded (out load paint): 1 defined, 3 redefined, 18 unchanged
+redefined in (out load paint): pot, pots, pot-at
+recompiled: 1 function in (out load wall), 1 in (repl 5)
+begun again in (out load paint): pots
+no longer defined in (out load paint): pot.hue
+no longer defined in (out load wall): brick.hue
+> (lit)
+43
+> lamp
+lamp is not defined
+> :load (out load lamp)
+out/load/lamp.schwa:1: it imports what imports it: the imports go in a circle
+> :load (out load paint)
+loaded (out load paint): 21 unchanged
+no longer defined in (out load paint): lit
+> lit
+lit is not defined
+> :load (out load paint)
+loaded (out load paint): 1 redefined, 20 unchanged
+redefined in (out load paint): coats
+recompiled: 1 function in (out load paint), 1 in (repl 5)
+begun again in (out load paint): coats
+> (coat!)
+51
+> (theirs)
+15
+> :use 0
+> :child
+> (wall-of 1)
+14
+> (coat!)
+51
+> :load (meta prelude)
+(meta prelude) is schwa's own, and is not loaded again

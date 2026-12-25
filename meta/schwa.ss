@@ -1494,8 +1494,37 @@
        (let ([value (guard (c [#t (konst-value-set! d v) (raise c)])
                       (v))])
          (konst-value-set! d value)
+         (set! *placed-konsts* (cons (cons d v) *placed-konsts*))
          value)]
       [else (raise later)])))
+
+;;; -- what is placed is kept, or taken back
+;;; What asked for memory may be refused: a statement of a session, or a
+;;; function that doesn't build there. What it had placed is then taken
+;;; back, and is placed again when something else asks for it.
+
+;; What was laid out, placed and noted when it was last all kept; and
+;; the constants that were given a value since, each with what it was.
+(define *kept* (list 16 '() '()))
+(define *placed-konsts* '())            ; ((constant . value) ...)
+
+;; Keeps what is placed: something that stays was built of it.
+(define (memory-keep!)
+  (set! *kept* (list *static-top* *segments* *held*))
+  (set! *placed-konsts* '()))
+
+;; Takes back what was placed since: the constants wait as they did.
+(define (memory-back!)
+  (for-each (lambda (k) (konst-value-set! (car k) (cdr k))) *placed-konsts*)
+  (set! *placed-konsts* '())
+  (set! *static-top* (car *kept*))
+  (set! *segments* (cadr *kept*))
+  (set! *held* (caddr *kept*))
+  (vector-for-each
+   (lambda (s)
+     (when (>= (hashtable-ref *strings* s 0) *static-top*)
+       (hashtable-delete! *strings* s)))
+   (hashtable-keys *strings*)))
 
 ;;; ---------------------------------------------------------------- nodes
 ;;; A node is a form expanded: its WAT and its type. The type is a value
@@ -3329,6 +3358,9 @@
 (define fn-table '$table:functions)
 (define *table-fns* '())                ; the functions in it, last first
 (define *table-used?* #f)               ; whether anything calls through it
+;; The functions whose value something took, where a session's have places
+;; without: each -> #t.
+(define *valued* (make-eq-hashtable))
 
 ;; Returns a function's place in the table, giving it one if it has none.
 (define (fn-slot! f)
@@ -5960,6 +5992,7 @@
                      (says (fn-params f) (fn-result f))
                      (says (sigdef-params sig) (sigdef-result sig)))))
     (ref! f)
+    (hashtable-set! *valued* f #t)
     (make-node `(i32.const ,(fn-slot! f)) 'i32)))
 
 ;; (size-of layout) is the size in bytes of a layout's record.
@@ -5976,7 +6009,7 @@
                          (memq (id-name (cadr form)) *any-names*)))))
        (make-node (place-size (place-thing (cadr form) #f)) 'lit)]
       [(and d (layout-def? d)) (make-node (layout-def-size d) 'lit)]
-      ;; and of data, in memory or kept aside, its bytes
+      ;; and of a buffer or data, in memory or kept aside, its bytes
       [(and d (aside? d))
        (make-node (bytevector-length (aside-bytes d)) 'lit)]
       [(and d (hashtable-ref *data-sizes* d #f))
@@ -6737,25 +6770,6 @@
 ;; and calls, is this library's code from here on, and stays the other's
 ;; name. A hook has one body in a module; a session may say one again,
 ;; as it may define anything again.
-;;
-;; What a hook was before it was given its body is noted, for a session,
-;; which goes on after a mistake: (function parameters body
-;; its-code's-library where place hook?).
-(define *hooks-given* '())
-
-(define (hook-was f)
-  (list f (fn-params f) (fn-body f) (fn-body-lib f) (fn-where f) (fn-seq f)
-        (fn-hook? f)))
-
-(define (hook-back! was)
-  (let ([f (car was)])
-    (fn-params-set! f (list-ref was 1))
-    (fn-body-set! f (list-ref was 2))
-    (fn-body-lib-set! f (list-ref was 3))
-    (fn-where-set! f (list-ref was 4))
-    (fn-seq-set! f (list-ref was 5))
-    (fn-hook?-set! f (list-ref was 6))))
-
 (define (def-impl! name params rest)
   (let ([params (parse-params params)])
     (let-values ([(result body) (parse-result rest)])
@@ -6787,7 +6801,6 @@
            (schwa-error "the hook ~s has its body already, from ~a"
                         name (lib-label (fn-body-lib old)))]
           [else
-           (set! *hooks-given* (cons (hook-was old) *hooks-given*))
            (fn-params-set! old params)
            (fn-body-set! old body)
            (fn-body-lib-set! old *lib*)

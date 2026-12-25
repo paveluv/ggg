@@ -484,6 +484,22 @@ an `impl` by its names alone was built and taken back: what a
 definition takes is to be on the page where it is read. It is here so
 that it is not proposed again without a case that is new.
 
+## A module's variables, all of them
+
+Code can't go over the variables of a module, as over a kind's fields
+or a list's words: each is named by hand.
+
+Where, as of 2026-12-24:
+
+- The compiler sweeps its memory (`schwa/sweep.schwa`), and has to be
+  told of every variable that holds a place. 7 libraries of `schwa/`
+  each list theirs, 131 in all, in a form `(roots (name!) var ...)`.
+  One that is left out is no mistake that a build finds: what it holds
+  is freed under it. `tests/sweep.ss` reads the sources and compares.
+
+A form that stands for all the variables of a library that hold a place
+would do away with the lists and with the test.
+
 ## A case of strings
 
 `case` chooses by numbers known as the module is built. A choice by a

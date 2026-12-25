@@ -13,7 +13,10 @@
 ;;; This reads a function's code, as the expander made it for the CPU,
 ;;; and keeps each such thing that it finds, a cause: so that whoever
 ;;; says what a function is can say why, by name. A function with
-;;; causes of both kinds can run nowhere.
+;;; causes of both kinds can run nowhere. Code that a shader has is
+;;; made another way, (shading?) being so: sin is the GPU's, a case is
+;;; no table in memory. Of such code, what it calls is read as a
+;;; shader would have that, made so too.
 ;;;
 ;;; A build has no need of it: there the expander notes a function that
 ;;; goes to what only a shader has as it meets one (fn.alone), and that
@@ -25,8 +28,9 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa instrs) (schwa wasm) (schwa defs)
-          (schwa shade))
-  (export fit-of fit-both fit-shader fit-cpu fit-neither fit-says!))
+          (schwa shade) (schwa expand))
+  (export fit-of fit-shading-of fit-both fit-shader fit-cpu fit-neither
+          fit-says!))
 
 ;; What a function is fit for: both, a shader alone, the CPU alone, or
 ;; neither. fit-working is of one that is being read, which a function
@@ -66,13 +70,20 @@
 ;; module's own.
 (func inline (memory-of [i (@ instr)]) -> (@? memdef)
   (if (bit-and (i32 (instr.b i)) 64)
-      ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+      ((@? memdef) (i32 (shr-u (instr.b i) 32)))
       none))
 
 ;; Reads an instruction of a function's code for its causes, with what
 ;; it takes.
 (func (scan-one! [causes (@ (vec cause))] [i (@ instr)])
-  (scan! causes (instr.args i))
+  (if-some (v (instr.args i))
+    (then
+      ;; of (lanes v k ...), the numbers of the lanes that it picks are
+      ;; no value of a shader's, but its words of which they are
+      (if (= (instr.op i) op-i8x16.swizzle)
+          (unless (= (instr.type v) -1) (scan-one! causes v))
+          (scan! causes v)))
+    (else (nop)))
   (let ([op (instr.op i)])
     (cond
       [(= op op-global.get) (cause! causes cause-reads (i32 (instr.a i)))]
@@ -94,7 +105,7 @@
            [(fn.gpu called) (cause! causes cause-gpu-fn g)]
            [(fn.module called) (cause! causes cause-host-fn g)]
            [else
-            (case (fit-of called)
+            (case (if reading-shader (shading-fit called) (fit-of called))
               [(fit-shader) (cause! causes cause-shader-only g)]
               [(fit-cpu fit-neither) (cause! causes cause-cpu-only g)]
               [(fit-working) (cause! causes cause-itself g)]
@@ -116,12 +127,56 @@
     (unless (= (instr.type at) -1)
       (scan-one! causes at))))
 
+;; Whether the code being read is a shader's.
+(var reading-shader i32 0)
+
 ;; Returns what a function is fit for, and keeps why. It is read once,
 ;; and again when its code is made again; and it is read of code that
 ;; no module has been made of yet, where a memory is still its
 ;; definition: a session asks as it builds a function, before the piece.
 (func (fit-of [f (@ fn)]) -> i32
   (when (fn.fit f) (return (fn.fit f)))
+  (fit-read f 0))
+
+;; The same, of a function whose code was made as a shader has it
+;; (session.schwa, expand-shading!).
+(func (fit-shading-of [f (@ fn)]) -> i32
+  (when (fn.fit f) (return (fn.fit f)))
+  (fit-read f 1))
+
+;; What a function that code of a shader's calls is fit for, as a
+;; shader has its code: made so, read, and the function then put back
+;; as it was, built or not yet. One that can't be made so is the CPU's.
+(func (shading-fit [f (@ fn)]) -> i32
+  (when (fn.shade-fit f) (return (fn.shade-fit f)))
+  (when (or (fn.module f) (fn.empty f))
+    (return fit-cpu))
+  (let ([kept (mem-new c-who fn)]
+        [was-interruptible interruptible]
+        [was-shading shading-now]
+        [fit fit-cpu])
+    (memory.copy kept f (size-of fn))
+    (try
+      (set! (fn.expanded f) 0)
+      (set! (fn.code f) 0)
+      (vec-init! (fn.locals f) c-who (size-of fn-local))
+      (vec-init! (fn.refs f) c-who (size-of i32))
+      (interruptible! 0)
+      (shading-now! 1)
+      (expand-fn! f)
+      (shading-now! was-shading)
+      (interruptible! was-interruptible)
+      (set! (fn.shade-fit f) fit-working)
+      (set! fit (fit-read f 1))
+      (catch (mistake message path line)
+        (shading-now! was-shading)
+        (interruptible! was-interruptible)))
+    (memory.copy f kept (size-of fn))
+    (set! (fn.shade-fit f) fit)
+    fit))
+
+;; Reads a function's code for what it is fit for, as fit-of says.
+(func (fit-read [f (@ fn)] [shaded i32]) -> i32
   ;; what the host gives is the CPU's, and so is what was not built,
   ;; unless it was found to be a shader's
   (when (or (fn.module f) (= (fn.expanded f) 0))
@@ -130,7 +185,10 @@
   (let ([causes (vec-of c-who cause)]
         [shaders 0]
         [others 0])
-    (scan! causes ((@? instr) (fn.code f)))
+    (let ([was reading-shader])
+      (set! reading-shader shaded)
+      (scan! causes ((@? instr) (fn.code f)))
+      (set! reading-shader was))
     (for (k 0 (vec-count causes))
       (if (of-a-shader? (cause.kind (vec-at causes k)))
           (inc! shaders)

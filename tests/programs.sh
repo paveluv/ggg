@@ -63,7 +63,13 @@
 #   that are defined again, mistakes that change nothing, libraries
 #   imported as it goes, a library's hook filled. So is
 #   tests/depends.schwa, with tests/depends.txt: what is built again
-#   when something changes, which is what was made of it and no more.
+#   when something changes, which is what was made of it and no more;
+#   tests/tree.schwa, with tests/tree.txt: sessions below a session,
+#   each with a memory of its own, which have its names and what it
+#   defines again, and none of each other's; and tests/load.mjs, with
+#   tests/load.txt: files loaded into a session as its own, and loaded
+#   again as they change, statements for one of their libraries, and
+#   libraries that every session has loaded again, for all at once.
 #   The session's compiler is the one in schwa, and the one that Chez
 #   runs is held to it where the two do the same: both are sent
 #   tests/pieces.schwa, and must answer every statement the same, a
@@ -72,7 +78,21 @@
 #   and in both, a library that is mended after a mistake can be
 #   imported again (tests/mended.mjs), and what is given again as
 #   something else is seen in all that was made of it
-#   (tests/again.schwa);
+#   (tests/again.schwa).
+#   Imports that are refused, those of tests/imports.schwa, leave
+#   nothing of what they loaded.
+#   A session's threads run what it defines again, and write what its
+#   data begins as only once; they are as they were after a statement
+#   that was stopped in a lock or in a job, or that trapped in one of
+#   them, over and over (tests/session-threads.mjs). It can go on for
+#   ever: thousands of definitions by chance, in sessions that begin and
+#   end, which lay out many times the memory that there is, and whatever
+#   there is after each has what it should; and an app opened and closed,
+#   a library changed and loaded and statements built, over and over,
+#   for all of which the compiler takes no more memory, and the host is
+#   to keep no more pieces (tests/forever.mjs). And the tests above pass
+#   with a compiler that gives back at every answer what nothing holds,
+#   and spoils it (tests/swept.sh);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -95,8 +115,11 @@
 #   numbers written out among them, which WGSL would refuse
 #   (tests/shade.html); and the console is run there, for what the host
 #   does with the shaders that a session gives it: only those that are
-#   another are made again, and one that the GPU refuses leaves what
-#   was drawing as it drew (tests/rewrite.js);
+#   another are made again, one that the GPU refuses leaves what was
+#   drawing as it drew, what a statement does once after a shader was
+#   changed is done by the shader as it is then, and a paint that a
+#   statement which only runs is the first to use is in the shader that
+#   it draws by (tests/rewrite.js);
 # - the same shaders are written in SPIR-V, each a module that Vulkan
 #   takes and smaller than another compiler's of its WGSL, and a module
 #   is built for the languages that its command line says
@@ -112,7 +135,27 @@
 #   its sound side, as in a browser (tests/fireflies.mjs);
 # - another game is flown by a hand that sees nothing, through games
 #   that end and begin again, and under each of its three great
-#   machines until one is shot down (tests/tailwind.mjs);
+#   machines until one is shot down (tests/tailwind.mjs); and loaded
+#   into a session as its own, its files and libraries, it draws the
+#   frames that its module draws, to the byte; and so it does beside
+#   Fireflies, each in a session of its own below another, with bodies
+#   of its own for the shell's hooks (tests/open.mjs); and apps side by
+#   side so, below a desktop's core, are each given the shaders of their
+#   modules, and none of the other's (tests/side.mjs); and where there
+#   is a browser, on a desktop each in a window, a thread and a GPU
+#   device of its own, told the pointer and the keys apart, closed and
+#   stopped by their buttons, made smaller, saying on their bars how
+#   they draw, and heard; and Monitor told how each draws, and an app
+#   alone in another page; and a console of an app's, or of the
+#   desktop's own; and the bars, menus and launcher that the desktop
+#   draws (tests/desktop.js, tests/desktop-apps.js,
+#   tests/desktop-windows.js, tests/desktop-bars.js, tests/desktop-sound.js,
+#   tests/desktop-monitor.js, tests/desktop-console.js,
+#   tests/desktop-theme.js); and an app there has threads of its own,
+#   which end with it (tests/desktop-threads.js); and a library of
+#   ggg's whose file has changed is loaded again under apps at work,
+#   which go on by the new one, seen, heard and in every thread
+#   (tests/desktop-reload.js, and those of the sound and the threads);
 # - and where there is a browser, an app that is heard is run there,
 #   with nobody to hear: its sound side is made in the thread that the
 #   browser has for a sound device, once a key is pressed, and makes
@@ -740,9 +783,10 @@ echo "and bytes that are no module are said to be none"
 node tools/run.mjs out/schwac.wasm schwa/repl.schwa out/repl.wasm
 node tools/repl.mjs "(ggg base)" "(ggg math)" < tests/session.schwa \
   > out/session.txt 2>&1
-if ! cmp -s out/session.txt tests/session.txt; then
+fold -s -w 80 out/session.txt | sed 's/ *$//' > out/session-folded.txt
+if ! cmp -s out/session-folded.txt tests/session.txt; then
   echo "FAIL the session answers otherwise than tests/session.txt:"
-  diff out/session.txt tests/session.txt | head -6 | cut -c1-200
+  diff out/session-folded.txt tests/session.txt | head -6 | cut -c1-200
   exit 1
 fi
 echo "a session answers $(grep -c '^> ' tests/session.txt) statements \
@@ -770,7 +814,21 @@ doesn't what it should: $held of $asked hold"
 done
 echo "and what is given again changes what was made of it, by $asked \
 questions, in both sessions"
+node tools/repl.mjs < tests/tree.schwa > out/tree.txt 2>&1
+if ! cmp -s out/tree.txt tests/tree.txt; then
+  echo "FAIL sessions below a session answer otherwise than tests/tree.txt:"
+  diff out/tree.txt tests/tree.txt | head -6 | cut -c1-200
+  exit 1
+fi
+echo "and sessions below it, each with its own memory, have its names and \
+what it defines again, in $(grep -c '^> ' tests/tree.txt) statements"
+if ! node tests/load.mjs out/load.txt; then
+  diff out/load.txt tests/load.txt | head -6 | cut -c1-200
+  exit 1
+fi
 node tools/sessions.mjs tests/pieces.schwa "(ggg base)"
+# and imports that are refused, of which nothing is left
+node tools/sessions.mjs tests/imports.schwa "(ggg base)"
 # and a mistake in what is read, which no file of the tree can have:
 # said with no place, and nothing of the text is built; and a name that
 # Scheme would write otherwise, written as it was read; and a statement
@@ -798,6 +856,11 @@ if [ "$said" != 42 ]; then
 fi
 echo "and a session on Chez makes again what a sum-layout is before"
 node tests/mended.mjs
+node tests/session-threads.mjs
+# and one that goes on and on: what it had is given back, and nothing
+# that there is
+node tests/forever.mjs
+sh tests/swept.sh
 
 # mistakes, a program each (tests/mistakes.schwa): what both compilers
 # say of each, in the same words and with the line that it is on
@@ -1013,7 +1076,112 @@ for zone in 0 1 2; do
 done
 node tests/tailwind.mjs out/tailwind-flown.wasm out/tailwind-zone0.wasm \
   out/tailwind-zone1.wasm out/tailwind-zone2.wasm
+node tests/open.mjs out/tailwind-flown.wasm out/fireflies-heard.wasm
+# and apps side by side below a desktop's core each have their modules'
+# shaders, and none of the other's
+node tools/run.mjs out/schwac.wasm desktop/core.schwa out/core.wasm \
+  > /dev/null
+for app in apps/sand apps/widgets games/tailwind; do
+  node tools/run.mjs out/schwac.wasm "$app.schwa" "out/${app#*/}.wasm" wgsl \
+    > /dev/null
+done
+node tests/side.mjs out/core.wasm
 if command -v chromium > /dev/null; then
+  # the desktop in a browser (host/web/desktop.html): sessions of the
+  # core's tree in windows, each with a thread, a GPU device and a canvas
+  # of its own; the pointer goes to the window it is over, the keys to
+  # the one clicked, a window closed by its button ends its session, an
+  # app is stopped by its button and goes on by it, code that never ends
+  # is broken off, and a window made smaller draws at its new size in the
+  # same canvas (tests/desktop.js); the desktop's ground and two apps
+  # opened below it each draw (tests/desktop-apps.js); the desktop says
+  # where the windows are and which has the keys, and keeps keys of its
+  # own (tests/desktop-windows.js), and draws their bars, a taskbar,
+  # menus and a launcher, which do what they say (tests/desktop-bars.js);
+  # an app in a window is heard, by a sound side made of its session's
+  # pieces (tests/desktop-sound.js);
+  # Monitor is told how every window draws, and an app in a page of its
+  # own beside the desktop, and reads it (tests/desktop-monitor.js);
+  # a console, an app in a window, has another window's session change as
+  # it runs, and the desktop's own (tests/desktop-console.js); and the
+  # apps are drawn in the desktop's theme, but for one that has its own
+  # (tests/desktop-theme.js); and an app in a window has as many threads
+  # as the machine runs, which run what is typed, stop, go on and end
+  # with it (tests/desktop-threads.js); and what the apps, the desktop
+  # and the bars are drawn by, loaded again from its changed file, draws
+  # them from then on (tests/desktop-reload.js).
+  # Each is a browser of its own, and they are run side by side
+  top="$PWD"
+  desktop() {
+    (cd "${4:-.}" && node --experimental-websocket "$top/tools/shot.mjs" x \
+      --ms 1000 --size "$2" --no-picture \
+      --page "host/web/desktop.html?$3&headless" \
+      --eval "$(cat "$top/tests/$1.js")") > "out/$1.txt" 2>&1 || true
+  }
+  # some have a library's file written as the apps are at work, each in
+  # a tree that is this one but for a ggg/ of its own, and next/, what
+  # some of that is to be: wider buttons, a theme with a field more, a
+  # shader that draws darker, lists with no tree; a sound half as loud;
+  # and a pool of threads that does all that it is given twice
+  for one in reload sound threads; do
+    rm -rf "out/again-$one"
+    mkdir -p "out/again-$one/next/ui"
+    for part in apps desktop games host meta out; do
+      ln -s "../../$part" "out/again-$one/$part"
+    done
+    cp -r ggg "out/again-$one/ggg"
+    # as old as files are that a browser keeps, and doesn't ask for again
+    find "out/again-$one/ggg" -exec touch -t 202001010000 {} +
+  done
+  next() {
+    sed "$3" "ggg/$2" > "out/again-$1/next/$2"
+  }
+  next reload ui/controls.schwa \
+    's/(then (+ p p (text-w/(then (+ 100.0 p p (text-w/'
+  next reload ui/kit.schwa 's/^(layout theme$/(layout theme [extra i32]/'
+  next reload record.schwa 's/(f32x4 (\* rgb a) a)))/(f32x4 (* rgb a 0.5) a)))/'
+  next reload ui/lists.schwa 's/ui-tree-item/ui-tree-row/'
+  next sound sound.schwa \
+    's/(\* (voice.loud v) \([cs]\))/(* 0.5 (voice.loud v) \1)/'
+  next threads pool.schwa \
+    's/^ *(range-body (each-job.body job) .*$/&\n&/'
+  desktop desktop 1000x700 "desktop=" &
+  desktop desktop-apps 1300x800 "open=games/fireflies,games/tailwind" &
+  desktop desktop-windows 1300x800 "open=games/fireflies,apps/sand" &
+  desktop desktop-bars 1300x800 "open=games/fireflies,apps/sand" &
+  desktop desktop-sound 1300x800 "desktop=&open=apps/beeps" \
+    out/again-sound &
+  desktop desktop-monitor 1400x900 "open=apps/monitor,games/fireflies" &
+  desktop desktop-console 1500x860 "open=games/fireflies" &
+  desktop desktop-theme 1500x900 "open=apps/widgets,apps/monitor" &
+  desktop desktop-threads 1300x860 "open=apps/galaxy" out/again-threads &
+  desktop desktop-reload 1500x900 "open=apps/widgets,apps/monitor" \
+    out/again-reload &
+  wait
+  for one in "desktop:ok" "desktop-apps:apps ok" \
+    "desktop-windows:windows ok" "desktop-bars:bars ok" \
+    "desktop-sound:sound ok" \
+    "desktop-monitor:monitor ok" "desktop-console:console ok" \
+    "desktop-theme:theme ok" "desktop-threads:threads ok" \
+    "desktop-reload:reload ok"; do
+    if ! grep -q "^\[log\] desktop: ${one#*:}" "out/${one%%:*}.txt"; then
+      echo "FAIL a desktop in a browser (tests/${one%%:*}.js):"
+      grep "desktop:\|sound\|failed" "out/${one%%:*}.txt" | head -6
+      exit 1
+    fi
+  done
+  echo "a desktop in a browser has sessions in windows, each its own \
+thread and GPU device: the pointer and the keys go each to its window, \
+one closed ends, one stopped draws nothing until it goes on, one made \
+smaller draws as big as it is; its ground and two games opened below it \
+each draw; it says where the windows are and which has the keys, and \
+draws their bars, menus and a launcher, which do as they say; an app \
+in a window is heard, a coin as loud as it is in a module; Monitor \
+is told how each window draws, and an app alone in another page; a \
+console changes, asks and stops an app that goes on, and mends the \
+desktop; the apps are drawn in the desktop's theme, as it changes; and \
+an app has threads of its own, which end with it; and a library of \
+ggg's that has changed is loaded again under the apps, which go on by it"
   node tools/run.mjs out/schwac.wasm games/fireflies.schwa \
     out/shade-game.wasm wgsl > /dev/null
   # the same functions on the CPU and on the GPU (tests/twin.schwa),
@@ -1227,7 +1395,8 @@ pixels, and a texture and an image are read back"
     exit 1
   fi
   echo "a host is given the shaders that are another and makes those, \
-and draws as it did when the GPU refuses one"
+draws as it did when the GPU refuses one, and does what is asked once \
+with the shader as it was when it was asked"
   # a text pasted to an app that runs in the page's own thread, long
   # enough that the app's memory grows to take it: the host writes the
   # text where the memory is then, and the app goes on
@@ -1426,14 +1595,14 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
   }
   # the directory; a click on the second card, which is the game, and
   # one that begins it: it is heard
-  hosted demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  hosted demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host in C: a game that is left for is not heard: $said"
     exit 1
   fi
   # and back from it, to the directory, which has no sound
-  hosted demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  hosted demos --ms 500 --do click:480:198,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host in C: nothing was gone back to: $said"
     exit 1
@@ -1642,13 +1811,13 @@ if [ -e host/c/unpacked/wasmtime/include/wasmtime.h ] \
       exit 1
     }
   }
-  vulkaned demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  vulkaned demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host on Vulkan: a game that is left for is not heard: $said"
     exit 1
   fi
-  vulkaned demos --ms 500 --do click:480:218,wait:900,back,wait:700
+  vulkaned demos --ms 500 --do click:480:198,wait:900,back,wait:700
   if echo "$said" | grep -q '"sound"'; then
     echo "FAIL the host on Vulkan: nothing was gone back to: $said"
     exit 1
@@ -2008,7 +2177,7 @@ if [ "$(uname)" = Darwin ] \
       exit 1
     fi
   }
-  metaled demos --ms 500 --do click:480:218,wait:900,click:480:300,wait:900
+  metaled demos --ms 500 --do click:480:198,wait:900,click:480:300,wait:900
   loudest="$(echo "$said" | sed -n 's/.*"loudest":\([0-9.e-]*\).*/\1/p')"
   if ! awk "BEGIN { exit !(\"$loudest\" + 0 > 0.01) }"; then
     echo "FAIL the host on Metal: a game that is left for is not heard: $said"

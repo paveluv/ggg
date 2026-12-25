@@ -26,7 +26,7 @@
           args-count args-size args-read
           file-size file-read file-write file-remove file-list
           file-error file-error-code file-open file-take file-put file-close
-          host-thread-start host-thread-cores
+          host-thread-start host-thread-cores host-threads-end
           net-lookup net-open net-send net-receive net-close net-wait
           net-fetch))
 
@@ -55,12 +55,16 @@
 ;; function returns 0 for the code to go on, at once or after a wait,
 ;; and anything else to stop it where it is. What the bits mean is
 ;; between whoever raises them and the host: to the stack's hosts bit 1
-;; is to stop. The word's top byte means something to the module too. A
-;; library that is uninterruptible, as the heap is, reads that byte alone,
-;; and passes a word by whose top byte is 0. So it finishes what it does
-;; before a stop. A host that is asked for a stop again, while bit 1 is
-;; still up, raises the top bit as well, and the code stops at once. The
-;; bits below the top byte are free.
+;; is to stop. Bit 4 is a bell for a session's threads, and bit 8 says
+;; that the session is over (host/js/ggg-thread.js). By bit 2 a page has
+;; the code look in, and by bit 16 it says that a key was pressed which
+;; stops what runs. The other bits below the top byte are free.
+;;
+;; The word's top byte means something to the module too. A library that
+;; is uninterruptible, as the heap is, reads that byte alone, and passes
+;; a word by whose top byte is 0. So it finishes what it does before a
+;; stop. A host that is asked for a stop again, while bit 1 is still up,
+;; raises the top bit as well, and the code stops at once.
 
 ;; What the host throws: an error of the host's own, which a function
 ;; of the host's throws where it can't do what it was asked. A try
@@ -100,6 +104,12 @@
 
 ;; Returns how many threads the machine can run at once.
 (host-func (host-thread-cores) -> i32 "thread" "cores")
+
+;; Ends the threads that were started with a function, and returns once
+;; they are over: each is stopped at its next look, as bit 1 of the word
+;; stops what looks at it (above). A session's host has this, for the
+;; first of its threads, and no other host does.
+(host-func (host-threads-end [body i32]) "thread" "end")
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
 ;; none to read. A file of 2 GB or more has a size that is no i32's, and

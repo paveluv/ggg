@@ -6,11 +6,20 @@
 //     --size WxH    the window, in CSS pixels (960x640)
 //     --scale N     device pixels per CSS pixel (1)
 //     --do STEPS    what to do before the picture, separated by commas:
-//                   move:X:Y, click:X:Y, key:NAME, wait:MS
+//                   move:X:Y, click:X:Y, right:X:Y, a click of the
+//                   right button, down:X:Y and up:X:Y, the button of a
+//                   drag, key:NAME, or key:alt+NAME and so with ctrl
+//                   and shift, type:TEXT, a key for each of its
+//                   characters, wait:MS, put:FROM:TO, which writes
+//                   what a file of the tree has over another, as an
+//                   editor that saves a change does
 //     --eval JS     JavaScript to run in the page before the steps, where
 //                   ggg.exports is the module's exports, and ggg.app
 //                   what an app is sent: ggg.app.key(code, mods). What
-//                   it returns is waited for, if it is a promise
+//                   it returns is waited for, if it is a promise. It
+//                   may do a step itself, as a person would, with the
+//                   mouse and the keys that the browser has, and not
+//                   events of its own: await shot('click:X:Y')
 //     --film FILE   films the app while --eval's JavaScript runs, in
 //                   place of the picture: an MP4, or whatever else
 //                   FILE's name says, which ffmpeg makes of the frames
@@ -44,7 +53,9 @@
 
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 
@@ -86,6 +97,9 @@ const server = createServer((request, response) => {
     const body = readFileSync(join('.', path));
     response.writeHead(200, {
       'content-type': types[extname(path)] ?? 'application/octet-stream',
+      // as most servers say it: a browser may then take a file that is
+      // old for one that stays as it is, and not ask for it again
+      'last-modified': statSync(join('.', path)).mtime.toUTCString(),
       ...(plain ? {} : {
         'cross-origin-opener-policy': 'same-origin',
         'cross-origin-embedder-policy': 'require-corp',
@@ -150,6 +164,13 @@ socket.addEventListener('message', (event) => {
     console.log(`[exception] ${d.exception?.description ?? d.text}`);
   } else if (message.method === 'Log.entryAdded') {
     console.log(`[${p.entry.level}] ${p.entry.text}`);
+  } else if (message.method === 'Runtime.bindingCalled'
+             && p.name === 'shotStep') {
+    // a step that the page's script asked for, and then the page is
+    // told that it is done
+    step(p.payload).then(
+      () => send('Runtime.evaluate', { expression: 'shotStepped(true)' }),
+      () => send('Runtime.evaluate', { expression: 'shotStepped(false)' }));
   }
 });
 
@@ -163,24 +184,54 @@ function send(method, params = {}) {
 const keys = {
   left: ['ArrowLeft', 37], right: ['ArrowRight', 39], up: ['ArrowUp', 38],
   down: ['ArrowDown', 40], space: [' ', 32], return: ['Enter', 13],
+  escape: ['Escape', 27], backspace: ['Backspace', 8],
+  home: ['Home', 36], end: ['End', 35],
+  f1: ['F1', 112],
+  backquote: ['`', 192, 'Backquote'],
 };
+
+let pressed = 0;                        // the mouse's buttons that are down
 
 async function step(text) {
   const [what, a, b] = text.split(':');
   const at = { x: Number(a), y: Number(b), button: 'left', clickCount: 1 };
   if (what === 'wait') {
     await sleep(Number(a));
+  } else if (what === 'put') {
+    writeFileSync(b, readFileSync(a));
   } else if (what === 'move') {
     await send('Input.dispatchMouseEvent',
-               { type: 'mouseMoved', x: at.x, y: at.y });
-  } else if (what === 'click') {
+               { type: 'mouseMoved', x: at.x, y: at.y, buttons: pressed,
+                 button: pressed ? 'left' : 'none' });
+  } else if (what === 'down') {
+    pressed = 1;
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
+  } else if (what === 'up') {
+    pressed = 0;
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
+  } else if (what === 'click' || what === 'right') {
+    if (what === 'right') at.button = what;
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
   } else if (what === 'key') {
-    const [key, code] = keys[a] ?? [a, a.toUpperCase().charCodeAt(0)];
-    const event = { key, windowsVirtualKeyCode: code };
+    const held = a.split('+');
+    const named = held.pop();
+    const modifiers = held.reduce(
+      (sum, name) => sum | { alt: 1, ctrl: 2, shift: 8 }[name], 0);
+    const [key, number, place] = keys[named]
+      ?? [named, named.toUpperCase().charCodeAt(0)];
+    const code = place ? place
+      : /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
+      : /^[0-9]$/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : key;
+    const event = { key, code, modifiers, windowsVirtualKeyCode: number };
     await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  } else if (what === 'type') {
+    for (const key of text.slice(5)) {
+      const event = { key, text: key };
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+    }
   } else {
     throw new Error(`${text} is not a step`);
   }
@@ -344,6 +395,14 @@ try {
   await send('Runtime.enable');
   await send('Log.enable');
   await send('Page.enable');
+  await send('Runtime.addBinding', { name: 'shotStep' });
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.shot = (step) => new Promise((done, fail) => {
+      window.shotStepped = (ok) =>
+        ok ? done() : fail(new Error(step + ' is not a step'));
+      shotStep(step);
+    });`,
+  });
   await send('Emulation.setDeviceMetricsOverride',
              { width, height, deviceScaleFactor: scale, mobile: false });
   await send('Page.navigate',
@@ -354,7 +413,11 @@ try {
   } else if (script) {
     const ran = await send('Runtime.evaluate',
                            { expression: script, awaitPromise: true });
-    if (ran.exceptionDetails) throw new Error('--eval threw');
+    const threw = ran.exceptionDetails;
+    if (threw) {
+      throw new Error('--eval threw: '
+                      + (threw.exception?.description ?? threw.text));
+    }
   }
   for (const s of steps) await step(s);
   // an app that stopped draws no more, so there is no frame to wait for:

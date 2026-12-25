@@ -23,8 +23,8 @@
 (library (schwa encode)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text)
-          (schwa bytes) (schwa instrs) (schwa wasm))
-  (export wasm-encode wasm-encode-linked))
+          (schwa bytes) (schwa sweep) (schwa instrs) (schwa wasm))
+  (export encode-roots! wasm-encode wasm-encode-linked))
 
 (func inline (put-count! [out (@ (vec u8))] [n i32])
   (put-uleb! out (i64-u n)))
@@ -154,7 +154,7 @@
   (let ([flags (bit-and (instr.b i) 255)])
     (put-uleb! out flags)
     (when (!= (bit-and flags 64) 0)
-      (put-uleb! out (bit-and (shr-u (instr.b i) 8) #xffffffff)))
+      (put-uleb! out (shr-u (instr.b i) 32)))
     (put-uleb! out (instr.a i))))
 
 (func (put-instr! [out (@ (vec u8))] [i (@ instr)])
@@ -215,7 +215,7 @@
       [(shape-memarg) (put-memarg! out i)]
       [(shape-memarg-lane)
        (put-memarg! out i)
-       (text-byte! out (i32 (bit-and (shr-u (instr.b i) 40) 255)))]
+       (text-byte! out (i32 (bit-and (shr-u (instr.b i) 8) 255)))]
       [(shape-lane) (text-byte! out (i32 (instr.a i)))]
       [(shape-i32 shape-i64 shape-heap) (put-sleb! out (instr.a i))]
       [(shape-f32) (put-u32! out (i32 (instr.a i)))]
@@ -225,7 +225,7 @@
        (put-u64! out (instr.b i))]
       [(shape-cast)
        (text-byte! out (i32 (bit-and (instr.a i) 255)))
-       (put-label! out (shr-u (instr.a i) 8))
+       (put-label! out (shr-u (instr.a i) 32))
        ;; the two types, each a number with its sign in 32 bits
        (put-sleb! out (i64 (i32 (instr.b i))))
        (put-sleb! out (shr (instr.b i) 32))]
@@ -387,3 +387,7 @@
         (text-byte! out 0)
         (put-sized! out part)
         (text-free! part)))))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (encode-roots!)
+  numbers)

@@ -33,12 +33,13 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
-          (schwa words) (schwa defs) (schwa macro))
+          (schwa words) (schwa sweep) (schwa defs) (schwa macro))
   (export meant kinds binding may-set? no-type not-a
           wants-word wants-definer wants-variable wants-hook wants-value
           wants-type wants-thing wants-definition wants-given wants-any
           wants-call wants-data wants-same unknown?
-          expand-fn! expand-new! quiet? row-quiet? sets-at
+          expand-roots! expand-over! expand-fn! expand-new!
+          quiet? row-quiet? sets-at
           const-node const-whole data-bytes
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
@@ -1058,7 +1059,7 @@
   (if-some (d (lookup (form-car form)))
     (if (and (= (def.kind d) def-fn) (= (fn.result (sure-is fn d)) 0))
         (string-of ": " (str (atom-str (sure c-atoms) (def.atom d)))
-                   " (" (str (lib.path (sure (def.lib d)))) ":"
+                   " (" (str (def-path d)) ":"
                    (int (def.line d)) ") has no result, which -> and its "
                    "type after its parameters would say")
         "")
@@ -1889,7 +1890,7 @@
                 (and (= (form-kind form) kind-pair)
                      (form-id? (form-car form))))
         (text-clear! out)
-        (text-str! out (lib.path (sure (fn.body-lib f))))
+        (text-str! out (def-path f))
         (text-str! out ": ")
         (text-str! out (atom-str (sure c-atoms) (fn.atom f)))
         (text-str! out ": ")
@@ -2496,6 +2497,7 @@
           [code code-lib]
           [state (konst.state k)]
           [depth (form-in! 0)]
+          [was-valued valued]
           ;; and what it looks up is its own, where it keeps that, and
           ;; not whoever was the first to ask for it
           [uses (uses-into! (if (def.uses k)
@@ -2504,11 +2506,12 @@
       (in-fn! none)
       (at-line! (konst.line k))
       (in-code! (konst.lib k))
+      (valued! k)
       (set! (konst.state k) konst-busy)
       (try
         (case state
           [(konst-buffer)
-           (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
+           (set! (konst.value k) (i64 (static-zeros! (konst.size k) 16)))
            (when (konst.type k)
              (set! (konst.held k)
                    (held-note! (i32 (konst.value k)) (konst.size k)
@@ -2516,11 +2519,10 @@
           [(konst-data)
            ;; data whose bytes waited for memory is worked out now
            (when (konst.pending k)
-             (let ([(bytes size) (data-bytes ((@? form) (konst.form k))
+             (let ([(bytes size) (data-bytes (konst.pending k)
                                               (konst.line k))])
                (set! (konst.form k) bytes)
-               (set! (konst.size k) size))
-             (set! (konst.pending k) 0))
+               (set! (konst.size k) size)))
            (set! (konst.value k)
                  (i64 (static-data! (konst.form k) (konst.size k) 16)))
            (when (konst.type k)
@@ -2536,13 +2538,15 @@
         ;; a mistake in it leaves it as it was, to say again
         (catch (mistake message path at)
           (set! (konst.state k) state)
+          (valued! was-valued)
           (throw mistake message path at)))
+      (valued! was-valued)
       (forms-out! depth)
       (drop (uses-into! uses))
       (in-fn! fn)
       (at-line! line)
       (in-code! code))
-    (set! (konst.state k) konst-ready)))
+    (konst-placed! k)))
 
 ;; What a node that is known is: a whole number, a float or a string.
 (func (node-what [n (@ node)]) -> i32
@@ -3173,11 +3177,11 @@
   (if (and m (memdef.wide (sure m))) t-i64 t-i32))
 
 ;; Says in an instruction that goes to memory which memory it is of:
-;; beside its alignment, where the module's own is not said at all. The
-;; memory is a definition until the module is linked.
+;; beside its alignment, a word of its own, where the module's own is not
+;; said at all. The memory is a definition until the module is linked.
 (func (in-memory! [i (@ instr)] [m (@? memdef)])
   (when-some (m m)
-    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 m)) 8)))))
+    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 m)) 32)))))
 
 ;; An instruction that reads or writes memory takes, in this order: a
 ;; memory's name, if it means another than the module's own; offset=n
@@ -3353,7 +3357,7 @@
         (oops (string-of (str name) ": it has " (int lanes)
                          " lanes, and that is none of them")))
       (if to-memory
-          (set! (instr.b i) (bit-or (instr.b i) (shl lane 40)))
+          (set! (instr.b i) (bit-or (instr.b i) (shl lane 8)))
           (set! (instr.a i) lane)))
     (let ([rest (form-cdr args)])
       (if (and to-memory rest)
@@ -4782,10 +4786,14 @@
         [else (not-a "" head " is not a place" wants-place none)]))))
 
 ;; Whether code of a library may set a global: its own library's code
-;; may, and code that was given the library's internals.
+;; may, and code that was given the library's internals; and a
+;; session's below the session whose it is, which has a global of its
+;; own by the name, as it has a memory of its own.
 (func (may-set? [g (@ gvar)] [whose (@? lib)]) -> i32
   (when (= whose none) (return 0))
   (when (= whose (gvar.lib g)) (return 1))
+  (when (and (gvar.lib g) (lib-below? (sure whose) (sure (gvar.lib g))))
+    (return 1))
   (let ([seen (lib.internals (sure whose))])
     (for (i 0 (vec-count seen))
       (when (= (vec-i32 seen i) (i32 (gvar.lib g))) (return 1))))
@@ -6584,7 +6592,7 @@
       (set! (instr.a i)
             (bit-or (i64 (bit-or (if (nonnull? from) 0 1)
                                  (if (nonnull? t) 0 2)))
-                    (shl (i64-u (i32 l)) 8)))
+                    (shl (i64-u (i32 l)) 32)))
       (set! (instr.b i) (bit-or (i64-u from) (shl (i64-u t) 32)))
       (set! (instr.args i) (node.first n))
       (node-of (if fail t rest) i))))
@@ -7364,6 +7372,8 @@
 (func (ex-rest!)
   (forms-none!)
   (drop (uses-into! none))
+  (valued! none)
+  (in-unit! none)
   (lazy-ok! 0)
   (set! tee-operands none)
   (set! labels none)
@@ -8401,10 +8411,10 @@
               (node-whole (i64 (at-size (at-thing of 0))))]
              [(is? layout-def d)
               (node-whole (i64 (layout-def.size (sure-is layout-def d))))]
-             ;; and of data, its bytes
+             ;; and of a buffer or data, its bytes, which may be none
              [(and (is? konst d)
-                   (= (konst.what (sure-is konst d)) what-whole)
-                   (konst.size (sure-is konst d)))
+                   (let ([born (konst.born (sure-is konst d))])
+                     (or (= born konst-buffer) (= born konst-data))))
               (node-whole (i64 (konst.size (sure-is konst d))))]
              [(is? asidedef d)
               (node-whole (i64 (asidedef.size (sure-is asidedef d))))]
@@ -8744,9 +8754,11 @@
     (return))
   (unless (fn.expanded f)
     (set! (fn.expanded f) 1)
+    (set! (fn.texts f) none)
     ;; what its code is fit for is found again of the new code
     (set! (fn.fit f) 0)
     (set! (fn.why f) 0)
+    (set! (fn.shade-fit f) 0)
     (set! (fn.alone f) 0)
     (forms-none!)
     (macros-none!)
@@ -8809,3 +8821,17 @@
       (set! any-binding was-binding)
       (drop (uses-into! was-uses))
       (in-fn! was))))
+
+;; Lets go of what is in hand as a function is expanded, between two
+;; statements of a session.
+(func (expand-over!)
+  (ex-rest!)
+  (ex-keep!)
+  (set! any-binding none))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (expand-roots!)
+  reported report-line run-in any-binding labels rethrow-keep ref-fns
+  tee-operands borrowings inlining exit-label exit-fn kept-labels
+  kept-inlining kept-borrowings kept-exit-label kept-exit-fn kept-code
+  kept-fn kept-uses attention-fn)

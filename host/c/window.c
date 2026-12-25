@@ -1620,19 +1620,23 @@ static void leave(void) {
 }
 
 // Runs an app in the window in place of the one there, if any. Returns
-// whether it began.
+// whether it began. One that is apart is sent its size, and that it is
+// to begin, before it has its thread: that thread has it draw a frame
+// after whatever was sent, so it would else, now and then, draw one
+// before it had begun.
 static int apart_runs(void *with);
 
 static bool begin(const char *name) {
   leave();
   if (!run(name)) return false;
+  apart_id = 0;
+  sized();
+  bool began = call("init", 0) || !app.stopped[0];
   if (apart) {
     apart_over = false;
-    apart_id = 0;
     apart_thread = SDL_CreateThread(apart_runs, "the app", NULL);
   }
-  sized();
-  return call("init", 0) || !app.stopped[0];
+  return began;
 }
 
 // The app is told its size in the desktop's units, and how many of the
@@ -2225,13 +2229,14 @@ static void key_step(Uint64 after, SDL_Keycode key, bool goes,
   s->event.key.mod = with;
 }
 
+// strtok_r, here and in what else the host cuts up: where strtok is, is
+// the same for every thread, and a GPU's driver uses it too, in threads
+// of its own that make shaders: a list was cut short by one now and then
 static void planned(char *list) {
   Uint64 wait = 0;
-  // strtok keeps its place in one variable for the whole program: a
-  // thread of the driver's that calls it meanwhile cuts the list short
-  char *others;
-  for (char *one = strtok_r(list, ",", &others); one;
-       one = strtok_r(NULL, ",", &others)) {
+  char *left;
+  for (char *one = strtok_r(list, ",", &left); one;
+       one = strtok_r(NULL, ",", &left)) {
     char *rest = strchr(one, ':');
     if (rest) *rest++ = 0;
     else rest = "";
