@@ -9185,22 +9185,29 @@
         [(number? x) (wat-number x)]
         [else (schwa-error "~s can't be written as WAT" x)]))
 
-;; Where a type is written, a lanes type is written as the v128 that it
-;; is to WebAssembly.
+;; Try a single line in one buffer. Stop as soon as the line is full.
+;; Flattening each subtree first made a long chain of additions from
+;; unroll take cubic time to print.
+(define (wat-line x room)
+  (let ([out (open-output-string)])
+    (define (put x)
+      (cond
+        [(and room (>= (port-position out) room)) #f]
+        [(pair? x)
+         ;; A lanes type is written as the v128 that it is to WebAssembly.
+         (let ([types? (memq (car x) '(result param local mut))])
+           (write-char #\( out)
+           (let loop ([xs x])
+             (and (put (if types? (wasm-type (car xs)) (car xs)))
+                  (if (null? (cdr xs))
+                      (begin (write-char #\) out) #t)
+                      (begin (write-char #\space out) (loop (cdr xs)))))))]
+        [else (display (wat-atom x) out) #t]))
+    (and (put x) (or (not room) (<= (port-position out) room))
+         (get-output-string out))))
+
 (define (wat-flat x)
-  (if (pair? x)
-      (let ([out (open-output-string)]
-            [types? (memq (car x) '(result param local mut))])
-        (write-char #\( out)
-        (let loop ([xs x] [first? #t])
-          (unless (null? xs)
-            (unless first? (write-char #\space out))
-            (display (wat-flat (if types? (wasm-type (car xs)) (car xs)))
-                     out)
-            (loop (cdr xs) #f)))
-        (write-char #\) out)
-        (get-output-string out))
-      (wat-atom x)))
+  (if (pair? x) (wat-line x #f) (wat-atom x)))
 
 (define wat-width 78)
 
@@ -9209,9 +9216,12 @@
 ;; its own. `closing` is how many ) of the forms around it follow it on
 ;; its last line.
 (define (wat-write x indent closing port)
-  (let ([flat (wat-flat x)])
-    (if (or (not (pair? x))
-            (<= (+ indent (string-length flat) closing) wat-width))
+  ;; Past the margin, more padding only makes output grow quadratically.
+  (let ([pad (min wat-width (+ indent 2))]
+        [flat (if (pair? x)
+                  (wat-line x (- wat-width indent closing))
+                  (wat-atom x))])
+    (if flat
         (display flat port)
         (begin
           (write-char #\( port)
@@ -9232,14 +9242,14 @@
                     (loop (cdr xs) #f end)]
                    [else
                     (newline port)
-                    (display (make-string (+ indent 2) #\space) port)
+                    (display (make-string pad #\space) port)
                     (display flat port)
                     (loop (cdr xs) #f
                           (+ indent 2 (string-length flat)))]))]
               [else
                (let part ([xs xs])
                  (newline port)
-                 (display (make-string (+ indent 2) #\space) port)
+                 (display (make-string pad #\space) port)
                  (wat-write (car xs) (+ indent 2)
                             (if (null? (cdr xs)) (+ closing 1) 0)
                             port)

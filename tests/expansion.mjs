@@ -65,6 +65,18 @@ const trace = { visit(i) { assert.equal(i, next++); } };
 new WebAssembly.Instance(new WebAssembly.Module(last), { trace })
   .exports.test();
 assert.equal(next, 4096);
+
+// A chain of updates folds into deeply nested WAT. Printing that
+// expression must also finish within the timeout, with bounded padding.
+const sum = build(`(func (test) -> i32
+  (let ([n 0])
+    (unroll (i 0 4096) (inc! n (+ i 1)))
+    n))
+(expose "test" test)`);
+assert.equal(new WebAssembly.Instance(new WebAssembly.Module(sum))
+  .exports.test(), 4096 * 4097 / 2);
+assert.ok(readFileSync(wat).length < 2 * 1024 * 1024);
+
 const turns = '(unroll (i 0 4096))';
 const exact = body(turns.repeat(64));
 build(exact);
