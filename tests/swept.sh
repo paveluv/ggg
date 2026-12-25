@@ -77,6 +77,6 @@ each threads node tests/session-threads.mjs &
 each side node tests/side.mjs out/core.wasm &
 each forever node tests/forever.mjs 1500 3 values &
 wait
-[ "$(ls out/*.done | wc -l)" = 9 ] || exit 1
+[ "$(ls out/*.done | wc -l)" -eq 9 ] || exit 1
 echo "and so does a compiler that sweeps at every answer, and spoils what \
 it gives back"

@@ -2037,7 +2037,7 @@ left down for the app:"
   # memory than there is; and one that it can, does not
   node tools/run.mjs out/schwac.wasm tests/oversized.schwa \
     out/spirv/oversized.wasm spirv > /dev/null
-  for width in 600 601 602; do
+  for width in 600 602 604; do
     said="$(timeout 20 out/ggg-vulkan oversized --ms 300 --scale 1 \
       --size "${width}x200" --hidden --mute 2>&1)" || true
     if ! echo "$said" | grep -q "^stopped: the GPU .* texture of the format"
@@ -2047,7 +2047,7 @@ left down for the app:"
       exit 1
     fi
   done
-  vulkaned oversized --ms 300 --scale 1 --size 603x200
+  vulkaned oversized --ms 300 --scale 1 --size 606x200
   # a scene with depths and four samples to a pixel, which stands still:
   # the frame is the one that the host by Dawn draws, where that host
   # is, to the byte

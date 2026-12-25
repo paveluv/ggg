@@ -1,9 +1,11 @@
 ;;; tests/oversized.schwa — an app that asks for textures that no GPU
 ;;; makes, which one its window's width says: 600 across, one that is
-;;; too large; 601, one with more levels than its size has; 602, one of
-;;; more memory than there is; and 603, one that every GPU makes. Its
-;;; host must say so and go on running itself, where the GPU's driver
-;;; was asked for it all the same, and crashed (tests/programs.sh).
+;;; too large; 602, one with more levels than its size has; 604, one of
+;;; more memory than there is; and 606, one that every GPU makes. (A Mac
+;;; whose screen has two pixels to a point gives a window drawn at one no
+;;; odd width.) Its host must say so and go on running itself, where the
+;;; GPU's driver was asked for it all the same, and crashed
+;;; (tests/programs.sh).
 
 (module (tests oversized)
   (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
@@ -15,7 +17,7 @@
   (unless asked
     (set! asked 1)
     (drop
-     (case (- (i32 w) 600)
+     (case (shr (- (i32 w) 600) 1)
        [(0) (gpu-texture "rgba8unorm" 100000 100000)]
        [(1) (gpu-texture-of "rgba8unorm" 64 64 1 9 1 0)]
        [(2) (gpu-texture-of "rgba32float" 16384 16384 2048 1 1 0)]

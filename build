@@ -232,7 +232,9 @@ there is no ${SIMDE:-/usr/include}/simde/wasm/simd128.h"
     [ -z "$CC" ] && command -v musl-gcc > /dev/null && c=musl-gcc
     with="$with -static -Wl,--eh-frame-hdr"
   fi
-  if [ -n "$apart" ]; then with="$with $(kept_apart "$c")"; fi
+  if [ -n "$apart" ]; then
+    with="$with $(kept_apart "$c") $(linked_apart)"
+  fi
   built="$(git describe --always --dirty 2> /dev/null || true)"
   # numbers as WebAssembly has them: no multiply and add made one, on a
   # processor that has an instruction for that
@@ -397,6 +399,12 @@ kept_apart() {
   if "$1" -Werror -fno-ipa-icf -E -x c /dev/null > /dev/null 2>&1; then
     printf ' %s' -fno-ipa-icf
   fi
+}
+
+# And the linker's: a Mac's would make one of the functions whose code is
+# the same, whatever compiled them.
+linked_apart() {
+  if [ "$(uname)" = Darwin ]; then printf '%s' -Wl,-no_deduplicate; fi
 }
 
 # Builds a module from its top file, into out/, with its shaders written
@@ -823,8 +831,10 @@ has" >&2
 -DWASM_RT_ENABLE_SIMD"
     # with checks, a trap says the functions that it was in
     apart=""
+    links_apart=""
     if for_checks "$FOR"; then
       apart="$(kept_apart gcc)"
+      links_apart="$(linked_apart)"
       with="$with -DWASM_RT_TRAP_HANDLER=ggg_trapped"
     fi
     # the host, with what stands in for an engine where wasmtime's
@@ -847,7 +857,7 @@ has" >&2
     gcc -std=gnu11 -O2 -Wall -Ihost/c/native $with \
       -include host/c/native/vectors.h "-I$made" \
       -c "$made/glue.c" -o "$made/glue.o"
-    gcc "$made/app.o" "$made/glue.o" "$objects"/*.o \
+    gcc $links_apart "$made/app.o" "$made/glue.o" "$objects"/*.o \
       $(pkg-config --libs $packages) $links $system -o "$program"
     echo "$program: $(wc -c < "$program") bytes" ;;
   wasm2c)

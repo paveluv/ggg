@@ -787,8 +787,9 @@ for (const [k, { text, value, near }] of ranges.entries()) {
   }
 }
 
-// a term of a sum is in the instruction that adds the next
-const terms = 9000;
+// a term of a sum is in the instruction that adds the next: 9000 are more
+// than Node's stack has room for on a Mac with an M processor
+const terms = 8000;
 writeFileSync('out/trimmed-deep.schwa', `(module (out trimmed-deep))
 (func (sum [a i32]) -> i32
   (+ a
