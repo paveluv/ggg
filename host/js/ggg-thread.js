@@ -63,8 +63,10 @@ export function startThread(module, memory, body, arg, stopped) {
 
 // Returns the string at an address of a memory: its length, then its
 // UTF-8. The bytes are copied out, since a shared memory's can't be
-// decoded where they are.
-export function stringAt(memory, at) {
+// decoded where they are. An address past 2 GB comes from the module as
+// a number below 0.
+export function stringAt(memory, s) {
+  const at = s >>> 0;
   const length = new Uint32Array(memory.buffer, at, 1)[0];
   return new TextDecoder().decode(
     new Uint8Array(memory.buffer, at + 4, length).slice());

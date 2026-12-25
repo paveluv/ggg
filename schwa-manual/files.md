@@ -33,9 +33,11 @@ passed. The host is asked once, with room for some dozens of names, and
 again with room for all if there are more. A browser lists none, nor
 does a thread that a module starts in a window's host.
 
-A file of 2 GB or more is not read: `file-size` gives -1, and in a
-program `(file-error)` is then `no-room`. An address or a length outside
-memory, given to any of these, stops the module.
+A file of 2 GB or more has no size that an i32 can say: `file-size` gives
+-1, `file-string` none, and in a program `(file-error)` is then
+`file-too-big`. It is read a piece at a time, by `file-take` (below), and
+its size is an i64 in the list of its folder. An address or a length
+outside memory, given to any of these, stops the module.
 
 A program's files open, read and written a piece at a time, are a
 handle each: `std-in`, `std-out` and `std-err` from the start, and
@@ -60,8 +62,9 @@ failed in the thread did: `no-such-file`, `no-permission`,
 `is-a-folder`, `not-a-folder`, `no-room`, `too-many-open`,
 `broken-pipe` (the reader of a pipe is gone: a program that writes
 until it is told so stops there), `bad-handle`, `name-too-long`,
-`file-busy`, `device-failed`, or `failed-otherwise`; 0 where none has
-failed. `(file-error-code)` is the system's own number, errno. The
+`file-busy`, `device-failed`, `file-too-big`, or `failed-otherwise`; 0
+where none has failed. `(file-error-code)` is the system's own number,
+errno. The
 programs' hosts have these, Node's and the one in C; a host with none,
 a browser's or a window's, returns 0 of each, which reads as the end.
 `(program-built who)` (`ggg/program.schwa`) says the commit that a

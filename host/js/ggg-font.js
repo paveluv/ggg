@@ -38,7 +38,7 @@ export function fonts(string, memory) {
   function load(family, px, weight, out) {
     use(family, px, weight);
     const line = pen.measureText('Mg');
-    new Float32Array(memory().buffer, out, 2)
+    new Float32Array(memory().buffer, out >>> 0, 2)
       .set([line.fontBoundingBoxAscent, line.fontBoundingBoxDescent]);
   }
 
@@ -74,7 +74,7 @@ export function fonts(string, memory) {
       rowX += w;
       rowHeight = Math.max(rowHeight, h);
     }
-    new Float32Array(memory().buffer, out, 7).set(row);
+    new Float32Array(memory().buffer, out >>> 0, 7).set(row);
     return full;
   }
 

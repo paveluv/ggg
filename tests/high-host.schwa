@@ -1,0 +1,63 @@
+;;; tests/high-host.schwa — a program whose memory is past 2 GB, for the
+;;; test of programs (tests/programs.sh), which runs it under Node and as
+;;; a binary with no engine: an address there is, to a host in
+;;; JavaScript, a number below 0. It takes the first 2 GB, which it never
+;;; touches, and then gives each function of the host's that is told of a
+;;; place in memory one that is past them. Its argument is a text to
+;;; write.
+
+(module (tests high-host)
+  (import (ggg heap) (ggg base) (ggg host) (ggg file) (ggg program)))
+
+;; The same string, where the heap gives memory now.
+(func (up [s (@ str)]) -> (@ str)
+  (str-make none (str-span s)))
+
+;; Says whether something went as it was to, and returns it.
+(func (told [what (@ str)] [well i32]) -> i32
+  (host-log (up (string-of what (str (if well ": yes" ": NO")))))
+  well)
+
+(impl (main) -> i32
+  (drop (mem-alloc none #x40000000))
+  (drop (mem-alloc none #x40000000))
+  (let ([text (arg none 0)]
+        [n (str-len text)]
+        [path (up "out/high/text")]
+        [piece (mem-new none u8 n)]
+        [noise (mem-new none i64 4)]
+        [well (told "memory is past 2 GB" (and (< (i32 text) 0)
+                                               (< (i32 piece) 0)))])
+    (set! well (bit-and well (told "a file is written"
+                                   (= (file-write path (str-span text)) 0))))
+    (set! well (bit-and well (told "its size" (= (file-size path) n))))
+    (set! well (bit-and well
+                        (told "it is read"
+                              (and (= (file-read path piece n) n)
+                                   (str-is? text piece n)))))
+    (let ([h (file-open path open-append)])
+      (set! well (bit-and well (told "a piece is added"
+                                     (= (file-put h (str-span text)) n))))
+      (drop (file-close h)))
+    (memory.fill piece 0 n)
+    (let ([h (file-open path open-read)])
+      (set! well (bit-and well
+                          (told "a piece is taken"
+                                (and (= (file-take h piece n) n)
+                                     (str-is? text piece n)))))
+      (drop (file-close h)))
+    (set! well (bit-and well
+                        (told "its folder is listed"
+                              (if-some (f (folder-list none (up "out/high")))
+                                (then (and (= (folder.count f) 1)
+                                           (str=? (listed.name (folder-at f 0))
+                                                  "text")))
+                                (else 0)))))
+    (memory.fill noise 0 (* 4 8))
+    (drop (host-random ((@ u8) noise) (* 4 8)))
+    (set! well (bit-and well
+                        (told "random bytes" (!= (^ noise) (^ (+ noise 3))))))
+    (set! well (bit-and well (told "it is removed"
+                                   (and (= (file-remove path) 0)
+                                        (= (file-size path) -1)))))
+    (if well 0 1)))

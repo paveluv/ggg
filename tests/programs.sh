@@ -14,8 +14,12 @@
 #   slow; writes to its standard output and error with nothing added,
 #   in the order it logs; writes a file a frame at a time, adds to it
 #   and reads it back; says why each of some calls failed, its kind and
-#   the system's number; and is told that the reader of its pipe is
-#   gone; tests/rows.schwa makes a picture with four threads and alone,
+#   the system's number; says the sizes of files of 2 GB and more, or
+#   why it can't, and reads their first bytes; and is told that the
+#   reader of its pipe is gone; tests/high-host.schwa has memory past
+#   2 GB, and gives the host's functions addresses there, as
+#   tests/high-host.mjs does those of the hosts in JavaScript;
+#   tests/rows.schwa makes a picture with four threads and alone,
 #   which must be the same; tests/traps.schwa traps four ways, and must
 #   say in which functions, and one in a thread must end the program
 #   that waits for it; tests/built.schwa says the commit it was
@@ -349,7 +353,7 @@ $(cat out/streams/got)"
   why="fresh: 0 0 nothing failed
 open a file that is not there: 2 2 no such file or folder
 the size of a file that is not there: 2 2 no such file or folder
-the size of a file of 4 GB and 10 bytes: 6 27 no room left
+the size of a file of 4 GB and 10 bytes: 13 27 too big a file
 open a folder to write it: 4 21 it is a folder
 open a path through a file: 5 20 a part of the path is no folder
 open a file that nobody may read: 3 13 no permission
@@ -370,10 +374,42 @@ still so after a call that succeeds: 2"
     echo "$said"
     exit 1
   fi
+  # files of 2 GB and more, of which nothing is on the disk but how long
+  # they are said to be: such a size is no i32
+  mkdir -p out/streams/sized
+  node -e "
+    const fs = require('fs');
+    for (const [name, size] of [['one', 2 ** 31 - 1], ['three', 5 * 2 ** 30],
+                                ['two', 2 ** 31]]) {
+      fs.writeFileSync('out/streams/sized/' + name, 'head');
+      fs.truncateSync('out/streams/sized/' + name, size);
+    }"
+  said="$("$@" sizes 2>&1)" || true
+  rm -r out/streams/sized
+  if [ "$said" != "one: 2147483647 bytes, head, listed as 2147483647
+three: -1 too big a file, head, listed as 5368709120
+two: -1 too big a file, head, listed as 2147483648" ]; then
+    echo "FAIL $*: the sizes of big files: $said"
+    exit 1
+  fi
   "$@" yes 2> out/streams/err | head -c 10 > /dev/null
   if [ "$(cat out/streams/err)" != "stopped: the pipe's reader is gone" ]
   then
     echo "FAIL $*: a pipe whose reader is gone: $(cat out/streams/err)"
+    exit 1
+  fi
+}
+
+# A program whose memory is past 2 GB (tests/high-host.schwa), run by the
+# command that the arguments say: every function of the host's that it
+# gives an address there does what it is to.
+high() {
+  mkdir -p out/high
+  rm -f out/high/*
+  if ! said="$("$@" "a text, zwölf" 2>&1)" ||
+     [ "$(echo "$said" | grep -c ': yes$')" != 9 ]; then
+    echo "FAIL $*: with memory past 2 GB:"
+    echo "$said"
     exit 1
   fi
 }
@@ -460,12 +496,15 @@ node tools/run.mjs out/schwac.wasm tests/traps.schwa out/traps.wasm \
   > /dev/null
 node tools/run.mjs out/schwac.wasm tests/built.schwa out/built.wasm \
   > /dev/null
+node tools/run.mjs out/schwac.wasm tests/high-host.schwa \
+  out/high-host.wasm > /dev/null
 rows="rows: the same with four threads as alone; more than one took part"
 streams node tools/run.mjs out/streams.wasm
 # and once more with checks, which look at what it gives back
 node tools/run.mjs out/schwac.wasm tests/streams.schwa \
   out/streams-checks.wasm checks > /dev/null
 streams node tools/run.mjs out/streams-checks.wasm
+high node tools/run.mjs out/high-host.wasm
 said="$(node tools/run.mjs out/rows.wasm)"
 if [ "$said" != "$rows" ]; then
   echo "FAIL rows of a picture by threads, under Node: $said"
@@ -493,6 +532,8 @@ fi
 if wasm2c_here; then
   ./build program tests/streams.schwa > /dev/null
   streams out/streams-program
+  ./build program tests/high-host.schwa > /dev/null
+  high out/high-host-program
   ./build program tests/rows.schwa > /dev/null
   said="$(out/rows-program)"
   if [ "$said" != "$rows" ]; then
@@ -615,6 +656,10 @@ files a piece at a time, says why what failed failed, makes a picture by \
 threads and says where it trapped, by Node; with no engine it was not \
 tried: there is no wasm2c"
 fi
+echo "a program whose memory is past 2 GB has its log, arguments, files, \
+folders and random bytes there as anywhere; and a file of 2 GB or more is \
+said to be too big for file-size"
+node tests/high-host.mjs
 
 # a stream over a connection (ggg/net/tcp.schwa), and URLs downloaded
 # over HTTP/1.1 (ggg/net/download.schwa), from servers of this

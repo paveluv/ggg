@@ -6,8 +6,8 @@
 // nothing, so that a module that draws can still be run for what it
 // computes.
 
-import { closeSync, openSync, readFileSync, readSync, statSync, unlinkSync,
-  writeFileSync, writeSync } from 'node:fs';
+import { closeSync, openSync, readSync, statSync, unlinkSync, writeFileSync,
+  writeSync } from 'node:fs';
 import { availableParallelism, constants } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { listInto } from '../js/ggg-file.js';
@@ -31,9 +31,13 @@ export function nodeMemory(module) {
 // other.
 const KINDS = {
   ENOENT: 2, EACCES: 3, EPERM: 3, EROFS: 3, EISDIR: 4, ENOTDIR: 5,
-  ENOSPC: 6, EDQUOT: 6, EFBIG: 6, EMFILE: 7, ENFILE: 7, EPIPE: 8,
+  ENOSPC: 6, EDQUOT: 6, EMFILE: 7, ENFILE: 7, EPIPE: 8,
   EBADF: 9, ENAMETOOLONG: 10, EBUSY: 11, ETXTBSY: 11, EIO: 12,
+  EFBIG: 13,
 };
+
+// How much of a file is read at once, on its way to the module's memory.
+const PIECE = 1 << 20;
 
 // Sleeps for a thousandth of a second: a file that is left not to
 // block, as Node may leave a pipe, says that it can take or give
@@ -180,16 +184,33 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
           return failed(e);
         }
       },
+      // no more of the file is read than is asked for: Node reads none
+      // whole that is of 2 GB
       read(path, at, n) {
         const name = string(path);
-        let data;
+        const piece = new Uint8Array(Math.max(0, Math.min(n, PIECE)));
+        let fd, got = 0;
         try {
-          data = readFileSync(name).subarray(0, n);
+          fd = openSync(name, 'r');
         } catch (e) {
           return failed(e);
         }
-        bytes(at, data.length).set(data);
-        return data.length;
+        try {
+          while (got < n) {
+            let more;
+            try {
+              more = readSync(fd, piece, 0, Math.min(n - got, PIECE), null);
+            } catch (e) {
+              return failed(e);
+            }
+            if (more === 0) break;
+            bytes(at + got, more).set(piece.subarray(0, more));
+            got += more;
+          }
+        } finally {
+          closeSync(fd);
+        }
+        return got;
       },
       write(path, at, n) {
         const name = string(path);

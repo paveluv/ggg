@@ -66,8 +66,9 @@ export function soundOf(sdl, bytes, { stopped, log, mute } = {}) {
       else if (kind !== 'function') continue;
       else if (m === 'host' && name === 'log') {
         group[name] = (s) => {
-          const length = new Uint32Array(memory.buffer, s, 1)[0];
-          log?.(new Uint8Array(memory.buffer, s + 4, length).slice());
+          const at = s >>> 0;   // past 2 GB it comes as a number below 0
+          const length = new Uint32Array(memory.buffer, at, 1)[0];
+          log?.(new Uint8Array(memory.buffer, at + 4, length).slice());
         };
       } else group[name] = () => 0;
     }
@@ -82,7 +83,7 @@ export function soundOf(sdl, bytes, { stopped, log, mute } = {}) {
   function block() {
     let at;
     try {
-      at = its['sound-fill'](BLOCK, rate);
+      at = its['sound-fill'](BLOCK, rate) >>> 0;
     } catch (e) {
       stop(e);
       return null;
@@ -138,7 +139,9 @@ export function soundOf(sdl, bytes, { stopped, log, mute } = {}) {
       if (!its) return;
       try {
         const to = its['sound-room'](records.length);
-        if (to) new Uint8Array(memory.buffer, to, records.length).set(records);
+        if (to) {
+          new Uint8Array(memory.buffer, to >>> 0, records.length).set(records);
+        }
       } catch (e) {
         stop(e);
       }

@@ -73,7 +73,9 @@ const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
     return buffers;
   },
   write(id, at, from, words) {
-    const copy = new Uint8Array(memoryOf().buffer, from, words * 4).slice();
+    // an address past 2 GB comes as a number below 0, here and below
+    const copy =
+      new Uint8Array(memoryOf().buffer, from >>> 0, words * 4).slice();
     postMessage({ gpu: { layer, op: 'write', args: [id, at, copy] } },
                 [copy.buffer]);
   },
@@ -138,7 +140,7 @@ const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
     return buffers;
   },
   paint(id, level, which, from, bytes, w, h) {
-    const copy = new Uint8Array(memoryOf().buffer, from, bytes).slice();
+    const copy = new Uint8Array(memoryOf().buffer, from >>> 0, bytes).slice();
     const args = [id, level, which, copy, w, h];
     postMessage({ gpu: { layer, op: 'paint', args } }, [copy.buffer]);
   },
@@ -167,8 +169,8 @@ const gpuOf = (layer, memoryOf, text, glyphsOf) => ({
 function copied(from, recordsAt, count, extrasAt, words) {
   const records = count * RECORD_BYTES;
   const bytes = new Uint8Array(records + words * 4);
-  bytes.set(new Uint8Array(from.buffer, recordsAt, records));
-  bytes.set(new Uint8Array(from.buffer, extrasAt, words * 4), records);
+  bytes.set(new Uint8Array(from.buffer, recordsAt >>> 0, records));
+  bytes.set(new Uint8Array(from.buffer, extrasAt >>> 0, words * 4), records);
   return { bytes, recordsAt: 0, count, extrasAt: records, words };
 }
 
@@ -196,7 +198,7 @@ function give(text) {
   const bytes = new TextEncoder().encode(text);
   const at = call(app.room, bytes.length);
   if (at === undefined) return;
-  new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
+  new Uint8Array(memory.buffer, at >>> 0, bytes.length).set(bytes);
 }
 
 async function begin({
@@ -262,7 +264,7 @@ async function begin({
     // what is to be heard goes by way of the page (ggg-sound.js)
     sound: {
       send(at, n) {
-        const copy = new Uint8Array(memory.buffer, at, n).slice();
+        const copy = new Uint8Array(memory.buffer, at >>> 0, n).slice();
         postMessage({ sound: copy }, [copy.buffer]);
       },
     },
@@ -355,7 +357,7 @@ self.onmessage = ({ data }) => {
       else {
         const to = call(app.room, bytes.length);
         if (to === undefined) return;
-        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        new Uint8Array(memory.buffer, to >>> 0, bytes.length).set(bytes);
         call(app.read, id, at, bytes.length / 4);
       }
     } else if (data.call === 'init') {

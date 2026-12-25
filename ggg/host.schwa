@@ -112,9 +112,9 @@
 (host-func (host-threads-end [body i32]) "thread" "end")
 
 ;; Returns the size in bytes of the file at a path, or -1 if there is
-;; none to read. A file of 2 GB or more has a size that is no i32's, and
-;; is one that there is no room for: -1. Each function of a file's below
-;; returns -1 where it fails, and file-error says why.
+;; none to read. A file of 2 GB or more has a size that is no i32's: -1,
+;; and file-list says it. Each function of a file's below returns -1
+;; where it fails, and file-error says why.
 (host-func (file-size [path (@ str)]) -> i32 "file" "size")
 
 ;; Reads the file at a path into the `bytes` bytes at `at`, from the
@@ -139,8 +139,9 @@
 ;; a folder, 5 a part of the path is no folder, 6 no room, 7 too many
 ;; files open, 8 a pipe whose reader is gone, 9 no such open file, or
 ;; not one to be read or written so, 10 too long a name, 11 busy, 12 the
-;; device failed. 0 where nothing has failed. What succeeds after does
-;; not change it.
+;; device failed, 13 too big a file, as one of 2 GB or more is to
+;; file-size. 0 where nothing has failed. What succeeds after does not
+;; change it.
 (host-func (file-error) -> i32 "file" "error")
 
 ;; The system's own number for that failure, as its C has it in errno

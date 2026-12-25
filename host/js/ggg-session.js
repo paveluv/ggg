@@ -93,7 +93,8 @@ export function session(host) {
                                         // a statement runs
   let turn = Promise.resolve();         // the answers, one after another
 
-  const text = (at) => {
+  const text = (s) => {
+    const at = s >>> 0;         // past 2 GB it comes as a number below 0
     const length = new Uint32Array(memory.buffer, at, 1)[0];
     return new TextDecoder().decode(
       new Uint8Array(memory.buffer, at + 4, length).slice());
@@ -445,7 +446,7 @@ export function session(host) {
       if (!shown.begun || shown.halted) return;
       turn = turn.then(() => showing(async (shell) => {
         const to = await called(shell['shell-room'], bytes.length);
-        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        new Uint8Array(memory.buffer, to >>> 0, bytes.length).set(bytes);
         await called(shell['shell-read'], id, at, bytes.length / 4);
       }));
     },

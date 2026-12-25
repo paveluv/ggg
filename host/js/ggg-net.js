@@ -317,7 +317,8 @@ export class Net {
 // thread: `memory` returns its memory, and `string` reads a string of
 // it. net-wait is at once here, where the thread may not sleep.
 export function netGroups(net, memory, string) {
-  const bytes = (at, n) => new Uint8Array(memory().buffer, at, n);
+  // an address past 2 GB comes as a number below 0
+  const bytes = (at, n) => new Uint8Array(memory().buffer, at >>> 0, n);
   return {
     random(at, n) {
       bytes(at, n).set(randomBytes(n));

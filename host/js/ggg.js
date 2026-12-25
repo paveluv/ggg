@@ -2029,7 +2029,7 @@ export async function boot(place, from, options = {}) {
       }
       call(() => {
         const to = its.room(bytes.length);
-        new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+        new Uint8Array(memory.buffer, to >>> 0, bytes.length).set(bytes);
         its.read(id, at, bytes.length / 4);
       });
     };
@@ -2045,8 +2045,10 @@ export async function boot(place, from, options = {}) {
         submit(by, recordsAt, count, extrasAt, words, clear) {
           faced();
           const frame = [{
-            name: 'app', shader: by, bytes: memory.buffer, recordsAt, count,
-            extrasAt, words, drawn: glyphs.drawn(),
+            name: 'app', shader: by, bytes: memory.buffer,
+            // an address past 2 GB comes as a number below 0, here and below
+            recordsAt: recordsAt >>> 0, count, extrasAt: extrasAt >>> 0,
+            words, drawn: glyphs.drawn(),
           }];
           const waiting = waitsForGpu && frameWaits(frame);
           return waiting ? waiting.then(() => draw(frame, clear))
@@ -2057,7 +2059,7 @@ export async function boot(place, from, options = {}) {
           return buffers;
         },
         write: (id, at, from, words) => gpuOf('app').write(
-          id, at, new Uint8Array(memory.buffer, from, words * 4)),
+          id, at, new Uint8Array(memory.buffer, from >>> 0, words * 4)),
         // the words come later, to the app's hook, as a pasted text
         // does: in room that the module gives
         read(id, at, words) {
@@ -2103,7 +2105,8 @@ export async function boot(place, from, options = {}) {
           return buffers;
         },
         paint: (id, level, layer, from, bytes, w, h) => gpuOf('app').paint(
-          id, level, layer, new Uint8Array(memory.buffer, from, bytes), w, h),
+          id, level, layer,
+          new Uint8Array(memory.buffer, from >>> 0, bytes), w, h),
         mips: (id) => gpuOf('app').mips(id),
         pass: (...what) => gpuOf('app').pass(...what),
         'pass-also': (...what) => gpuOf('app').passAlso(...what),
@@ -2128,7 +2131,7 @@ export async function boot(place, from, options = {}) {
       sound: {
         // a copy: the bytes are the module's to write over
         send: (at, n) => sound?.say(
-          new Uint8Array(memory.buffer, at, n).slice()),
+          new Uint8Array(memory.buffer, at >>> 0, n).slice()),
       },
       watch: { read: watchRead },
       // what an app that is a desktop has done with the windows of its
@@ -2243,7 +2246,7 @@ export async function boot(place, from, options = {}) {
           // the room first: the module's memory may grow to give it,
           // and its bytes are then another buffer than they were
           const at = made.room(bytes.length);
-          new Uint8Array(memory.buffer, at, bytes.length).set(bytes);
+          new Uint8Array(memory.buffer, at >>> 0, bytes.length).set(bytes);
           made.paste();
         });
       },

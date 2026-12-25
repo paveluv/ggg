@@ -58,7 +58,9 @@ export function listing(folder) {
 
 // "file" "list": writes the list of the folder at a path in `memory` at
 // `at`, if it fits in `bytes`, and returns how many bytes it is; or -1
-// if there is no folder there, or no disk.
+// if there is no folder there, or no disk. An address comes from a
+// module as an i32, which past 2 GB is a number below 0: `at >>> 0` is
+// the place in memory, here and wherever a module gives one.
 export function listInto(memory, folder, at, bytes) {
   const answer = disk && listing(folder);
   if (!answer) return -1;

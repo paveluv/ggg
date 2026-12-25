@@ -34,7 +34,10 @@ const exports = nodeInstance(module, [], undefined, {
     send(at, bytes) {
       const to = exports['sound-room']?.(bytes);
       if (to) {
-        new Uint8Array(exports.memory.buffer).copyWithin(to, at, at + bytes);
+        // an address past 2 GB comes as a number below 0
+        const from = at >>> 0;
+        new Uint8Array(exports.memory.buffer)
+          .copyWithin(to >>> 0, from, from + bytes);
       }
     },
   },

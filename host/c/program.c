@@ -175,7 +175,7 @@ static u32 failed(int e) {
   case EACCES: case EPERM: case EROFS: failure = 3; break;
   case EISDIR: failure = 4; break;
   case ENOTDIR: failure = 5; break;
-  case ENOSPC: case EFBIG:
+  case ENOSPC:
 #ifdef EDQUOT
   case EDQUOT:
 #endif
@@ -187,6 +187,7 @@ static u32 failed(int e) {
   case ENAMETOOLONG: failure = 10; break;
   case EBUSY: case ETXTBSY: failure = 11; break;
   case EIO: failure = 12; break;
+  case EFBIG: failure = 13; break;
   default: failure = 1;
   }
   failure_code = (u32)e;

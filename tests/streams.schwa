@@ -13,13 +13,17 @@
 ;;;   why      why each of some calls that fail failed: the kind and the
 ;;;            system's number; out/streams/locked is to be a file that
 ;;;            nobody may read
+;;;   sizes    of each file of out/streams/sized its size, or why there is
+;;;            none, its first four bytes, and its size as the folder's
+;;;            list has it: files of 2 GB and more are among them
 ;;;   yes      "y" and the end of a line until a write fails, and then
 ;;;            why it failed, to its error
 ;;;
 ;;; It returns 0, or 2 where a call failed that should not have.
 
 (module (tests streams)
-  (import (ggg heap) (ggg base) (ggg host) (ggg file) (ggg program)))
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
+          (ggg program)))
 
 (buffer chunk u8 1000)
 
@@ -135,6 +139,28 @@
   (drop (file-put-str std-out (string-of (int (file-error)) "\n")))
   0)
 
+(func (sizes) -> i32
+  (if-some (f (folder-list none "out/streams/sized"))
+    (then
+      (each (e (folder-at f 0) (folder.count f))
+        (let ([path (path-join none "out/streams/sized" (listed.name e))]
+              [n (file-size path)])
+          (drop (file-put-str
+                 std-out
+                 (string-of (str (listed.name e)) ": " (int n) " "
+                            (str (if (< n 0) (file-error-text (file-error))
+                                     "bytes")) ", ")))
+          (let ([got (file-read path chunk 4)])
+            (when (< got 0) (return (failed "read its beginning")))
+            (drop (file-put std-out chunk got)))
+          (let ([t (text-of none)])
+            (text-str! t ", listed as ")
+            (text-int! t (listed.size e))
+            (text-byte! t 10)
+            (drop (file-put-str std-out (text->str none t))))))
+      0)
+    (else (failed "list"))))
+
 (func (yes) -> i32
   (while (file-put-str std-out "y\n"))
   (drop (file-put-str std-err (string-of "stopped: "
@@ -150,7 +176,8 @@
       [(str=? what "frames") (frames (arg none 1))]
       [(str=? what "log") (log)]
       [(str=? what "why") (why)]
+      [(str=? what "sizes") (sizes)]
       [(str=? what "yes") (yes)]
       [else (drop (file-put-str std-err "streams: cat, all, frames FILE, \
-log, why or yes\n"))
+log, why, sizes or yes\n"))
             64])))

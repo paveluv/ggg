@@ -18,7 +18,7 @@
           file-put-str file-rest file-error-text
           failed-otherwise no-such-file no-permission is-a-folder
           not-a-folder no-room too-many-open broken-pipe bad-handle
-          name-too-long file-busy device-failed))
+          name-too-long file-busy device-failed file-too-big))
 
 ;; Returns what the file at a path holds, as a string in memory that
 ;; `who` gives (heap.schwa), or none if it can't be read.
@@ -96,6 +96,7 @@
 (const name-too-long 10)
 (const file-busy 11)
 (const device-failed 12)
+(const file-too-big 13)
 
 ;; The words for why a function of the files' failed, as file-error
 ;; says it.
@@ -113,6 +114,7 @@
     [(name-too-long) "too long a name"]
     [(file-busy) "busy"]
     [(device-failed) "the device failed"]
+    [(file-too-big) "too big a file"]
     [else "it failed"]))
 
 ;;; ---------------------------------------------------------------- folders

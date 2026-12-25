@@ -227,10 +227,12 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
     }
 
     // A string of the module's, to the page, which can read it.
+    // An address past 2 GB comes as a number below 0, here and below.
     log(s) {
-      const length = new Uint32Array(this.memory.buffer, s, 1)[0];
+      const at = s >>> 0;
+      const length = new Uint32Array(this.memory.buffer, at, 1)[0];
       this.port.postMessage({
-        log: new Uint8Array(this.memory.buffer, s + 4, length).slice(),
+        log: new Uint8Array(this.memory.buffer, at + 4, length).slice(),
       });
     }
 
@@ -240,7 +242,8 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
       try {
         const to = this.room(records.length);
         if (to) {
-          new Uint8Array(this.memory.buffer, to, records.length).set(records);
+          new Uint8Array(this.memory.buffer, to >>> 0, records.length)
+            .set(records);
         }
       } catch (e) {
         this.stop(e);
@@ -254,7 +257,7 @@ if (typeof AudioWorkletGlobalScope !== 'undefined') {
       const frames = left.length;
       let at;
       try {
-        at = this.fill(frames, sampleRate) >> 2;
+        at = this.fill(frames, sampleRate) >>> 2;
       } catch (e) {
         this.stop(e);
         return false;
