@@ -90,6 +90,23 @@ function said(at) {
   return text;
 }
 
+// Where the frame's memory is taken up to, and where it begins
+// (ggg/base.schwa), of a module that uses it. Each test begins with it as
+// the first does, whatever the one before took of it or trapped in. What
+// is taken back is filled as frame-back! fills it in a build with checks,
+// where the next frame looks for what was written after; the frame has
+// two memories there, and may be in the other.
+const top = exports['check:frame'], from = exports['check:frame-from'];
+const begun = top?.value, first = from?.value;
+
+function frameBack() {
+  if (!top) return;
+  const to = from?.value === first ? begun : from.value;
+  new Uint8Array(exports.memory.buffer)
+    .fill(0x7f, to >>> 0, Math.max(to >>> 0, top.value >>> 0));
+  top.value = to;
+}
+
 let failed = 0, ran = 0;
 let look = exports['heap-check'];
 
@@ -106,6 +123,7 @@ for (const [name, f] of Object.entries(exports)) {
   const trap = name.startsWith('trap:');
   if (!trap && !name.startsWith('test:')) continue;
   ran++;
+  frameBack();
   let result;
   // what a test that must trap says as it stops is no news
   const log = console.log;

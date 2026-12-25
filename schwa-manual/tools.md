@@ -196,9 +196,13 @@ check that fails says its line and form, and of a comparison of two
 numbers what they were: `FAIL strings: line 141: (= (str-len "jar") 4)
 does not hold of 3 and 4`. It ends the test, and so stands in the test
 itself: in a function that a test calls it is refused, and such a
-function returns a truth, which the test checks. The numbers are left in
-three globals of a module that has tests, `check:a`, `check:b` and
-`check:type`, which `tools/test.mjs` reads.
+function returns a truth, which the test checks. Each test begins with
+the frame's memory as the first does: what one took and didn't give back
+is taken back for it. The numbers are left in three globals of a module
+that has tests, `check:a`, `check:b` and `check:type`, which
+`tools/test.mjs` reads, as it does `check:frame` and `check:frame-from`,
+of `ggg/base.schwa`. What is exposed by a name that begins with `check:`
+is given to the host only by a module that has tests, and uses it.
 
 ## Mistakes
 

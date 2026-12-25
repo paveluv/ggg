@@ -41,6 +41,31 @@
 
 ;;; ---------------------------------------------------------------- base
 
+;; Each takes more than half of the frame, writes there, and gives none
+;; back: a test begins with none of it taken, by a test before or by one
+;; that trapped, in the first frame or in one after (tools/test.mjs). In
+;; a build with checks a frame that begins finds nothing written past the
+;; one before.
+(func (takes-most-of-it) -> i32
+  (let ([none-taken (= frame-top frame-from)]
+        [at ((@ u8) (frame-alloc 40000))])
+    (memory.fill at 1 40000)
+    none-taken))
+(test takes-most-of-the-frame (check (takes-most-of-it)))
+(test-trap takes-most-of-it-and-traps
+  (drop (takes-most-of-it))
+  (unreachable))
+(test takes-most-of-it-again (check (takes-most-of-it)))
+(test takes-most-of-the-next-frame
+  (check (takes-most-of-it))
+  (frame-reset!)
+  (check (takes-most-of-it)))
+(test takes-most-of-it-after-that
+  (check (takes-most-of-it))
+  (frame-reset!)
+  (check (takes-most-of-it))
+  (frame-reset!))
+
 (test frame-memory
   (frame-reset!)
   (let ([a (frame-alloc 5)]

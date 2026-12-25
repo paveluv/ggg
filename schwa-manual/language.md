@@ -89,14 +89,14 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
 - **Layout.** `(rec.x p)` reads a field of the record at the place `p`,
   an `(@ rec)`; a number is refused ([places.md](places.md)). `(set!
   (rec.x p) 1.0)` writes it, `(size-of rec)` is its bytes (of a
-  type, `data` or a buffer too), `(place-of (rec.x p))` where the field
-  is. Fields are `i32 i64 f32 f64`, `u8 i8
-  u16 i16`, a vector type, a place (`(@ rec)`, `(@? rec)`), several of
-  one, `[name u8 16]`, which reads as where the first is, or a layout
-  defined before, which reads as the place of the record in it: `(layout
-  seg [a pt] [b pt])`, `(pt.y (seg.b p))`; or a name that `(alias paint
-  i64)` gives to one of these. A number written out that doesn't fit a
-  narrow field is refused.
+  type, `data` or a buffer too; of four, `(* 4 (size-of rec))`: a second
+  word is refused), `(place-of (rec.x p))` where the field is. Fields
+  are `i32 i64 f32 f64`, `u8 i8 u16 i16`, a vector type, a place (`(@
+  rec)`, `(@? rec)`), several of one, `[name u8 16]`, which reads as
+  where the first is, or a layout defined before, which reads as the
+  place of the record in it: `(layout seg [a pt] [b pt])`, `(pt.y (seg.b
+  p))`; or a name that `(alias paint i64)` gives to one of these. A
+  number written out that doesn't fit a narrow field is refused.
 - **Hooks.** A library below declares `hook`; one library above gives
   `impl`, with the hook's types said again: one that says others is
   refused. The hooks of an app and of a program are below.
@@ -190,7 +190,8 @@ are no implicit conversions between variables: `(f32 n)`, `(i32 x)`
 (case kind [(0 1) ...] [(2) ...] [else ...])   ; keys are constants
 (while test ...) (forever ...)
 (for (i 0 n) ...) (for (i n 0 -1) ...)         ; i32, or i64 if an end is
-(for (i 0 n) (when (odd? i) (continue)) ...)   ; on to the next turn
+(for (i 0 n)                                   ; on to the next turn,
+  (when (bit-and i 1) (continue)) ...)         ; here past the odd ones
 (forever ... (when (done?) (break)) ...)       ; out of the loop
 (block all (for (i 0 n) (for (k 0 n) ... (br all))))  ; out of several
 (block out ... (br out) ... (br_if out test))  ; WAT's, labels checked

@@ -2791,3 +2791,11 @@
 ;;; a check that a macro writes in a test is taken
 (macro (three! n) (check (= n 3)))
 (test by-a-macro (three! 3))
+;;; size-of of several
+(func (f) -> i32 (size-of i32 4))
+;;; and of several of a layout, for a constant
+(layout spot [x f32] [y f32])
+(const spots (size-of spot 4))
+(func (f) -> i32 spots)
+;;; and as it is written
+(func (f) -> i32 (* 4 (size-of i32)))

@@ -8415,6 +8415,11 @@
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) none)]
                [d (if (form-id? of) (lookup of) none)])
            (cond
+             ;; a count that was dropped would be a mistake unseen
+             [(and of (form-cdr (form-cdr form)))
+              (oops (string-of "it is (size-of name), the bytes of one: "
+                               "those of several are their number times "
+                               "that"))]
              ;; of a layout with its types, of a place's type, which is
              ;; four bytes, and of a name that stands for a type
              [(and of (or (applied-form? of)

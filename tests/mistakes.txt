@@ -1723,3 +1723,13 @@ a test calls returns a truth, and the test checks that
   in (check (= n 3))
 > a check that a macro writes in a test is taken
 taken
+> size-of of several
+line 3: f: it is (size-of name), the bytes of one: those of several are their
+number times that
+  in (size-of i32 4)
+> and of several of a layout, for a constant
+line 4: it is (size-of name), the bytes of one: those of several are their
+number times that
+  in (size-of spot 4)
+> and as it is written
+taken

@@ -51,6 +51,23 @@
     (when (= (vec-i32 defs i) (i32 d)) (return 1)))
   0)
 
+;; Whether a name begins with a string.
+(func (begins? [name (@ str)] [with (@ str)]) -> i32
+  (and (>= (str-len name) (str-len with))
+       (str-is? with (str-bytes name) (str-len with))))
+
+;; What is exposed by a name that begins with "check:" is for what runs
+;; a module's tests (tools/test.mjs), and no other host is given it.
+(func (for-tests? [e (@ export-entry)]) -> i32
+  (begins? (export-entry.name e) "check:"))
+
+;; Whether the module has a test.
+(func (has-tests?) -> i32
+  (for (i 0 (vec-count (sure c-exports)))
+    (let ([name (export-entry.name (vec-at (sure c-exports) i))])
+      (when (or (begins? name "test:") (begins? name "trap:")) (return 1))))
+  0)
+
 ;; Reaches the definitions that a type is a reference to: a struct's,
 ;; an array's or a signature's, which the module then holds.
 (func (reach-type! [t i32])
@@ -1152,6 +1169,8 @@
         [m (wasm-new c-who)]
         [taken 0]
         [given 0]
+        [exposed 0]
+        [tested (has-tests?)]
         [tag-count 0])
     (set! reached (vec-of c-who i32))
     (set! reached-globals (vec-of c-who i32))
@@ -1162,11 +1181,12 @@
     (set! reached-asides (vec-of c-who i32))
     (set! reached-types (vec-of c-who i32))
     (set! sigrefs-reached (vec-of c-who i32))
-    (when (= (vec-count (sure c-exports)) 0)
-      (fail "nothing is exposed to the host: the module is empty"))
-    ;; from what the host is given, the last said first
+    ;; from what the host is given, the last said first; what is for
+    ;; tests is given if something else reaches it
     (for (i (- (vec-count (sure c-exports)) 1) -1 -1)
       (let ([d ((@ def) (export-entry.def (vec-at (sure c-exports) i)))])
+        (when (for-tests? (vec-at (sure c-exports) i)) (continue))
+        (inc! exposed)
         (reach! d)
         (when (and (= (def.kind d) def-fn) (fn.alone (sure-is fn d)))
           (let ([said (text-of c-who)])
@@ -1176,6 +1196,8 @@
             (drop (fit-of (sure-is fn d)))
             (fit-says! said (sure-is fn d) 1 "; ")
             (fail (text->str c-who said))))))
+    (unless exposed
+      (fail "nothing is exposed to the host: the module is empty"))
     (when start-fn (reach! (sure start-fn)))
     ;; a function in the table is in the module, whoever took its value
     (while (< taken (vec-count (sure c-table-fns)))
@@ -1424,6 +1446,12 @@
       (set! (wasm-export.kind e) kind-memory)
       (set! (wasm-export.index e) 0))
     (for (i 0 (vec-count (sure c-exports)))
+      (when (and (for-tests? (vec-at (sure c-exports) i))
+                 (not (and tested
+                           (reached? ((@ def) (export-entry.def
+                                               (vec-at (sure c-exports)
+                                                       i)))))))
+        (continue))
       (let ([from (vec-at (sure c-exports) i)]
             [e (vec-push! (wasm-module.exports m))])
         (set! (wasm-export.name e) (export-entry.name from))
@@ -1891,16 +1919,22 @@
     (set! (wasm-import.kind w) kind)
     w))
 
+;; The definitions of a kind that the module being made has.
+(func (reached-of [kind i32]) -> (@ (vec i32))
+  (case kind
+    [(def-fn) (sure reached)]
+    [(def-global) (sure reached-globals)]
+    [(def-tag) (sure reached-tags)]
+    [(def-table) (sure reached-tables)]
+    [else (sure reached-memories)]))
+
+(func (reached? [d (@ def)]) -> i32
+  (seen? (reached-of (def.kind d)) d))
+
 ;; Puts a definition among those of its kind that the module being made
 ;; has.
 (func (reached! [d (@ def)])
-  (vec-push-i32! (case (def.kind d)
-                   [(def-fn) (sure reached)]
-                   [(def-global) (sure reached-globals)]
-                   [(def-tag) (sure reached-tags)]
-                   [(def-table) (sure reached-tables)]
-                   [else (sure reached-memories)])
-                 (i32 d)))
+  (vec-push-i32! (reached-of (def.kind d)) (i32 d)))
 
 ;; Refuses what was laid out, if it is more than a session has room
 ;; for.

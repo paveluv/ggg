@@ -5999,6 +5999,10 @@
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (cond
+      ;; a count that was dropped would be a mistake unseen
+      [(and (pair? (cdr form)) (pair? (cddr form)))
+       (schwa-error "it is (size-of name), the bytes of one: those of \
+                     several are their number times that")]
       ;; of a layout with its types, of a place's type, which is four
       ;; bytes, and of a name that stands for a type
       [(and (pair? (cdr form))
@@ -8524,6 +8528,20 @@
     [(sigref? d) (append (sigref-params d) (flat (sigref-result d)))]
     [else '()]))
 
+;; What is exposed by a name that begins with "check:" is for what runs a
+;; module's tests (tools/test.mjs): the host is given it by a module that
+;; has a test, and that reaches it from something else.
+(define (begins? name with)
+  (let ([n (string-length with)])
+    (and (>= (string-length name) n)
+         (string=? (substring name 0 n) with))))
+
+(define (for-tests? e) (begins? (car e) "check:"))
+
+(define (has-tests?)
+  (exists (lambda (e) (or (begins? (car e) "test:") (begins? (car e) "trap:")))
+          *exports*))
+
 (define (link!)
   (let ([reached (make-eq-hashtable)] [defs '()])
     (define (reach! d)
@@ -8551,9 +8569,10 @@
              (schwa-error "the hook ~s is not filled" (fn-name d))]
             [else (expand-fn! d)
                   (for-each reach! (fn-refs d))]))))
-    (when (null? *exports*)
-      (schwa-error "nothing is exposed to the host: the module is empty"))
-    (for-each (lambda (e) (reach! (cdr e))) *exports*)
+    (let ([exposed (remp for-tests? *exports*)])
+      (for-each (lambda (e) (reach! (cdr e))) exposed)
+      (when (null? exposed)
+        (schwa-error "nothing is exposed to the host: the module is empty")))
     (when *start* (reach! *start*))
     ;; a function in the table is in the module, whoever took its
     ;; value: a variable's first value may, and that is worked out
@@ -8564,6 +8583,13 @@
         (when (< taken (length fns))
           (reach! (list-ref fns taken))
           (loop (+ taken 1)))))
+    (let ([tested (has-tests?)])
+      (set! *exports*
+            (remp (lambda (e)
+                    (and (for-tests? e)
+                         (not (and tested
+                                   (hashtable-ref reached (cdr e) #f)))))
+                  *exports*)))
     (assign-ids! defs)
     (let* ([by-seq (lambda (seq) (lambda (a b) (< (seq a) (seq b))))]
            ;; the globals that the host gives come first, as their

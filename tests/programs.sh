@@ -962,6 +962,48 @@ for case in 'f' 'memory'; do
 done
 echo "a name is exposed once, and the module's memory is its own"
 
+# what is exposed for tests, as (ggg base) does where the frame's memory
+# is taken up to and where it begins, is given by a module that has a
+# test and uses it, and is nothing exposed of one that exposes nothing
+# else
+for case in '(test t (check (frame-alloc 8)))+check:frame test:t' \
+            '(test t (frame-reset!))+check:frame check:frame-from test:t' \
+            '(test t (check (str-len "a")))+test:t' \
+            '(expose "f" frame-alloc)+f' \
+            '(func (f) -> i32 (frame-alloc 8))+'; do
+  {
+    echo '(module (out twice m) (import (ggg base)))'
+    echo "${case%+*}"
+  } > out/twice/m.schwa
+  rm -f out/twice.wasm out/twice-chez.wasm
+  by_chez="$(scheme --script meta/build.ss out/twice/m.schwa twice-chez \
+    2>&1)" || true
+  by_schwa="$(node tools/run.mjs out/schwac.wasm out/twice/m.schwa \
+    out/twice.wasm 2>&1)" || true
+  if [ -z "${case#*+}" ]; then
+    empty="nothing is exposed to the host: the module is empty"
+    if [ "$by_schwa" != "$empty" ] ||
+       [ "$by_chez" != "Exception in schwa: $empty" ]; then
+      echo "FAIL a module that exposes nothing is taken:"
+      echo "  $by_chez"
+      echo "  $by_schwa"
+      exit 1
+    fi
+  else
+    given="$(node -e "
+      const bytes = require('fs').readFileSync('out/twice.wasm');
+      console.log(WebAssembly.Module.exports(new WebAssembly.Module(bytes))
+        .map((e) => e.name).filter((name) => name !== 'memory').join(' '));
+    ")"
+    if [ "$given" != "${case#*+}" ] ||
+       ! cmp -s out/twice.wasm out/twice-chez.wasm; then
+      echo "FAIL ${case%+*}: the host is given $given"
+      exit 1
+    fi
+  fi
+done
+echo "what is exposed for tests is given by a module of tests alone"
+
 # (strict) was a header's, when code could be loose: both compilers
 # refuse it now, in the same words
 {

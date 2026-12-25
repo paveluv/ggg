@@ -34,6 +34,11 @@
 (var frame-end (@ u8) (+ frame-arena frame-bytes))
 (var frame-top (@ u8) frame-arena)
 
+;; For tools/test.mjs, which takes back what a test took of the frame
+;; before it calls the next: only a module that has tests gives them.
+(expose "check:frame" frame-top)
+(expose "check:frame-from" frame-from)
+
 ;; Makes the `bytes` bytes at `at` this thread's frame memory, from the
 ;; first multiple of 8 in them to the last: where the next bytes go is
 ;; made one, and so is never past the end. Up to 7 bytes at each end are
