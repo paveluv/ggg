@@ -5378,6 +5378,20 @@
     [(= (form-kind place) kind-pair) (ex-set-place place value vars)]
     [else (ex-set-name place value vars)]))
 
+;; Keep a computed operand of an update. Where a load or store folds
+;; a distance into its offset, save just the base. A wrapping i32.add
+;; instead of that offset can turn a trap into a write below a buffer.
+;; The borrowed record representation keeps the distance on both uses.
+(func (keep-operand [v (@ node)] [t i32]) -> (i32 (@ instr))
+  (let ([local (local-named! "at" t)])
+    (when (and (at-type? t) (= (at-memdef t) none))
+      (when-some (base (offset-base v none 0))
+        (let ([read (instr-with op-local.get (i64 local))]
+              [far (distance (node.part-offset v))])
+          (return (borrower (op-on op-i32.add read far))
+                  (set-of local base)))))
+    (values local (set-of local (co v t "at")))))
+
 ;; inc! and dec! keep what locates a place, then use the ordinary
 ;; operator and setter. A field, ^ or a load takes its address last,
 ;; after any offset and alignment. An array takes two operands: keep
@@ -5422,10 +5436,9 @@
                              (= (node.first v) (node.last v))
                              (simple? (sure (node.first v))))
                   (let ([key (form-ident fs (name-atom "at") 0)]
-                        [local (local-named! "at" t)])
-                    (set! (values first last)
-                          (row-add! first last (set-of local (co v t "at"))))
-                    (set! vars (bind vars key local t))
+                        [(name save) (keep-operand v t)])
+                    (set! (values first last) (row-add! first last save))
+                    (set! vars (bind vars key name t))
                     (set! arg key)))
                 (set! place (list-with place arg)))
               (set! args (form-cdr args)))))))

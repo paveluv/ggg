@@ -99,3 +99,10 @@
 (expose "bad-load" bad-load)
 (expose "bad-delta" bad-delta)
 (expose "after" after)
+
+;; Folding the buffer into the memory offset must survive the update.
+(func (indexed [i i32]) -> (i32 i32)
+  (set! calls 0)
+  (inc! (^ (+ cells (begin (inc! calls) i))))
+  (values calls (^ (+ cells 1))))
+(expose "indexed" indexed)

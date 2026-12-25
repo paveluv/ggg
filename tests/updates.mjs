@@ -14,4 +14,7 @@ assert.throws(u['bad-load'], WebAssembly.RuntimeError);
 assert.equal(u.after()[0], 0);
 assert.throws(u['bad-delta'], WebAssembly.RuntimeError);
 assert.deepEqual(u.after(), [1, 42]);
+assert.deepEqual(u.indexed(1), [1, 38]);
+assert.throws(() => u.indexed(-1), WebAssembly.RuntimeError);
+assert.equal(u.after()[0], 1);
 console.log('updates read and write one place, in order');

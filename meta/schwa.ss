@@ -5797,6 +5797,18 @@
        (ex `(v128.store ,@(cdr place) ,value) vars hint)]
       [else (not-a "" (car place) " is not a place" wants-place '())])))
 
+;; Save only the dynamic base when the memory instruction has the
+;; distance in its offset. Adding it first could wrap at 32 bits.
+(define (keep-operand v t)
+  (let ([local (new-local! 'at t)]
+        [part (and (place? t) (offset-base v (place-memory t) 0))])
+    (if part
+        (let ([name (gensym "part")])
+          (hashtable-set! *numbers* name
+                          (vector `(local.get ,local) 0 (cdr part)))
+          (values name `(local.set ,(set-of! local) ,(car part))))
+        (values local `(local.set ,(set-of! local) ,(co v t 'at))))))
+
 ;; Keep what locates a place before reading it. A load may have an
 ;; offset or alignment before its address. For an array, the index
 ;; may change the variable that names the array.
@@ -5828,12 +5840,11 @@
                     (unless (value-type? t)
                       (schwa-error "a place takes a value"))
                     (unless (and (not array?) (simple? (node-wat v)))
-                      (let ([key (gensym "at")] [local (new-local! 'at t)])
-                        (set! before
-                              (cons `(local.set ,(set-of! local) ,(co v t 'at))
-                                    before))
-                        (set! vars (cons (cons* key local t) vars))
-                        (set! arg key)))
+                      (let-values ([(name save) (keep-operand v t)])
+                        (let ([key (gensym "at")])
+                          (set! before (cons save before))
+                          (set! vars (cons (cons* key name t) vars))
+                          (set! arg key))))
                     (set! place (append place (list arg)))))
                 args)))))
        (make-seq (reverse before)
