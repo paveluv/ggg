@@ -3788,6 +3788,19 @@
     ;; nor is a number that the parameter borrowed stepped
     (check (= (+ (stepped-to-ten 7) (stepped-to-ten 7)) 20))))
 
+;; A test before the loop proves the address across all turns. The
+;; contents can change, and the local can be used after the loop too.
+(func (count-on [p (@? spot-at)] [n i32]) -> i32
+  (unless p (return -1))
+  (for (i 0 n) (inc! (spot-at.on p)))
+  (spot-at.on p))
+
+(test loop-presence
+  (set! (spot-at.on (spot-of 3)) 4)
+  (check (= (count-on none 3) -1))
+  (check (= (count-on (spot-or-none 3) 0) 4))
+  (check (= (count-on (spot-or-none 3) 3) 7)))
+
 (func inline (spots-from [m (@? spot-at)] [first (@ spot-at)]) -> i32
   (let ([n 0])
     (while-some (s m (spot-or-none (+ (- s first) 1)))

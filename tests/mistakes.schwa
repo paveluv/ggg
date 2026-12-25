@@ -3124,3 +3124,19 @@
 (func inline (same [p (@? i32)]) -> (@? i32) p)
 (func inline (change [p (@? i32)]) (when-some (q (same p)) (set! q q)))
 (func (f [x (@? i32)]) (change x))
+;;; a later write invalidates a test from before the loop
+(func (f [p (@? i32)] [k i32])
+  (unless p (return))
+  (loop top
+    (drop (^ p))
+    (set! p none)
+    (br_if top k)))
+;;; an early exit may run after a write on a previous turn
+(func (f [p (@? i32)] [k i32]) -> i32
+  (unless p (return -1))
+  (block out
+    (loop top
+      (br_if out k)
+      (set! p none)
+      (br top k 1)))
+  (^ p))

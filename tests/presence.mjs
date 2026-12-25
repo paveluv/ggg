@@ -20,7 +20,7 @@ const prefix = `(module (out ${name}))
 (macro (forget x) (set! x none))
 `;
 
-function build(source, reject = false) {
+function build(source, reject) {
   writeFileSync(input, prefix + source + '\n');
   let first;
   for (const [exe, ...args] of [
@@ -32,7 +32,7 @@ function build(source, reject = false) {
     const why = source + '\n' + run.stdout + run.stderr;
     assert.equal(run.status, reject ? 1 : 0, why);
     if (reject) {
-      assert.match(run.stdout + run.stderr, /\^: \(@\? i32\) may be none/, why);
+      assert.match(run.stdout + run.stderr, reject, why);
       assert.ok(!existsSync(output), why);
     } else {
       const bytes = readFileSync(output);
@@ -50,6 +50,7 @@ function entry(name, forms) {
 }
 
 const guard = '(unless p (return -1))';
+const diamond = `(if k (then (when k ${guard})) (else (when k ${guard})))`;
 const accepted = {
   trap: '(unless p (unreachable)) (^ p)',
   then: '(if p (^ p) -1)',
@@ -79,6 +80,22 @@ const accepted = {
   arms: `(case k [(0) ${guard}] [else (return -1)]) (^ p)`,
   erased: `(block out (drop (type-is? (br out) i32)) ${guard}) (^ p)`,
   retry: '(retry p 1)',
+  stable: `${guard} (while k
+    (loop inner (let ([p q]) (forget p)) (set! q none)
+      (drop (required p)) (when k (br inner k 0)))) (^ p)`,
+  escaped: `${guard} (block done (loop top
+    (br_if done k) (br top k 1))) (^ p)`,
+  probed: `${guard} (loop top
+    (drop (type-is? (begin (forget p) 0) i32))
+    (drop (^ p)) (when k (br top k 0))) (^ p)`,
+  // Both arms retain a path to the previous join. Following the
+  // origins as a tree would revisit the same entry 2^32 times.
+  shared: `${guard} (loop top
+    ${(diamond + '\n').repeat(32)}
+    (when k (br top k 0))) (^ p)`,
+  // A new test on each turn is independent of the entry proof.
+  again: `${guard} (loop top (when (= p none) (return -1))
+    (when k (drop (^ p)) (set! k 0) (br top p q))) (^ p)`,
 };
 const moduleText = `(func (taken [p (@? i32)]) -> i32 (if p (^ p) -1))
 (func inline (retry [p (@? i32)] [x i32]) -> i32
@@ -88,7 +105,7 @@ const moduleText = `(func (taken [p (@? i32)]) -> i32 (if p (^ p) -1))
   Object.entries(accepted).map(([n, body]) => entry(n, body)).join('\n');
 const explicit = build(moduleText
   .replaceAll('(^ p)', '(^ (sure p))')
-  .replace('(required p)', '(required (sure p))')
+  .replaceAll('(required p)', '(required (sure p))')
   .replace('(i32.load p)', '(i32.load (sure p))')
   .replace('(+ p 0)', '(+ (sure p) 0)'));
 const inferred = build(moduleText);
@@ -107,8 +124,10 @@ for (const p of [0, 16, 20]) {
       for (const n of ['then', 'other', 'clauses', 'call', 'shadow', 'inline',
                        'equal', 'unequal', 'some', 'typed', 'load', 'offset',
                        'jumped', 'fall', 'caught', 'query', 'types',
-                       'erased', 'retry'])
+                       'erased', 'retry', 'stable', 'escaped', 'probed',
+                       'shared'])
         assert.equal(e[n](p, q, k), read(p), n);
+      assert.equal(e.again(p, q, k), p && k ? read(q) : read(p));
       assert.equal(e.constant(p, q, k), 7);
       assert.equal(e.merged(p, q, k), read(k ? p : q));
       assert.equal(e.arms(p, q, k), k ? -1 : read(p));
@@ -136,6 +155,18 @@ const rejected = [
   '(set! saved p) (unless saved (return -1)) (clear!) (^ saved)',
   '(block out (br_if out k) (unless p (return -1))) (^ p)',
   `${guard} (loop top (drop (^ p)) (set! p none) (br_if top k)) 0`,
+  // A later write also invalidates an earlier exit or a joined proof.
+  `${guard} (block done (loop top
+    (br_if done k) ${guard} (loop inner (br_if done k) (br_if inner k))
+    (forget p) (br top k 1))) (^ p)`,
+  `${guard} (loop top (when k ${guard}) (drop (^ p))
+    (drop (local.tee p none)) (br top k 0))`,
+  `${guard} (loop top (when k (forget p) (br top k 0)) (^ p))`,
+  // br writes the outer loop's p, even under a shadowing binding.
+  `${guard} (loop top (drop (^ p))
+    (loop inner (when k (br inner k 0)) (let ([p q]) (br top p p))))`,
+  `${guard} (loop top (drop (^ p))
+    (set! (values p q) (values q p)) (br_if top k)) 0`,
   `${guard} (try (set! p none) (throw stop) (catch (stop) (^ p)))`,
   `${guard} (let ([a (array.new_default row 1)])
     (array.copy a (begin (set! p none) 0) (begin (drop (^ p)) a) 0 1)) 0`,
@@ -156,8 +187,13 @@ const rejected = [
   '(let ([c ((@ cell) 16)]) (if (cell.link c) (^ (cell.link c)) 0))',
   '(unless p (return -1)) (set! p (begin (drop (^ p)) none)) (^ p)',
 ];
-for (const body of rejected) build(entry('bad', body), true);
+for (const body of rejected) {
+  build(entry('bad', body), /\^: \(@\? i32\) may be none/);
+}
+build(entry('bad', `${guard} (loop top (drop (required p))
+  (forget p) (br_if top k)) 0`),
+  /required: \(@\? i32\) may be none: the loop assigns p/);
 unlinkSync(input);
 
 console.log(`${Object.keys(accepted).length} guarded reads match sure, ` +
-            `${rejected.length} unsafe reads refused by both compilers`);
+            `${rejected.length + 1} unsafe reads refused by both compilers`);

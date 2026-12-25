@@ -1969,3 +1969,10 @@ line 8: f: z is a read-only match. Bind a mutable copy with let
 line 4: change: q is a read-only match. Bind a mutable copy with let
   in (set! q q)
   in (when-some (q (same p)) (set! q q))
+> a later write invalidates a test from before the loop
+line 7: f: ^: (@? i32) may be none: the loop assigns p. Test it inside the loop
+  in (set! p none)
+  in (loop top (drop (^ p)) (set! p none) (br_if top k))
+> an early exit may run after a write on a previous turn
+line 10: f: ^: (@? i32) may be none: the loop assigns p. Test it inside the loop
+  in (^ p)

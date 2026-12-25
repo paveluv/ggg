@@ -425,7 +425,7 @@
            (values (node.first n) (node.last n))
            (row-add! (node.first n) (node.last n) (op-on op-unreachable)))]
       [(or (type-fits? nt t) (and (node.proof n)
-                                  (type-fits? (usable-type n) t)))
+                                  (type-fits? (usable-type n who) t)))
        (values (node.first n) (node.last n))]
       [(= nt t-void)
        (oops (string-of (str who) " wants " (str (type-name t))
@@ -546,7 +546,14 @@
 ;;; and their tests together. The lists share unchanged suffixes.
 (layout fact
   [next (@? fact)] [id (@ binding)] [version i32] [test (@? form)]
-  [left (@? fact)] [right (@? fact)])    ; both origins of a join
+  [why (@? proof)])                    ; none for a direct test
+
+;; A join needs both paths. A loop needs the incoming proof and the
+;; absence of writes on every turn. Copies of a fact, including ones
+;; saved on jumps out of a loop, share this obligation.
+(layout proof
+  [left (@ fact)] [right (@? fact)]    ; no right path at a loop head
+  [used (@? str)] [written i32] [todo (@? proof)])
 (var facts (@? fact) none)
 (var kept-facts (@? fact) none)
 (var probing i32 0)
@@ -561,10 +568,9 @@
     (dec! probing)
     n))
 
-(func (fact-of [b (@ binding)]) -> (@? fact)
-  (let ([fs facts])
-    (while-some (f fs (fact.next f))
-      (when (= (fact.id f) b) (return f))))
+(func (fact-of [b (@ binding)] [fs (@? fact)]) -> (@? fact)
+  (while-some (f fs (fact.next f))
+    (when (= (fact.id f) b) (return f)))
   none)
 
 (func (fact-new [b (@ binding)] [test (@? form)]) -> (@ fact)
@@ -572,8 +578,7 @@
     (set! (fact.id f) b)
     (set! (fact.version f) (if test (i32 b) (i32 f)))
     (set! (fact.test f) test)
-    (set! (fact.left f) none)
-    (set! (fact.right f) none)
+    (set! (fact.why f) none)
     (set! (fact.next f) none)
     f))
 
@@ -611,8 +616,49 @@
     (set! (fact.next f) rest)
     head))
 
+(func (derived [x (@ fact)] [y (@? fact)]) -> (@ fact)
+  (let ([f (fact-new (fact.id x) (fact.test x))])
+    (when (fact.test x)
+      (let ([p (mem-new c-who proof)])
+        (set! (proof.left p) x)
+        (set! (proof.right p) y)
+        (set! (proof.used p) none)
+        (set! (proof.written p) 0)
+        (set! (proof.todo p) none)
+        (set! (fact.why f) p)))
+    (set! (fact.version f)
+          (if (and y (!= (fact.version x) (fact.version y)))
+              (i32 f) (fact.version x)))
+    f))
+
+;; Expand each loop once. Only a test already in force on entry needs
+;; a watch. A new test inside the loop starts its own proof as usual.
+(func (loop-entry [entry (@? fact)]) -> (@? fact)
+  (let ([head (@? fact) none] [last (@? fact) none])
+    (while-some (x entry (fact.next x))
+      (let ([f (derived x none)])
+        (if-some (last last)
+          (then (set! (fact.next last) f))
+          (else (set! head f)))
+        (set! last f)))
+    head))
+
+(func (loop-write [b (@ binding)] [who (@ str)]) -> never
+  (oops (string-of (str who) ": " (str (type-name (binding.type b)))
+                   " may be none: the loop assigns "
+                   (str (name-of (binding.name b)))
+                   ". Test it inside the loop")))
+
 (func (assigned! [b (@ binding)])
   (when (at-maybe? (binding.type b))
+    (let ([ls labels])
+      (while-some (l ls (label.next l))
+        (unless (= probing (label.probe l)) (break))
+        (when (label.entry l)
+          (when-some (f (fact-of b (label.entry l)))
+            (when-some (p (fact.why f))
+              (when-some (who (proof.used p)) (loop-write b who))
+              (set! (proof.written p) 1))))))
     (set! facts (binding-facts b none))))
 
 ;; Both reaching paths must prove presence. Two different versions
@@ -625,12 +671,7 @@
         (when (>=u i j) (set! a (fact.next x)))
         (when (>=u j i) (set! b (fact.next y)))
         (when (and (= (fact.id x) (fact.id y)) (fact.test x) (fact.test y))
-          (let ([f (fact-new (fact.id x) (fact.test x))])
-            (set! (fact.left f) x)
-            (set! (fact.right f) y)
-            (set! (fact.version f)
-                  (if (= (fact.version x) (fact.version y))
-                      (fact.version x) (i32 f)))
+          (let ([f (derived x y)])
             (if-some (last last)
               (then (set! (fact.next last) f))
               (else (set! first f)))
@@ -678,10 +719,29 @@
 (func (opposite [e (@? edges)]) -> (@? edges)
   (if-some (e e) (then (split (edges.no e) (edges.yes e))) (else none)))
 
+;; Walk shared origins just once, without recursion even for an unroll
+;; containing many successive loops. A later write checks the same mark.
+(func (need-proof [f (@ fact)] [who (@ str)] [todo (@? proof)]) -> (@? proof)
+  (when-some (p (fact.why f))
+    (unless (proof.used p)
+      (when (proof.written p) (loop-write (fact.id f) who))
+      (set! (proof.used p) who)
+      (set! (proof.todo p) todo)
+      (return p)))
+  todo)
+
 ;; Consult the proof captured at the read, never the state after a
 ;; later operand. Inference, tests and type-is? see the declared type.
-(func (usable-type [n (@ node)]) -> i32
-  (if (node.proof n) (at-sure (node.type n)) (node.type n)))
+(func (usable-type [n (@ node)] [who (@ str)]) -> i32
+  (when-some (f (node.proof n))
+    (let ([todo (need-proof f who none)])
+      (while todo
+        (let ([p (@ proof) todo])
+          (set! todo (need-proof (proof.left p) who (proof.todo p)))
+          (when-some (r (proof.right p))
+            (set! todo (need-proof r who todo))))))
+    (return (at-sure (node.type n))))
+  (node.type n))
 
 ;; Returns the variable that a form names, or none.
 (func (find-var [vars (@? binding)] [name (@? form)]) -> (@? binding)
@@ -2224,8 +2284,8 @@
 ;; given, of a node: a place that it is given is of what it reads, and
 ;; in the module's own memory; and nothing else is given there.
 (func (memory-at [at (@ node)] [op i32] [m (@? memdef)]) -> (@ node)
-  (let ([t (usable-type at)]
-        [who (instr-name op)])
+  (let ([who (instr-name op)]
+        [t (usable-type at who)])
     (cond
       [(at-type? t)
        (when (at-maybe? t) (not-for-at who t))
@@ -2305,7 +2365,7 @@
 (func (record-at [at (@ node)] [f (@ field)] [m (@? memdef)] [who (@ str)])
   -> (@ instr)
   (let ([at (in-place at)]
-        [t (usable-type at)])
+        [t (usable-type at who)])
     (cond
       [(or (and (at-type? t)
                 (not (layout-begins? (layout-of t)
@@ -2351,7 +2411,7 @@
   (unless (= (form-length args) 1)
     (oops "^ takes one: the place whose thing it is"))
   (let ([at (ex (form-car args) vars 0)]
-        [t (usable-type at)])
+        [t (usable-type at "^")])
     (unless (at-type? t)
       (oops (string-of "^ takes a place, and is given "
                        (str (type-name t)))))
@@ -2611,8 +2671,8 @@
        (when (and (= op-word w--) (= count 1)) (not-for-at who t))
        (for (i 1 count)
          (let ([b (word nodes i)]
-               [at (usable-type a)]
-               [bt (usable-type b)])
+               [at (usable-type a who)]
+               [bt (usable-type b who)])
            (when (and (at-type? at) (at-maybe? at))
              (not-for-at who at))
            (when (and (at-type? bt) (at-maybe? bt))
@@ -2664,9 +2724,9 @@
        (unless (= count 2)
          (oops (string-of (str who) " takes two")))
        (let ([b (word nodes 1)]
-             [at (usable-type a)]
-             [bt (usable-type b)]
-             [equal (one-of op-word w-= w-!=)])
+             [equal (one-of op-word w-= w-!=)]
+             [at (if equal (node.type a) (usable-type a who))]
+             [bt (if equal (node.type b) (usable-type b who))])
          ;; two places of one thing; and, by = and !=, a place and none
          (unless (or (and (at-type? at) (at-type? bt)
                           (or (at-up? at bt) (at-up? bt at)))
@@ -3280,7 +3340,7 @@
 (func (run-at [form (@? form)] [vars (@? binding)] [who (@ str)])
   -> (@ instr)
   (let ([n (ex form vars t-i32)]
-        [t (usable-type n)])
+        [t (usable-type n who)])
     (unless (and (at-type? t) (not (at-maybe? t)))
       (oops (string-of (str who) " takes a place, and is given "
                        (str (if (several? t)
@@ -4930,7 +4990,7 @@
     (when (at-type? t)
       (set! (node.source n) b)
       (when facts
-        (when-some (f (fact-of b))
+        (when-some (f (fact-of b facts))
           (when (fact.test f) (set! (node.proof n) f)))))
     n))
 
@@ -5665,7 +5725,7 @@
                                         ; t-void, or a type; 0 while
                                         ; nothing jumps to it
   [vars (@? binding)]                   ; the variables where it begins
-  [incoming (@? join)] [probe i32]
+  [incoming (@? join)] [entry (@? fact)] [probe i32]
   [jumped i32])                         ; whether a jump names it
 
 (var labels (@? label) none)            ; the innermost first
@@ -5681,11 +5741,12 @@
     (set! (label.vars l) none)
     (set! (label.jumped l) 0)
     (set! (label.incoming l) none)
+    (set! (label.entry l) none)
     (set! (label.probe l) probing)
     l))
 
 ;; A block can be left from anywhere inside it, including from a
-;; try_table. A loop is checked from unknown on every entry.
+;; try_table. A jump back to a loop contributes no exit path.
 (func (toward! [l (@ label)] [path (@? fact)])
   (when (and (not (label.loop l)) (= probing (label.probe l)))
     (unless (label.incoming l) (set! (label.incoming l) (join-new)))
@@ -5803,9 +5864,7 @@
         [count 0]
         [l (@? label) none]
         [picks picked])
-    (when loop
-      (loops-here!)
-      (set! facts none))
+    (when loop (loops-here!))
     (when (and rest (form-id? (form-car rest)))
       (set! key (form-car rest))
       (set! rest (form-cdr rest)))
@@ -5821,6 +5880,9 @@
         (set! rest (form-cdr rest))))
     (when key
       (let ([new (label-new key loop hint)])
+        (when (and loop facts)
+          (set! facts (loop-entry facts))
+          (set! (label.entry new) facts))
         (set! (label.vars new) vars)
         (set! l new)
         (set! labels new)))
@@ -8331,9 +8393,9 @@
     (return 0))
   (let ([w inlining])
     (when w
-      (for (k 0 (fn.params (written.fn (sure w))))
-        (when (and (= (word (written.locals (sure w)) k) (i32 (instr.a i)))
-                   (word (written.borrowed (sure w)) k))
+      (for (k 0 (fn.params (written.fn w)))
+        (when (and (= (word (written.locals w) k) (i32 (instr.a i)))
+                   (word (written.borrowed w) k))
           (return 0)))))
   1)
 
@@ -8424,10 +8486,10 @@
   (let ([w inlining]
         [r borrowings])
     (when w
-      (for (k 0 (fn.params (written.fn (sure w))))
-        (when (and (= (word (written.locals (sure w)) k) local)
-                   (word (written.borrowed (sure w)) k))
-          (set! (word (written.borrowed (sure w)) k) 2))))
+      (for (k 0 (fn.params (written.fn w)))
+        (when (and (= (word (written.locals w) k) local)
+                   (word (written.borrowed w) k))
+          (set! (word (written.borrowed w) k) 2))))
     (while-some (at r (borrowing.next at))
       (when (or (= (borrowing.name at) local)
                 (= (borrowing.from at) local))

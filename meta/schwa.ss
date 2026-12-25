@@ -2060,7 +2060,7 @@
        (list (lit-node->wat n t))]
       [(eq? nt 'str) (tail-forms (materialize n #f) t who)]
       [(or (type-fits? nt t)
-           (and (place? t) (type-fits? (node-type (proved n)) t)))
+           (and (place? t) (type-fits? (node-type (proved n who)) t)))
        (seq-forms n)]
       [(eq? nt 'never)
        (let ([forms (seq-forms n)])
@@ -2419,6 +2419,7 @@
 ;; replaces its version and removes the proof. Lists are persistent,
 ;; so restoring an alternative's entry state takes one set!.
 (define *facts* '())
+(define *loop-entries* '())               ; provisional facts, innermost first
 (define *exits* '())                      ; label -> reaching facts or #f
 (define *proof* (make-weak-eq-hashtable)) ; read node -> fact at the read
 (define *tests* (make-weak-eq-hashtable)) ; test node -> true / false exits
@@ -2431,8 +2432,38 @@
     (cons (list b version origin)
           (if prior (remq prior *facts*) *facts*))))
 
+;; An entry proof is provisional until the entire loop has expanded.
+;; A branch can already have carried it out when a later write to that
+;; binding invalidates it. Keep the same watch on every such edge.
+;; Joins depend on both origins. A use visits each watch at most once.
+(define-record-type watch (fields left right (mutable user) (mutable written?)))
+
+(define (loop-entry f)
+  (if (caddr f)
+      (list (car f) (cadr f) (make-watch (caddr f) #f #f #f))
+      f))
+
+(define (loop-write-error who b)
+  (schwa-error "~a: ~a may be none: the loop assigns ~a. Test it inside the \
+                loop"
+               who (type-label (cddr b)) (id-name (car b))))
+
+(define (rely-on! proof who b)
+  (when (and (watch? proof) (not (watch-user proof)))
+    (when (watch-written? proof) (loop-write-error who b))
+    (watch-user-set! proof who)
+    (rely-on! (watch-left proof) who b)
+    (rely-on! (watch-right proof) who b)))
+
 (define (wrote! b)
   (when (nullable-local? b)
+    (for-each
+     (lambda (entry)
+       (let* ([f (assq b entry)] [w (and f (caddr f))])
+         (when w
+           (when (watch-user w) (loop-write-error (watch-user w) b))
+           (watch-written?-set! w #t))))
+     *loop-entries*)
     (set! *facts* (fact-with b (gensym) #f))))
 
 ;; #f denotes no ordinary successor. Keep a proof only if every
@@ -2450,7 +2481,7 @@
             [(and y (caddr x) (caddr y))
              (cons (list (car x)
                          (if (eq? (cadr x) (cadr y)) (cadr x) (gensym))
-                         (list 'join (caddr x) (caddr y))) out)]
+                         (make-watch (caddr x) (caddr y) #f #f)) out)]
             [else out])))
       '() a)]))
 
@@ -2463,10 +2494,13 @@
 
 ;; Proofs belong to reads. A later operand may have written the
 ;; variable before the first operand is checked for its use.
-(define (proved n)
-  (if (and (place? (node-type n)) (hashtable-ref *proof* n #f))
-      (retyped n (place-sure (node-type n)))
-      n))
+(define (proved n who)
+  (let ([f (and (place? (node-type n)) (hashtable-ref *proof* n #f))])
+    (if f
+        (begin
+          (rely-on! (caddr f) who (car f))
+          (retyped n (place-sure (node-type n))))
+        n)))
 
 (define (test-paths n)
   (or (hashtable-ref *tests* n #f)
@@ -2513,7 +2547,7 @@
 (define (compare-place name operands)
   (let* ([args (if (and (pair? (cdr operands))
                         (memq name '(+ - < <= > >= <u <=u >u >=u)))
-                   (map proved operands)
+                   (map (lambda (n) (proved n name)) operands)
                    operands)]
          [n (apply-meta place-op (list name args))]
          [read (and (memq name '(= !=))
@@ -2711,7 +2745,7 @@
 ;; given, of a node: a place that it is given is of what it reads; and
 ;; nothing else is given in the module's own memory.
 (define (memory-at at name align m)
-  (let* ([at (proved at)] [t (node-type at)])
+  (let* ([at (proved at name)] [t (node-type at)])
     (cond
       [(place? t)
        (when (place-maybe? t) (not-for-place name t))
@@ -3540,6 +3574,7 @@
                           (vector-set! again 4 leave)
                           (fluid-let ([*inlining* (cons f *inlining*)]
                                       [*facts* '()] [*exits* '()]
+                                      [*loop-entries* '()]
                                       [*own-forms* (or *own-forms*
                                                        *cur-forms*)]
                                       [*inline-exit* (cons l f)]
@@ -4489,9 +4524,12 @@
          [head (if l (list kind (label-wat l)) (list kind))]
          [picks *picked*]
          [out (and l (not loop?) (cons l #f))]
+         [entry (and l loop? (pair? *facts*) (map loop-entry *facts*))]
          [body (fluid-let ([*labels* (if l (cons l *labels*) *labels*)]
+                           [*loop-entries* (if entry (cons entry *loop-entries*)
+                                               *loop-entries*)]
                            [*exits* (if out (cons out *exits*) *exits*)])
-                 (when loop? (set! *facts* '()))
+                 (when entry (set! *facts* entry))
                  (materialize (ex-body forms vars hint) hint))]
          [t (node-type body)]
          [carried (and l (not loop?) (label-type l))])
@@ -5546,7 +5584,7 @@
 ;; #f of the module's own. A number is no place here, nor is a place
 ;; that may be none.
 (define (run-at form vars who)
-  (let* ([n (proved (ex form vars 'i32))]
+  (let* ([n (proved (ex form vars 'i32) who)]
          [t (node-type n)])
     (cond
       [(and (place? t) (not (place-maybe? t)))
@@ -6353,7 +6391,8 @@
   (case-lambda
     [(form who) (const-value form who '())]
     [(form who vars)
-     (let ([n (fluid-let ([*facts* *facts*] [*exits* '()])
+     (let ([n (fluid-let ([*facts* *facts*] [*exits* '()]
+                          [*loop-entries* '()])
                 (ex form vars #f))])
        ;; what is made of a place is a place, to whoever keeps it,
        ;; and none is none
@@ -6429,7 +6468,7 @@
 ;; is not worked out.
 (define (ask-form x vars hint)
   (fluid-let ([*locals* *locals*]
-              [*facts* *facts*] [*exits* '()]
+              [*facts* *facts*] [*exits* '()] [*loop-entries* '()]
               [*refs* *refs*]
               [*local-names* (and *local-names*
                                   (hashtable-copy *local-names* #t))])
@@ -6943,7 +6982,7 @@
 (define (ex-held args value vars)
   (unless (= (length args) 1)
     (schwa-error "^ takes one: the place whose thing it is"))
-  (let* ([at (proved (ex (car args) vars #f))]
+  (let* ([at (proved (ex (car args) vars #f) '^)]
          [t (node-type at)])
     (unless (place? t)
       (schwa-error "^ takes a place, and is given ~a" (type-label t)))
@@ -8521,7 +8560,7 @@
 ;; Returns the address that a field's word is given, as WAT: a place
 ;; that it is given is of the layout's record.
 (define (record-at p self who)
-  (let* ([p (proved (placed p))]
+  (let* ([p (proved (placed p) who)]
          [t (node-type p)])
     (cond
       [(or (and (place? t)
@@ -9081,7 +9120,7 @@
 
 (define (expand-fn-of! f)
   (fluid-let ([*cur-fn* f]
-              [*facts* '()] [*exits* '()]
+              [*facts* '()] [*exits* '()] [*loop-entries* '()]
               [*code-lib* #f]
               [*inlining* '()]
               [*inline-again* #f]
