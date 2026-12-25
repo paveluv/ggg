@@ -249,7 +249,7 @@ function app(host) {
     word: (buffer, at) => postMessage({ word: { buffer, at } }),
     made,
   });
-  for (const lines of early.splice(0)) had.lines(lines);
+  for (const data of early.splice(0)) fromCore({ data });
   let [w, h, scale] = size;
   return {
     resize(...now) {
@@ -268,10 +268,11 @@ function app(host) {
 }
 
 // What the core sends: lines of what the compiler answered that are for
-// this session, each its words.
+// this session, each its words; or the numbers of pieces to forget.
 function fromCore({ data }) {
-  if (had) had.lines(data.lines);
-  else early.push(data.lines);
+  if (!had) early.push(data);
+  else if (data.forget) had.forget(data.forget);
+  else had.lines(data.lines);
 }
 
 self.onmessage = async ({ data }) => {

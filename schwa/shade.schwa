@@ -86,9 +86,11 @@
 (library (schwa shade)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa words) (schwa float)
+          (schwa fail) (schwa forms) (schwa words) (schwa sweep)
+          (schwa float)
           (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
-  (export shades-begin! shades-done! shades-had shades-had! shade-into!
+  (export shade-roots! shades-begin! shades-done! shades-had shades-had!
+          shade-into!
           shader-has? shader-fn-in? shader-calls?
           shader-in-hand shader-writes?
           ;; a target, and the targets that the compiler has
@@ -1510,7 +1512,7 @@
                           "calls, and no shader's")))
        (given! f args arg-types
                (if (bit-and (i32 (instr.b i)) 64)
-                   ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+                   ((@? memdef) (i32 (shr-u (instr.b i) 32)))
                    none))]
       [else
        (let ([number (fn-number! f)]
@@ -1746,7 +1748,7 @@
 (func (memory-op! [i (@ instr)] [by (@? instr)])
   (let ([op (instr.op i)]
         [m (if (bit-and (i32 (instr.b i)) 64)
-               ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+               ((@? memdef) (i32 (shr-u (instr.b i) 32)))
                none)]
         [atomic (atomic-op? (instr.op i))]
         [swaps (= (instr.op i) op-i32.atomic.rmw.cmpxchg)]
@@ -2977,3 +2979,9 @@
                                          (shl k 2))))))
                           (i32.load ((@ i32) (+ types (shl k 2))))))))
     (does-2 (writer.end (sure w)) all (i32 (text->str c-who head)))))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (shade-roots!)
+  w stack cur varies names-set parts around fns calls callers had had-sigs
+  having having-sigs in-hand needs uses given memories touches atomics
+  written-ever waiting in-first in-second in-options named named-in)

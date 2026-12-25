@@ -290,7 +290,42 @@
 (var scroll i32 0)                      ; rows that are below the screen
 (var picked i32 -1)                     ; the line that a click chose
 
+;; How many of the last lines are kept at least, and how many more there
+;; may be before the oldest of them go: an app may say a line a frame.
+(const lines-most 5000)
+(const lines-spare 1000)
+
+;; Takes the first n elements out of a vector; the rest move up.
+(func (vec-behead! [v (@ (vec T))] [n i32])
+  (any T)
+  (let ([left (- (vec-count v) n)])
+    (when (and n left)
+      (memory.copy (vec-at v 0) (vec-at v n) (* left (vec.size v))))
+    (vec-shorten! v left)))
+
+;; Lets the oldest lines go, and their rows. What is on the screen is
+;; counted from the last row, and stays.
+(func (lines-let-go!)
+  (for (i 0 lines-spare)
+    (let ([l (vec-at lines i)]
+          [n (str-len (line.text l))])
+      (when-some (classes (line.classes l))
+        (mem-free none (i32 classes) (max n 1)))
+      (mem-free none (i32 (line.text l)) (str-room n))))
+  (vec-behead! lines lines-spare)
+  (let ([k 0])
+    (while (and (< k (vec-count line-rows))
+                (< (row.of (vec-at line-rows k)) lines-spare))
+      (inc! k))
+    (vec-behead! line-rows k))
+  (for (i 0 (vec-count line-rows))
+    (dec! (row.of (vec-at line-rows i)) lines-spare))
+  (set! rows-lines (max 0 (- rows-lines lines-spare)))
+  (set! picked (max -1 (- picked lines-spare))))
+
 (func (view-say! [kind i32] [bytes (@ u8)] [n i32])
+  (when (= (vec-count lines) (+ lines-most lines-spare))
+    (lines-let-go!))
   (let ([l (vec-push! lines)]
         [s (str-make none bytes n)])
     (set! (line.text l) s)

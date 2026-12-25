@@ -93,6 +93,8 @@ export function schwaSession(libraries, path = 'out/repl.wasm', shading) {
     // first
     in: async (text) => ask('in', text),
     end() {},
+    // how much memory the compiler has
+    bytes: () => repl.memory.buffer.byteLength,
   };
 }
 

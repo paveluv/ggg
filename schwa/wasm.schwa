@@ -171,11 +171,12 @@
 ;;;   what a reference is to   a
 ;;;   an alignment and an      b, the low eight bits being the byte as
 ;;;   offset                   written, with 64 added if a memory is
-;;;                            named, and the memory's index above them;
-;;;                            the offset is a; a lane, if there is one,
-;;;                            is the bits of b from 40 up
-;;;   a cast                   a is the flags, and the label above their
-;;;                            eight bits; b the two types it tells
+;;;                            named, and the memory's index the bits
+;;;                            from 32 up; a lane, if there is one, is
+;;;                            the eight bits above the low ones; the
+;;;                            offset is a
+;;;   a cast                   a is the flags, and the label the bits
+;;;                            from 32 up; b the two types it tells
 ;;;                            apart, 32 bits each, the first low
 ;;;   a block                  a is its type, and `body` its row; an if
 ;;;                            has `other`, its else's row, and `count`
@@ -184,6 +185,9 @@
 ;;;                            each: the kind, the tag, the label
 ;;;   labels                   `count` of them at `other`, a word each
 ;;;   a select's types         `count` of them at `other`
+;;;
+;;; What stands from bit 32 up may be the address of a definition until
+;;; the module is linked, which a sweep finds there (sweep.schwa).
 ;;;
 ;;; While a function's code is being made, an instruction that leaves a
 ;;; number may be a read of a parameter that borrowed the number, and

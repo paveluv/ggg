@@ -34,9 +34,11 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
-          (schwa instrs) (schwa wasm) (schwa words) (schwa defs)
+          (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
+          (schwa defs)
           (schwa macro) (schwa expand) (schwa link) (schwa shade))
-  (export build-file check-rest! compiler-begin! session-lib import!
+  (export build-roots! build-file check-rest! compiler-begin!
+          session-lib import!
           import-named library-file header-layer! export! load-library!
           form-said clause? library-path
           library-folder! mistakes-said! mistakes-text stopped
@@ -3015,3 +3017,7 @@
         (throw mistake message path line)))
     (set! (lib.ready l) 1)
     l))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (build-roots!)
+  spans lib-folders said refused said-in)

@@ -72,7 +72,15 @@
 #   A session's threads run what it defines again, and write what its
 #   data begins as only once; they are as they were after a statement
 #   that was stopped in a lock or in a job, or that trapped in one of
-#   them, over and over (tests/session-threads.mjs);
+#   them, over and over (tests/session-threads.mjs). It can go on for
+#   ever: thousands of definitions by chance, in sessions that begin and
+#   end, which lay out many times the memory that there is, and whatever
+#   there is after each has what it should; and an app opened and closed,
+#   a library changed and loaded and statements built, over and over,
+#   for all of which the compiler takes no more memory, and the host is
+#   to keep no more pieces (tests/forever.mjs). And the tests above pass
+#   with a compiler that gives back at every answer what nothing holds,
+#   and spoils it (tests/swept.sh);
 # - tests/mistakes.schwa is programs with a mistake each, or none: both
 #   compilers build each one, and must say of it what tests/mistakes.txt
 #   has, in the same words, with the line that the mistake is on; and so
@@ -654,6 +662,10 @@ printf '(func (one) -> i32 1)\n(one #(1))\n#| a |#\n(one) (one 1/2)\n' \
   > out/misread.schwa
 node tools/sessions.mjs out/misread.schwa "(ggg base)"
 node tests/session-threads.mjs
+# and one that goes on and on: what it had is given back, and nothing
+# that there is
+node tests/forever.mjs
+sh tests/swept.sh
 
 # mistakes, a program each (tests/mistakes.schwa): what both compilers
 # say of each, in the same words and with the line that it is on

@@ -136,7 +136,9 @@ shaders += await side('games tailwind', 'apps widgets');
     }
   };
   const refused = async (text) => {
-    const lines = await c.statement(text);
+    // the pieces to forget, if there are any, are said whatever comes
+    const lines = (await c.statement(text))
+      .filter((line) => !line.startsWith('forget'));
     if (lines.length !== 1 || !/^error\t.*has 256 for that/.test(lines[0])) {
       fail(`${text} is not refused for its memory alone: ${lines[0]}`);
     }

@@ -70,7 +70,7 @@
 ;; module's own.
 (func inline (memory-of [i (@ instr)]) -> (@? memdef)
   (if (bit-and (i32 (instr.b i)) 64)
-      ((@? memdef) (i32 (shr-u (instr.b i) 8)))
+      ((@? memdef) (i32 (shr-u (instr.b i) 32)))
       none))
 
 ;; Reads an instruction of a function's code for its causes, with what

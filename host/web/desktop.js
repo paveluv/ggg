@@ -91,7 +91,8 @@ const line = document.getElementById('line');
 
 const windows = new Map();              // by the session's number
 const watch = new Watch(0);             // how each draws
-const heard = [];                       // what each has said, for a test
+const heard = [];                       // what each has said, for a test,
+                                        // which is headless
 let keys = null;                        // the window that has the keys
 let stacked = 1;                        // the topmost window's z
 const desktop = query.get('desktop') ?? 'desktop/desktop';
@@ -385,7 +386,7 @@ function open({ number, label: called, port, given }) {
   worker.onmessage = ({ data }) => {
     if (data.said) {
       const { kind, text } = data.said;
-      heard.push({ number, kind, text });
+      if (headless) heard.push({ number, kind, text });
       note(one, kind, text, label);
     } else if (data.ran) {
       one.given.done++;

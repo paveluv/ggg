@@ -1334,6 +1334,15 @@ file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
   The code of the libraries that it calls for that, `lock-broken-off`,
   `thread-broken-off`, `pool-broken-off` and `pool-rouse`, it finds
   among the pieces by name, and leaves out where a session has none.
+- A session's compiler names the pieces that nothing needs any more, in
+  a line `forget` with their numbers: a host counts the `piece` lines
+  as they come, the first being 1. It is about the pieces that a host
+  keeps to give to a session or a thread that begins later. A host that
+  lets go of them has a session that can go on without end
+  (`js/ggg-session.js`); one that doesn't know the line may ignore it.
+  The program in C ignores it: its console is one session with no
+  others below it, and wasmtime frees the instances of a store only
+  with the store. So the console in C still grows with every statement.
 - The network, `ggg/host.schwa`'s group "net", and `host` `random`
   (NETWORK.md): a name looked up, a connection begun, bytes handed on
   and taken as the system has them, a connection ended, a sleep until

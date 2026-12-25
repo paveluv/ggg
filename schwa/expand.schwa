@@ -33,9 +33,10 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
-          (schwa words) (schwa defs) (schwa macro))
-  (export expand-fn! expand-new! const-node const-whole data-bytes
-          data-size node lit? str? struct-slots array-elem ref-fns
+          (schwa words) (schwa sweep) (schwa defs) (schwa macro))
+  (export expand-roots! expand-over! expand-fn! expand-new!
+          const-node const-whole data-bytes data-size node lit? str?
+          struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type writing-out
           label type-of-name konst-instr attention-word
@@ -2410,6 +2411,7 @@ sets, and it is set"))
           [code code-lib]
           [state (konst.state k)]
           [depth (form-in! 0)]
+          [was-valued valued]
           ;; and what it looks up is its own, where it keeps that, and
           ;; not whoever was the first to ask for it
           [uses (uses-into! (if (def.uses k)
@@ -2418,11 +2420,12 @@ sets, and it is set"))
       (in-fn! none)
       (at-line! (konst.line k))
       (in-code! (konst.lib k))
+      (valued! k)
       (set! (konst.state k) konst-busy)
       (try
         (case state
           [(konst-buffer)
-           (set! (konst.value k) (i64 (static-alloc! (konst.size k) 16)))
+           (set! (konst.value k) (i64 (static-zeros! (konst.size k) 16)))
            (when (konst.type k)
              (set! (konst.held k)
                    (held-note! (i32 (konst.value k)) (konst.size k)
@@ -2449,7 +2452,9 @@ sets, and it is set"))
         ;; a mistake in it leaves it as it was, to say again
         (catch (mistake message path at)
           (set! (konst.state k) state)
+          (valued! was-valued)
           (throw mistake message path at)))
+      (valued! was-valued)
       (forms-out! depth)
       (drop (uses-into! uses))
       (in-fn! fn)
@@ -3075,11 +3080,11 @@ sets, and it is set"))
   (if (and m (memdef.wide (sure m))) t-i64 t-i32))
 
 ;; Says in an instruction that goes to memory which memory it is of:
-;; beside its alignment, where the module's own is not said at all. The
-;; memory is a definition until the module is linked.
+;; beside its alignment, a word of its own, where the module's own is not
+;; said at all. The memory is a definition until the module is linked.
 (func (in-memory! [i (@ instr)] [m (@? memdef)])
   (when-some (m m)
-    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 m)) 8)))))
+    (set! (instr.b i) (bit-or (instr.b i) 64 (shl (i64-u (i32 m)) 32)))))
 
 ;; An instruction that reads or writes memory takes, in this order: a
 ;; memory's name, if it means another than the module's own; offset=n
@@ -3255,7 +3260,7 @@ sets, and it is set"))
         (oops (string-of (str name) ": it has " (int lanes)
                          " lanes, and that is none of them")))
       (if to-memory
-          (set! (instr.b i) (bit-or (instr.b i) (shl lane 40)))
+          (set! (instr.b i) (bit-or (instr.b i) (shl lane 8)))
           (set! (instr.a i) lane)))
     (let ([rest (form-cdr args)])
       (if (and to-memory rest)
@@ -6355,7 +6360,7 @@ sets, and it is set"))
       (set! (instr.a i)
             (bit-or (i64 (bit-or (if (nonnull? from) 0 1)
                                  (if (nonnull? t) 0 2)))
-                    (shl (i64-u (i32 l)) 8)))
+                    (shl (i64-u (i32 l)) 32)))
       (set! (instr.b i) (bit-or (i64-u from) (shl (i64-u t) 32)))
       (set! (instr.args i) (node.first n))
       (node-of (if fail t rest) i))))
@@ -7107,6 +7112,7 @@ sets, and it is set"))
 (func (ex-rest!)
   (forms-none!)
   (drop (uses-into! none))
+  (valued! none)
   (in-unit! none)
   (lazy-ok! 0)
   (set! tee-operands none)
@@ -8345,6 +8351,7 @@ sets, and it is set"))
     (return))
   (unless (fn.expanded f)
     (set! (fn.expanded f) 1)
+    (set! (fn.texts f) none)
     ;; what its code is fit for is found again of the new code
     (set! (fn.fit f) 0)
     (set! (fn.why f) 0)
@@ -8411,3 +8418,17 @@ sets, and it is set"))
       (set! any-binding was-binding)
       (drop (uses-into! was-uses))
       (in-fn! was))))
+
+;; Lets go of what is in hand as a function is expanded, between two
+;; statements of a session.
+(func (expand-over!)
+  (ex-rest!)
+  (ex-keep!)
+  (set! any-binding none))
+
+;; What of all this holds places, for a sweep (sweep.schwa).
+(roots (expand-roots!)
+  reported report-line run-in any-binding labels rethrow-keep ref-fns
+  tee-operands borrowings inlining exit-label exit-fn kept-labels
+  kept-inlining kept-borrowings kept-exit-label kept-exit-fn kept-code
+  kept-fn kept-uses attention-fn)

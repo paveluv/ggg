@@ -8,6 +8,8 @@
 ;;;   (map-has? m key)
 ;;;   (map-remove! m key)
 ;;;   (map-count m)
+;;;   (map-tidy! m)          clears what is left in it of what was taken
+;;;                          out, for who looks for places in memory
 ;;;
 ;;; To go through a map, places are asked for in turn, in no order that
 ;;; means anything, and not while the map is changed:
@@ -28,7 +30,8 @@
   (import (ggg heap))
   (export map map-free! map-put! map-get map-has? map-remove!
           map-count map-next map-key-at map-value-at
-          map-of map-at map-place! map-ref map-set! map-place-at))
+          map-of map-at map-place! map-ref map-set! map-place-at
+          map-tidy!))
 
 ;; A slot: a key, and the four bytes of its value.
 (layout map-slot [key i32] [value i32])
@@ -175,6 +178,14 @@
             (when (>=u (bit-and (- j home) mask) (bit-and (- j i) mask))
               (set! (slot-word (map-slot-at m i)) (slot-word slot))
               (set! i j))))))))
+
+;; A free slot has the value of what was in it last: this clears those.
+(func (map-tidy! [m (@ (map V))])
+  (any V)
+  (for (i 0 (map.room m))
+    (let ([slot (map-slot-at m i)])
+      (when (= (map-slot.key slot) map-none)
+        (set! (map-slot.value slot) 0)))))
 
 (func (map-count [m (@ (map V))]) -> i32
   (any V)

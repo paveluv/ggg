@@ -721,9 +721,49 @@ type('late');
 key(RETURN);
 await until('1 late is not defined');
 
+// An app that goes on saying things has the last of them kept, the last
+// 5000 at least, and takes no more memory for them. The line that is
+// picked stays so as the oldest go, and so does each line's place.
+let count = 0;
+const says = (n) => {
+  for (let i = 0; i < n; i++) {
+    give(`line ${++count} of an app that says one a frame`);
+    app.said(0);
+    if (i % 50 === 0) frame();
+  }
+  frame();
+};
+const click = (y) => {
+  offered = '';
+  app.pointer(1, 100, y, 0);
+  app.pointer(2, 100, y, 0);
+  frame();
+  return Number(offered.match(/^line (\d+) of/)?.[1] ?? 0);
+};
+says(5980 - seen().lines.length);
+while (seen().lines.length > 5900) {
+  if (seen().lines.length > 6100) fail('a console keeps every line');
+  click(450);                           // the line there, and no more
+  says(1);
+  want('the picked line, clicked again', click(450 - 19), 0);
+}
+const kept = seen().lines.length;
+if (kept < 5000) fail(`a console keeps ${kept} lines, and not 5000`);
+const there = click(450);
+says(7);
+want('the line in its place, once 7 more are said', click(450), there + 7);
+click(450);
+says(20000);
+const held = memory.buffer.byteLength;
+says(60000);
+want('the last line', seen().lines.at(-1),
+     `0 line ${count} of an app that says one a frame`);
+want('the memory after 60000 lines more', memory.buffer.byteLength, held);
+
 // SEEN=1 shows what the console had at the end
 if (process.env.SEEN) console.log(string(app.seen()));
 await page.terminate();
 console.log('the console defines, runs, edits, pastes, tells of a '
             + 'definition, stops what runs, shows what a session draws '
-            + 'as it is changed, and has its shaders rewritten');
+            + 'as it is changed, has its shaders rewritten, and keeps '
+            + 'the last lines of an app that never stops saying them');
