@@ -24,10 +24,9 @@
 ;;; that is no pair is the word that a pair has there, of another kind
 ;;; of record, or of the first words of memory if x is none. No file
 ;;; brings that about: a shape is looked at, and a mistake said of it,
-;;; before it is read. A mistake in the compiler could. `forms-checked`
-;;; says whether the getters look first, and trap; it is 0, and the
-;;; suite builds a compiler in which it is 1 and holds that one to
-;;; this (tests/checked.sh).
+;;; before it is read. A mistake in the compiler could. In a compiler
+;;; that is itself built with `checks` the getters look first, and trap:
+;;; the suite builds one and holds it to this one (tests/checked.mjs).
 ;;;
 ;;; Where this is to go: the code says what it knows of a form by the
 ;;; form's type, asking its kind by if-is and case-is, and reads a
@@ -114,15 +113,11 @@
     (then (form.kind g))
     (else kind-nil)))
 
-;; Whether a getter looks at its form's kind as the code runs. It is
-;; no instruction where this is 0.
-(const forms-checked 0)
-
-;; Traps unless f is of a kind, in a compiler that is built to look:
-;; asking a form for what its kind doesn't have is a mistake in the
-;; compiler.
+;; Traps unless f is of a kind, in a compiler that is built with
+;; `checks`, and is no instruction in another: asking a form for what
+;; its kind doesn't have is a mistake in the compiler.
 (func inline (form-is [f (@? form)] [kind i32])
-  (when forms-checked
+  (when (built-for? checks)
     (when (!= (form-kind f) kind) (unreachable))))
 
 ;; A kind of form, but for a symbol and a pair, has a function that
@@ -223,7 +218,7 @@
 ;; Returns the atom of a name's name: an identifier begins as a symbol
 ;; does.
 (func inline (form-atom [f (@? form)]) -> i32
-  (when forms-checked
+  (when (built-for? checks)
     (unless (form-id? f) (unreachable)))
   (form-sym.atom ((@ form-sym) (i32 f))))
 

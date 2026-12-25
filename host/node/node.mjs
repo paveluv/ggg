@@ -54,6 +54,10 @@ export function writeAll(fd, bytes) {
   }
 }
 
+// Node keeps ten of the functions that an error was in unless it is told
+// how many: more are said below, and one that called itself is many.
+Error.stackTraceLimit = 50;
+
 // What a failure of the module's says, in lines: a trap, a stack that
 // has no room left, or an exception that nothing in the module caught.
 // A trap says which functions it was in, the innermost first, by the
@@ -98,27 +102,33 @@ export function nodeInstance(module, args = [], given, more = {}) {
 export function nodeImports(module, memory, args = [], shared, more = {}) {
   const encoded = args.map((a) => new TextEncoder().encode(a));
 
+  // Bytes of the module's memory, where they are. An address comes from
+  // the module with a sign, which past 2 GB it has not.
+  const bytes = (at, n) => new Uint8Array(memory().buffer, at >>> 0, n);
+
   // A string in the module's memory: its length, then its UTF-8. Its
   // bytes are copied out, since a shared memory's can't be decoded where
   // they are.
   const decoder = new TextDecoder();
-  function string(at) {
-    const length = new Uint32Array(memory().buffer, at, 1)[0];
-    return decoder.decode(
-      new Uint8Array(memory().buffer, at + 4, length).slice());
-  }
+  const stringLength = (at) =>
+    new Uint32Array(memory().buffer, at >>> 0, 1)[0];
+  const string = (at) =>
+    decoder.decode(bytes(at + 4, stringLength(at)).slice());
 
   // why the last call of the files' that failed failed, in this
-  // thread: its kind and the system's number
+  // thread: its kind and the system's number. What is read or written of
+  // the module's memory is so outside of what is tried: an address or a
+  // length that is no place there is no failure of a file's, and stops
+  // the module, as it does in a program with no engine.
   let failure = 0, code = 0;
   function failed(e) {
     failure = KINDS[e.code] ?? 1;
     code = Math.abs(e.errno ?? 0);
     return -1;
   }
-  const bytes = (at, n) => new Uint8Array(memory().buffer, at, n);
   const EBADF = { code: 'EBADF', errno: constants.errno.EBADF };
   const EINVAL = { code: 'EINVAL', errno: constants.errno.EINVAL };
+  const EFBIG = { code: 'EFBIG', errno: constants.errno.EFBIG };
 
   // A module that writes to open files has its log written the same
   // way, at once, so that the two keep their order.
@@ -126,7 +136,7 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
     .some(({ module: m, name }) => m === 'file' && name === 'put');
   function log(at) {
     if (!puts) return console.log(string(at));
-    const length = new Uint32Array(memory().buffer, at, 1)[0];
+    const length = stringLength(at);
     const line = new Uint8Array(length + 1);
     line.set(bytes(at + 4, length));
     line[length] = 10;
@@ -150,14 +160,17 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       count: () => encoded.length,
       size: (i) => encoded[i]?.length ?? 0,
       read(i, at) {
-        if (encoded[i]) new Uint8Array(memory().buffer, at).set(encoded[i]);
+        if (encoded[i]) bytes(at, encoded[i].length).set(encoded[i]);
       },
     },
     file: {
       size(path) {
+        const name = string(path);
         try {
-          const stat = statSync(string(path));
-          if (stat.isFile()) return stat.size;
+          const stat = statSync(name);
+          if (stat.isFile()) {
+            return stat.size <= 0x7fffffff ? stat.size : failed(EFBIG);
+          }
           // what is there is no file to read: of which the system has
           // nothing to say
           failure = stat.isDirectory() ? 4 : 1;
@@ -168,18 +181,22 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
         }
       },
       read(path, at, n) {
+        const name = string(path);
+        let data;
         try {
-          const data = readFileSync(string(path)).subarray(0, n);
-          bytes(at, data.length).set(data);
-          return data.length;
+          data = readFileSync(name).subarray(0, n);
         } catch (e) {
           return failed(e);
         }
+        bytes(at, data.length).set(data);
+        return data.length;
       },
       write(path, at, n) {
+        const name = string(path);
+        // a copy: the memory's own bytes may move while Node writes
+        const data = bytes(at, n).slice();
         try {
-          // a copy: the memory's own bytes may move while Node writes
-          writeFileSync(string(path), bytes(at, n).slice());
+          writeFileSync(name, data);
           return 0;
         } catch (e) {
           return failed(e);
@@ -187,8 +204,9 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       },
       // a file that isn't there is no failure: what was asked is so
       remove(path) {
+        const name = string(path);
         try {
-          unlinkSync(string(path));
+          unlinkSync(name);
           return 0;
         } catch (e) {
           return e.code === 'ENOENT' ? 0 : failed(e);
@@ -204,17 +222,19 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       open(path, how) {
         const flags = ['r', 'w', 'a'][how];
         if (!flags) return failed(EINVAL);
+        const name = string(path);
         try {
-          return openSync(string(path), flags) + 1;
+          return openSync(name, flags) + 1;
         } catch (e) {
           return failed(e);
         }
       },
       take(h, at, n) {
         if (h < 1) return failed(EBADF);
+        const to = bytes(at, n);
         for (;;) {
           try {
-            return readSync(h - 1, bytes(at, n), 0, n, null);
+            return readSync(h - 1, to, 0, n, null);
           } catch (e) {
             // a pipe's end, as Windows says it
             if (e.code === 'EOF') return 0;
@@ -224,8 +244,9 @@ export function nodeImports(module, memory, args = [], shared, more = {}) {
       },
       put(h, at, n) {
         if (h < 1) return failed(EBADF);
+        const from = bytes(at, n);
         try {
-          writeAll(h - 1, bytes(at, n));
+          writeAll(h - 1, from);
           return n;
         } catch (e) {
           return failed(e);

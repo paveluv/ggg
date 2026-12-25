@@ -201,8 +201,9 @@ static void frames_say(const Frames *f, const char *prefix, FILE *said) {
     size_t length = strlen(name);
     if (length > 2 && !strcmp(name + length - 2, "_0")) {
       char called[300];
-      snprintf(called, sizeof called, "%s%.*s", prefix, (int)length - 2,
-               name);
+      const char *c = names + in->st_name;
+      if (!strncmp(c, "wrap_", 5)) c += 5;
+      snprintf(called, sizeof called, "%.*s", (int)strcspn(c, ".") - 2, c);
       for (size_t i = 0; i < n; i++) {
         if (ELF64_ST_BIND(symbols[i].st_info) == STB_GLOBAL &&
             !strcmp(names + symbols[i].st_name, called)) {

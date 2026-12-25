@@ -27,8 +27,11 @@
 //   for, a certificate that ran out, a chain to nothing trusted, a
 //   server of TLS 1.1 alone, one of 1.2 with no extended master secret,
 //   one of 1.3 made to speak 1.2 on the way, one that does not speak
-//   TLS, one that sends an alert, one that never finishes the
-//   handshake, and an https page that sends it to http.
+//   TLS, one that sends an alert, one whose alert has no form, one
+//   that never finishes the handshake, and an https page that sends it
+//   to http;
+// - a host whose random bytes run out, at each place that wants some:
+//   it fails there, and goes on with no key that nobody chose.
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -110,10 +113,12 @@ const side = (name, ...above) => ({
 
 // ---------------------------------------------------------------- running
 
-// What a run of the program says, a line each, and its status.
+// What a run of the program says, a line each, and its status; `how` is
+// a host, or how many times a host of Node's gives random bytes.
 function run(how, args) {
-  const [command, ...before] = how === 'node'
-    ? [process.execPath, 'tools/run.mjs', module] : [binary];
+  const [command, ...before] = how === 'binary' ? [binary]
+    : how === 'node' ? [process.execPath, 'tools/run.mjs', module]
+      : [process.execPath, 'tests/dry.mjs', String(how), module];
   return new Promise((done) => {
     const child = spawn(command, [...before, ...args]);
     let said = '';
@@ -135,8 +140,9 @@ let checks = 0;
 // its own, and its status must be `status`; and the body, if one is
 // given, must be those bytes.
 async function expect(what, url, lines,
-                      { status = 0, bytes, alone = false, asking } = {}) {
-  for (const how of hosts) {
+                      { status = 0, bytes, alone = false, asking,
+                        on = hosts } = {}) {
+  for (const how of on) {
     fs.rmSync(body, { force: true });
     const args = [url, bytes ? body : '-', '-', alone ? '-' : trust,
                   ...(asking ?? [])];
@@ -484,6 +490,43 @@ const rsa12 = ecdhe('RSA', 'AES_128_GCM_SHA256');
                { status: 1 });
   s.close();
   plain.close();
+}
+
+// An alert is two bytes: one of none and one of one are refused, and
+// nothing is read past them.
+for (const n of [0, 1]) {
+  const s = await listening(net.createServer((c) => {
+    c.on('error', () => {});
+    c.write(Buffer.from([21, 3, 3, 0, n, ...Array(n).fill(2)]));
+  }));
+  await expect(`an alert of ${n} bytes`, `https://localhost:${port(s)}/`,
+               ['why: the server sent an alert of no form'], { status: 1 });
+  s.close();
+}
+
+// A host whose random bytes run out. A download asks for some for its
+// session's name, for the hello's random and for its private key; for
+// the last two again where the server wants another group; and by 1.2
+// for the key of the group that the server chose.
+{
+  const none = ['why: this host gives no random bytes, which TLS needs'];
+  const curve = { ecdhCurve: 'P-256' };
+  for (const [what, options, wanted, said] of [
+    ['TLS 1.3', {}, 3, ok(aes256, 'x25519', 'Leaf RSA < Root T')],
+    ['a HelloRetryRequest', curve, 5,
+     ok(aes256, 'P-256', 'Leaf RSA < Root T')],
+    ['TLS 1.2', { ...v12, ...curve }, 4,
+     ok12(rsa12, 'P-256', 'Leaf RSA < Root T')]]) {
+    const s = await web({ ...side('rsa'), ...options });
+    const url = `https://localhost:${port(s)}/`;
+    for (let times = 0; times < wanted; times++) {
+      await expect(`${what}, with random bytes ${times} times`, url, none,
+                   { status: 1, on: [times] });
+    }
+    await expect(`${what}, with random bytes ${wanted} times`, url, said,
+                 { on: [wanted] });
+    s.close();
+  }
 }
 
 await muted;

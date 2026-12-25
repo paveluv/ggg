@@ -213,6 +213,20 @@ k2
 (thirded 18)
 (calls-third 18)
 
+;; and so where a macro in its body is another, which may set what it
+;; is given: a number then has to be a variable
+(macro (poke x) (nop))
+(func inline (grown [at (@ T)] [n i32]) -> i32
+  (any T)
+  (poke n)
+  (+ (i32 at) n 1))
+(func (use-grown) -> i32 (grown ((@ u8) 0) 5))
+(use-grown)
+(grown ((@ u8) 0) 5)
+(macro (poke x) (set! x (+ x 10)))
+(use-grown)
+(grown ((@ u8) 0) 5)
+
 ;; a hook's body written out: what has it is built again when the hook
 ;; is given another
 (func (through-hook [n i32]) -> i32 (inline on-call n))

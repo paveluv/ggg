@@ -34,7 +34,14 @@
     joining
     ;; places in the memory that is laid out, and not in the compiler's
     ;; (defs-numbers!)
-    c-string-places c-string-given c-string-for spare pads olds retaken))
+    c-string-places c-string-given c-string-for spare pads olds retaken
+    ;; the files read for a suggestion, in an arena of their own, given
+    ;; back as each answer begins, before a sweep (files-forget!)
+    near-files near-who near-forms
+    ;; begun anew before anything reads them: for each function that is
+    ;; trimmed (trim!) or asked about (params-set), and for each form
+    ;; that is defined (definition-begins!)
+    just-set sets uses-seen written-by-macro))
 
 (define (forms path)
   (call-with-input-file path

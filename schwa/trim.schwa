@@ -1,0 +1,432 @@
+;;; schwa/trim.schwa — takes out of a function's code what it can do
+;;; without.
+;;;
+;;;   (trim! f)   changes the code of function f, which is expanded, and
+;;;               notes which of its variables the code still reads
+;;;
+;;; The expander writes the code a form at a time (expand.schwa), and
+;;; knows nothing of the forms around the one in hand. Some of what it
+;;; writes is waste where it stands. The linker has each function's code
+;;; trimmed once it is expanded, and before it numbers the variables. The
+;;; code of a shader never comes here: shade.schwa has the function
+;;; expanded again, and reads what the expander made.
+;;;
+;;; What is done, with the bytes saved in brackets:
+;;;
+;;;   - two compares of a variable with numbers written out, side by
+;;;     side in an `and` or an `or`, are one if they are a range's ends
+;;;     (8);
+;;;   - `and` and `or` of two compares are i32.and and i32.or, with no
+;;;     jump, where the second compare is quick (5): see quick? and
+;;;     joins?. An `or` that is only asked whether it is 0 is i32.or of
+;;;     any two numbers, where the second is quick, a variable or a
+;;;     number written out (5);
+;;;   - a compare with 0 is an eqz (2), `not` of a compare is the
+;;;     opposite compare (1), and a test of x != 0 is a test of x (3);
+;;;   - a variable that is set and read at once keeps its value on the
+;;;     stack: the two are a local.tee (2). If nothing else reads the
+;;;     variable, neither is written, nor is the variable (4);
+;;;   - a variable's first value is not set if it is 0, which is what a
+;;;     variable begins as (4);
+;;;   - a nop, and an else with nothing in it, are not written (1).
+;;;
+;;; The code is walked once, in the order that its bytes will have: an
+;;; instruction's operands, the instruction, and then the code inside
+;;; it. An instruction that is taken out becomes a block with no label,
+;;; for which the encoder writes only what is in it.
+;;;
+;;; The compiler that Chez runs does the same (meta/trim.ss), in the
+;;; same order: tests/compile.sh holds the two to the same bytes.
+
+(library (schwa trim)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec)
+          (schwa instrs) (schwa wasm) (schwa defs) (schwa expand))
+  (export trim! read?))
+
+;;; ---------------------------------------------------------------- the tree
+
+;; Whether an instruction is a block with no label: only what is in it
+;; is written.
+(func inline (bare? [i (@ instr)]) -> i32
+  (and (= (instr.op i) op-block) (= (instr.b i) 0)))
+
+;; Takes an instruction out: all that is left in its place is `args`, a
+;; row, or none.
+(func (bare! [i (@ instr)] [args (@? instr)])
+  (set! (instr.op i) op-block)
+  (set! (instr.a i) type-none)
+  (set! (instr.b i) 0)
+  (set! (instr.args i) args)
+  (set! (instr.body i) none)
+  (set! (instr.other i) 0))
+
+;; The instruction that leaves a row's value: its last, or the one that
+;; leaves the value of that, if that is a block with no label.
+(func (leaver [row (@? instr)]) -> (@? instr)
+  (let ([last (@? instr) none])
+    (while-some (i row (instr.next i))
+      (set! last i))
+    (when-some (last last)
+      (when (bare? last)
+        (return (leaver (if (instr.body last)
+                            (instr.body last)
+                            (instr.args last))))))
+    last))
+
+;; Whether nothing at all is written for a row.
+(func (nothing? [row (@? instr)]) -> i32
+  (while-some (i row (instr.next i))
+    (unless (and (bare? i) (nothing? (instr.args i)) (nothing? (instr.body i)))
+      (return 0)))
+  1)
+
+;; Whether an instruction is a number whose bits are all 0, or no
+;; reference: what a variable holds before it is set.
+(func (zero? [i (@ instr)]) -> i32
+  (case (instr.op i)
+    [(op-i32.const op-i64.const op-f32.const op-f64.const op-v128.const)
+     (= (bit-or (instr.a i) (instr.b i)) 0)]
+    [(op-ref.null) 1]
+    [else 0]))
+
+;; Of an instruction with two operands, one of them 0: the other, by
+;; itself. None if neither is.
+(func (beside-zero [i (@ instr)]) -> (@? instr)
+  (when-some (a (instr.args i))
+    (when-some (b (instr.next a))
+      (when (zero? b)
+        (set! (instr.next a) none)
+        (return a))
+      (when (zero? a) (return b))))
+  none)
+
+;;; ---------------------------------------------------------------- compares
+
+;; Of each compare, from i32.eqz to f64.ge in the table's order, the one
+;; that is true where it is not, by its place here; or 0. A float's <
+;; has none: where one of the two is no number, neither < nor >= is
+;; true.
+(data opposites u8
+  0 2 1 9 10 7 8 5 6 3 4                ; i32: eqz eq ne lt gt le ge
+  0 13 12 20 21 18 19 16 17 14 15       ; i64
+  23 22 0 0 0 0                         ; f32: eq ne lt gt le ge
+  29 28 0 0 0 0)                        ; f64
+
+;; Whether an instruction is a compare, which leaves 0 or 1.
+(func inline (compare? [op i32]) -> i32
+  (<=u (- op op-i32.eqz) (- op-f64.ge op-i32.eqz)))
+
+;; Makes `not` of a compare the opposite compare, and a compare with 0
+;; an eqz.
+(func (trim-compare! [i (@ instr)])
+  (case (instr.op i)
+    [(op-i32.eqz)
+     (when-some (of (instr.args i))
+       (when (compare? (instr.op of))
+         (let ([opposite (^ (+ opposites (- (instr.op of) op-i32.eqz)))])
+           (when opposite
+             (set! (instr.op i) (+ op-i32.eqz opposite))
+             (set! (instr.args i) (instr.args of))
+             (trim-compare! i)))))]
+    [(op-i32.eq op-i64.eq)
+     (when-some (x (beside-zero i))
+       ;; an eqz is the instruction before its type's eq
+       (dec! (instr.op i))
+       (set! (instr.args i) x)
+       (trim-compare! i))]
+    [(op-if) (trim-range! i)]
+    [else (nop)]))
+
+;; Trims a row whose value is only asked whether it is 0.
+(func (trim-truth! [row (@? instr)])
+  (when-some (i (leaver row))
+    (case (instr.op i)
+      [(op-i32.eqz)
+       (when-some (of (leaver (instr.args i)))
+         (when (= (instr.op of) op-i32.eqz)
+           (bare! i (instr.args i))
+           (bare! of (instr.args of))
+           (trim-truth! row)))]
+      [(op-i32.ne)
+       (when-some (x (beside-zero i))
+         (bare! i x)
+         (trim-truth! row))]
+      [(op-if)
+       (when (= (instr.a i) t-i32)
+         (trim-truth! (instr.body i))
+         (trim-truth! ((@? instr) (instr.other i)))
+         ;; i32.or of two numbers is 0 where both are, and there alone
+         (let ([(how second) (choice i)])
+           (when-some (second second)
+             (when (and (= how is-or) (or (quiet? second) (quick? second))
+                        (joins? (leaver (instr.args i)) 1))
+               (joined! i op-i32.or second)))))]
+      [else (nop)])))
+
+;;; ---------------------------------------------------------------- and, or
+
+;; Whether an instruction can be one of two joined: a compare, or, if
+;; `any`, whatever leaves a number. A float's = and != can't: engines
+;; make each of them with jumps of its own, for what is no number, and
+;; two of them joined take longer than one that is jumped over. Nor can
+;; two that were joined be one of two again, unless `any`: where the
+;; first of many settles it, all of them would be worked out all the
+;; same.
+(func (joins? [i (@? instr)] [any i32]) -> i32
+  (when-some (i i)
+    (return (and (or any (compare? (instr.op i)))
+                 (not (one-of (instr.op i)
+                              op-f32.eq op-f32.ne op-f64.eq op-f64.ne)))))
+  ;; none: a local.tee before it left the value (trim-instr!)
+  any)
+
+;; Whether an instruction is such a compare, and takes about as long to
+;; work out as to jump over: one of variables and numbers, with at most
+;; one sum, difference, i32.and or abs among them. A load, a call or a
+;; division is never worked out unless it is asked for: it is slow, or
+;; may stop the module.
+(func (quick? [i (@ instr)]) -> i32
+  (let ([sums 0])
+    (unless (joins? i 0) (return 0))
+    (while-some (x (instr.args i) (instr.next x))
+      (unless (quiet? x)
+        (unless (and (one-of (instr.op x)
+                       op-i32.add op-i32.sub op-i32.and
+                       op-i64.add op-i64.sub op-i64.and
+                       op-f32.add op-f32.sub op-f32.abs
+                       op-f64.add op-f64.sub op-f64.abs)
+                     (row-quiet? (instr.args x)))
+          (return 0))
+        (inc! sums)))
+    (<= sums 1)))
+
+;; What an if of two truths is: (if a b 0), which is `and`; (if a 1 b),
+;; which is `or`; (if a 1 0), which is both. Returns that, with b or the
+;; 0 of the third; or 0 and none, of any other if.
+(const is-and 1)
+(const is-or 2)
+(func (choice [i (@ instr)]) -> (i32 (@? instr))
+  (when-some (test (instr.args i))
+    (when-some (yes (instr.body i))
+      (when-some (no ((@? instr) (instr.other i)))
+        (unless (or (!= (instr.a i) t-i32) (instr.next test)
+                    (instr.next yes) (instr.next no))
+          (let ([how (+ (zero? no)
+                        (if (and (= (instr.op yes) op-i32.const)
+                                 (= (instr.a yes) 1))
+                            is-or 0))])
+            (when how
+              (return how (if (= how is-and) yes no))))))))
+  (values 0 none))
+
+;; Makes an if an instruction with no jump, of its test and `second`.
+(func (joined! [i (@ instr)] [op i32] [second (@ instr)])
+  (set! (instr.op i) op)
+  (when-some (test (instr.args i))
+    (set! (instr.next test) second))
+  (set! (instr.body i) none)
+  (set! (instr.other i) 0))
+
+;; What a compare of a variable with a number written out, or for `or`
+;; its opposite, says of the variable: 0 that it is no more than the
+;; number returned, 2 that it is no less, and 1 more if neither has a
+;; sign; or -1.
+(func (limit [i (@? instr)] [how i32]) -> (i32 i64)
+  (when-some (i i)
+    (let ([op (- (instr.op i) op-i32.eqz)])
+      (when (and (compare? (instr.op i)) (= how is-or))
+        (set! op (^ (+ opposites op))))
+      ;; from lt_s, a pair each: lt gt le ge
+      (set! op (- op (- op-i32.lt_s op-i32.eqz)))
+      (when-some (x (instr.args i))
+        (when-some (n (instr.next x))
+          (when (and (<u op 8) (= (instr.op x) op-local.get)
+                     (= (instr.op n) op-i32.const))
+            (let ([number (i32 (instr.a n))])
+              (return (bit-and op 3)
+                      (+ (if (bit-and op 1) (i64-u number) (i64 number))
+                         (i64 (case (shr op 1)
+                                [(0) -1]
+                                [(1) 1]
+                                [else 0]))))))))))
+  (values -1 0))
+
+;; Makes one compare of a variable's two with numbers written out:
+;; (and (>= x 48) (<= x 57)) is (<=u (- x 48) 9), whether they take a
+;; sign or not, since below 48 the difference is a great number without
+;; one; and `or` of the opposites is >u. It is done before the operands
+;; are trimmed: x is read once then, and may need no variable. The two
+;; are one where another test comes after them, too: (and low (and high
+;; more)) becomes (and (and low high) more).
+(func (trim-range! [i (@ instr)])
+  (let ([(how second) (choice i)]
+        [first (leaver (instr.args i))]
+        [longer (@? instr) none]
+        [(a low) (limit first how)]
+        [b 0]
+        [high (i64 0)])
+    (when-some (s second)
+      (let ([(again more) (choice s)])
+        (when (= again how)
+          (set! longer s)
+          (when-some (test (instr.args s))
+            (set! second test)))))
+    (set! (values b high) (limit second how))
+    (when (< a b)
+      (set! (values low high) (values high low)))
+    (when-some (first first)
+      (when-some (second second)
+        (when-some (x (instr.args first))
+          (when-some (y (instr.args second))
+            (when (and (= (bit-xor a b) 2) (= (instr.a x) (instr.a y))
+                       (<= low high))
+              (cond
+                [(= low 0)
+                 (set! (instr.next x) none)
+                 (bare! first x)]
+                [else
+                 (set! (instr.op first) op-i32.sub)
+                 (when-some (n (instr.next x))
+                   (set! (instr.a n) (i64 (i32 low))))])
+              (set! (instr.op second) op-i32.const)
+              (set! (instr.a second) (i64 (i32 (- high low))))
+              (set! (instr.args second) none)
+              ;; of two choices, the second becomes the compare, and
+              ;; the first is between that and the last test
+              (when-some (l longer)
+                (set! (instr.body i) (instr.body l))
+                (set! (instr.other i) (instr.other l))
+                (set! (instr.args l) (instr.args i))
+                (set! (instr.args i) l))
+              (joined! (some-or longer i)
+                       (if (= how is-and) op-i32.le_u op-i32.gt_u)
+                       second))))))))
+
+;; Makes an if of two truths an instruction with no jump, where it can
+;; be one.
+(func (trim-choice! [i (@ instr)])
+  (let ([(how second) (choice i)]
+        [first (leaver (instr.args i))])
+    (when-some (second second)
+      (when-some (first first)
+        (when (and (= how (+ is-and is-or)) (compare? (instr.op first)))
+          (bare! i (instr.args i))
+          (return)))
+      (cond
+        ;; (if a 1 0) of what is no compare is a != 0
+        [(= how (+ is-and is-or)) (joined! i op-i32.ne second)]
+        [(and (quick? second) (joins? first 0))
+         (joined! i (if (= how is-and) op-i32.and op-i32.or) second)]
+        [else (nop)]))))
+
+;;; ---------------------------------------------------------------- variables
+
+;; What is known of a variable in the code so far, bits of the word
+;; that the expander counted its sets in (sets-at).
+(const is-read 1)
+(const is-set 2)
+
+(var loops i32 0)                       ; how many loops are around
+(var just-set (@? instr) none)          ; the local.set written last, if
+                                        ; nothing came after it
+(var sets (@? instr) none)              ; each local.set and local.tee so
+                                        ; far, a list by `other`
+
+(func (note! [i (@ instr)] [bit i32])
+  (let ([at (sets-at (i32 (instr.a i)))])
+    (set! (^ at) (bit-or (^ at) bit))))
+
+;; Whether the code of a function that is trimmed reads a variable. One
+;; that it does not read it does not set either, and the variable is
+;; not written.
+(func inline (read? [l (@ fn-local)]) -> i32
+  (bit-and (fn-local.sets l) is-read))
+
+;; Whether an instruction sets a variable that still holds 0 to 0. With
+;; no loop around it nothing comes back to it, so what was set before
+;; it is what is written before it.
+(func (sets-zero? [i (@ instr)]) -> i32
+  (when-some (value (instr.args i))
+    (return
+     (and (= loops 0) (= (instr.next value) none) (zero? value)
+          (>= (i32 (instr.a i)) (fn.params (sure cur-fn)))
+          (= (bit-and (^ (sets-at (i32 (instr.a i)))) is-set) 0))))
+  0)
+
+;; Trims the code inside an instruction, which a byte of its own comes
+;; before and after.
+(func (trim-inside! [row (@? instr)])
+  (set! just-set none)
+  (trim-row! row)
+  (set! just-set none))
+
+;; Trims an instruction. It is written out in trim-row!, so that code in
+;; code takes one call's room on the stack for each, and not two.
+(func inline (trim-instr! [i (@ instr)])
+  (when (and (= (instr.op i) op-local.set) (sets-zero? i))
+    (bare! i none)
+    (return))
+  (trim-compare! i)
+  (trim-row! (instr.args i))
+  (case (instr.op i)
+    [(op-nop) (bare! i none)]
+    [(op-local.get)
+     (when-some (set just-set)
+       (when (= (instr.a set) (instr.a i))
+         (set! (instr.op set) op-local.tee)
+         (bare! i none)
+         (set! just-set none)
+         (return)))
+     (note! i is-read)
+     (set! just-set none)]
+    [(op-local.set op-local.tee)
+     (note! i is-set)
+     (set! (instr.other i) (i32 sets))
+     (set! sets i)
+     (set! just-set (if (= (instr.op i) op-local.set) i none))]
+    [(op-block)
+     (if (bare? i)
+         (trim-row! (instr.body i))
+         (trim-inside! (instr.body i)))]
+    [(op-loop)
+     (inc! loops)
+     (trim-inside! (instr.body i))
+     (dec! loops)]
+    [(op-try_table) (trim-inside! (instr.body i))]
+    [(op-if)
+     (trim-inside! (instr.body i))
+     (when (instr.count i)
+       (trim-inside! ((@? instr) (instr.other i)))
+       (when (nothing? ((@? instr) (instr.other i)))
+         (set! (instr.count i) 0))
+       (trim-choice! i))
+     (when (= (instr.op i) op-if)
+       (trim-truth! (instr.args i)))]
+    [(op-br_if op-select op-select.typed op-i32.eqz)
+     (trim-truth! (instr.args i))
+     ;; an if in it may be a compare by now
+     (trim-compare! i)
+     (set! just-set none)]
+    [else (set! just-set none)]))
+
+(func (trim-row! [row (@? instr)])
+  (while-some (i row (instr.next i))
+    (trim-instr! i)))
+
+(func (trim! [f (@ fn)])
+  ;; an empty function has no code
+  (unless (fn.code f) (return))
+  (in-fn! f)
+  (for (i 0 (+ (fn.params f) (vec-count (fn.locals f))))
+    (set! (^ (sets-at i)) 0))
+  (set! sets none)
+  (trim-inside! ((@? instr) (fn.code f)))
+  ;; what is set and never read is not kept
+  (while-some (i sets)
+    (set! sets ((@? instr) (instr.other i)))
+    (when (= (bit-and (^ (sets-at (i32 (instr.a i)))) is-read) 0)
+      (if (= (instr.op i) op-local.tee)
+          (bare! i (instr.args i))
+          (set! (instr.op i) op-drop))))
+  (in-fn! none))

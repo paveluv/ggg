@@ -44,7 +44,7 @@
 ;;; looking through it finds nothing.
 
 (library (schwa sweep)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg heap) (ggg vec))
   (export swept! swept-alloc sweep-due? sweep-begin! sweep-root!
           sweep-text! sweep-kept? sweep-end! roots sweep-always))
@@ -177,7 +177,7 @@
 
 ;; Hands out a block of n bytes of the arena, if it is the one that is
 ;; swept; or returns 0. Whoever sweeps has the heap ask here, by its
-;; hook arena-own (session.schwa): a compiler that builds one module and
+;; hook arena-own (swept.schwa): a compiler that builds one module and
 ;; is done has none of this.
 (func (swept-alloc [a (@ arena)] [n i32]) -> i32
   (unless (= swept a) (return 0))

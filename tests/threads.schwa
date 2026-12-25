@@ -7,7 +7,8 @@
 ;;; test).
 
 (module (tests threads)
-  (import (ggg lock) (ggg heap) (ggg base) (ggg thread) (ggg pool)))
+  (import (ggg lock) (ggg heap) (ggg base) (ggg vec) (ggg thread)
+          (ggg pool)))
 
 ;; The memory is shared, and may grow to 64 MB.
 (shared-memory 1024)
@@ -223,6 +224,39 @@
   (check (wait-for (place-of (churned.done churn-seen)) 5))
   (check (= (churned.bad churn-seen) 0)))
 
+;; Memory that is used up stops the module, and leaves the heap to
+;; whoever asks it next: here another thread, which the test waits for no
+;; longer than ten seconds.
+(buffer took-one i32 1)
+
+(func (take-one [at i32])
+  (heap-free (heap-alloc 40) 40)
+  (i32.atomic.store ((@ i32) at) 1)
+  (wake ((@ i32) at) 1))
+
+(test-trap memory-used-up
+  (drop (heap-alloc (shl 1 30))))
+
+(test the-heap-answers-after-it
+  (thread-start (function thread-body take-one) (i32 took-one))
+  (check (wait-for took-one 1)))
+
+;; And a vector that could not grow is as it was: it can be added to, and
+;; freed. In a build that checks, its memory was not given up.
+(var grown (@? (vec i32)) none)
+
+(test-trap memory-used-up/as-a-vector-grows
+  (set! grown (vec-of none i32))
+  (for (i 0 8) (vec-add! (sure grown) i))
+  (vec-reserve! (sure grown) (shl 1 28)))
+
+(test a-vector-that-could-not-grow-is-whole
+  (let ([v (sure grown)])
+    (vec-add! v 8)
+    (check (= (vec-count v) 9))
+    (for (i 0 9) (check (= (vec-ref v i) i)))
+    (vec-free! v)))
+
 ;;; ---------------------------------------------------------------- a pool
 
 ;; Adds the squares of the numbers from `from` up to `to` to the sum at
@@ -352,3 +386,44 @@
     (check (pieces-counted 5))
     (check (= (frame-mark) mark))
     (pool-stop!)))
+
+;; What a piece throws on the thread that asked is thrown on from there,
+;; once the job is over: the pool may be given another, and has the
+;; threads it had. A piece on a thread of the pool waits, so that one of
+;; the thread that asked is there to throw.
+(tag (piece-failed [n i32]))
+(var asks i32 0)
+
+(func (throw-one [from i32] [to i32] [at i32])
+  (drop (i32.atomic.rmw.add ((@ i32) at) (- to from)))
+  (when asks (throw piece-failed 41))
+  (drop (memory.atomic.wait32 ((@ i32) (+ at 4)) 0 50000000)))
+
+(func (thrown-of [threads i32]) -> i32
+  (set! asks 1)
+  (try
+    (parallel-for (function range-body throw-one) 0 64 (i32 pieces))
+    (catch (piece-failed n)
+      (set! asks 0)
+      (return n)))
+  (set! asks 0)
+  0)
+
+(test a-piece-that-throws
+  (memory.fill pieces 0 8)
+  ;; with no pool, and with one
+  (check (= (thrown-of 0) 41))
+  (check (= (i32.load pieces) 64))
+  (pool-start! 3)
+  (for (round 0 3)
+    (check (= (thrown-of 3) 41)))
+  (check (= (pool-threads) 3))
+  (i64.store squares 0)
+  (parallel-for (function range-body add-squares) 0 1000 (i32 squares))
+  (check (= (i64.load squares) 332833500))
+  (pool-stop!))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

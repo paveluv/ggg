@@ -75,6 +75,41 @@
 
 (shader tabled table-cell)
 
+;;; ---------------------------------------------------------------- known
+;;; What is made of numbers alone. A host's compiler of WGSL works such
+;;; a thing out, and refuses all of the shader where it is no number or
+;;; has no end: so what schwac writes is not to be worked out there. No
+;;; cell is as far across as those that have no value of worth.
+
+(func (known-cell [x i32] [y i32])
+  (let ([at (+ out (* x 4))]
+        [sum 0.0])
+    (i32.store at (i32.shl 1 31))
+    (i32.store (+ at 1) (i32.extend8_s 200))
+    (i32.store (+ at 2) (shader-extract-bits #x60 4 3))
+    (i32.store (+ at 3) (i32 (shader-clamp 5.0 1.0 3.0)))
+    (when (> x 1000)
+      (i32.store at (+ (/ x 0) (rem x 0) (i32.div_u x 0) (i32.rem_u x 0)
+                       (/ (i32 #x80000000) (i32 -1))
+                       (shader-extract-bits x 30 5)
+                       (shader-insert-bits x 7 30 5)
+                       (shader-pack2x16float (f32x2 1.0e6 0.0))
+                       (i32.reinterpret_f32 (/ 1.0 0.0))))
+      (inc! sum (+ (/ 0.0 0.0) (/ -1.0 0.0) (* 3.0e38 10.0) (f32.sqrt -1.0)
+                   (f32.reinterpret_i32 #x7f800000)))
+      (inc! sum (+ (shader-log 0.0) (shader-pow 0.0 -1.0) (shader-acos 2.0)
+                   (shader-exp 1000.0) (shader-ldexp sum 200)
+                   (shader-clamp sum 2.0 0.0) (shader-fma 3.0e38 10.0 0.0)
+                   (shader-smoothstep 1.0 1.0 sum)))
+      (inc! sum (+ (lane (/ (f32x2 1.0) (f32x2 0.0)) 0)
+                   (lane (sqrt (f32x4 -1.0)) 1)
+                   (lane (f32x2 (/ 1.0 0.0) sum) 0)
+                   (shader-dot (f32x2 3.0e38) (f32x2 10.0))
+                   (lane (shader-unpack2x16float #x7c007c00) 0)))
+      (i32.store (+ at 1) (i32 sum)))))
+
+(shader known known-cell)
+
 ;;; ---------------------------------------------------------------- places
 ;;; Memories gone to by places, which count their things, records of a
 ;;; layout or words, and not bytes: a cell writes the record of its

@@ -85,6 +85,28 @@
   (check (< (abs (wave-saw 0.999 0.01)) 1.0))
   (check (< (abs (wave-saw 0.001 0.01)) 1.0)))
 
+;; An instrument that takes a kilobyte of the frame's memory each time:
+;; it is given back, for the sound side has no frames, and would have none
+;; left after 64 of these.
+(func (greedy [v (@ voice)] [out (@ f32)] [frames i32] [rate f32]) -> i32
+  (let ([own ((@ f32) (frame-alloc 1024))])
+    (for (i 0 frames)
+      (set! (^ (+ own i)) 0.25))
+    (memory.copy out own (shl frames 2)))
+  1)
+
+(test an-instrument-that-takes-of-the-frame
+  (let ([mark (frame-mark)])
+    (sound-reset!)
+    (drop (sound-play (function instrument greedy) none 1.0 0.0 1.0))
+    (listen! other second 128)
+    (check (= (voices-heard) 1))
+    (check (> (loudest other second 2) 0.1))
+    (sound-reset!)
+    (sound-sample! (function instrument greedy) none 1.0 one second rate)
+    (check-near (loudest one second 1) 0.25 1e-6)
+    (check (= (frame-mark) mark))))
+
 (buffer row i32 1)
 
 (test a-row-with-no-pattern

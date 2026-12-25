@@ -17,6 +17,18 @@ quad: nowhere is not defined
   in (nowhere x)
 > (quad 5)
 45
+> (func (quadd [x i32]) -> i32 (qaud x))
+quadd: qaud is not defined: the nearest name is quad
+  in (qaud x)
+> (twcie 5)
+twcie is not defined: the nearest name is twice
+  in (twcie 5)
+> (map-get 1)
+map-get is not defined: (ggg map) exports it
+  in (map-get 1)
+> (clmap 1 0 2)
+clmap is not defined: the nearest name is clamp
+  in (clmap 1 0 2)
 > (func (twice [x i32] [y i32]) -> i32 (* x y))
 then quad no longer builds:
 quad: twice takes 2, and is given fewer
@@ -148,7 +160,7 @@ imported (tests fixtures caller)
 > (import (tests fixtures filler) (ggg no-such))
 there is no library (ggg no-such): no file ggg/no-such.schwa here
 > (glow-slot)
-glow-slot is not defined
+glow-slot is not defined: (tests fixtures filler) exports it
   in (glow-slot)
 > (call-twice 3)
 3
@@ -156,7 +168,7 @@ glow-slot is not defined
 tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
   in (+ 4 nothing-says-this)
 > mistaken-count
-mistaken-count is not defined
+mistaken-count is not defined: (tests fixtures mistaken) exports it
 > (import (tests fixtures mistaken))
 tests/fixtures/mistaken.schwa:29: nothing-says-this is not defined
   in (+ 4 nothing-says-this)
@@ -290,6 +302,26 @@ nowhere is not defined
 > beyond
 nowhere is not defined
   in (+ spare nowhere)
+> (kit-twice 2)
+kit-twice is not defined: (tests fixtures kit) exports it
+  in (kit-twice 2)
+> (fucn (double [x i32]) -> i32 (* x 2))
+fucn is not defined: the nearest name is func
+  in (fucn (double (x i32)) -> i32 (* x 2))
+> (layuot shot [x f32])
+layuot is not defined: the nearest name is layout
+  in (layuot shot (x f32))
+> (+ 1 (fucn 2))
+fucn is not defined
+  in (fucn 2)
+  in (+ 1 (fucn 2))
+> (import (tests fixtures refused))
+tests/fixtures/refused.schwa:10: whole is not a type
+> (lent 3)
+lent is not defined: (tests fixtures refused) exports it
+  in (lent 3)
+> (import (tests fixtures refused))
+tests/fixtures/refused.schwa:10: whole is not a type
 > (var seven i32 7) (func (more [x i32]) -> i32 (+ x seven)) (nowhere 1)
 defined seven
 defined more

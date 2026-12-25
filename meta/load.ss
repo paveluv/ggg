@@ -25,5 +25,6 @@
 
 (for-each load
           '("meta/instrs.ss" "meta/schwa.ss" "meta/ops.ss" "meta/asm.ss"
-            "meta/reader.ss" "meta/library.ss"))
+            "meta/trim.ss" "meta/reader.ss" "meta/library.ss"
+            "meta/suggest.ss"))
 (load-prelude!)

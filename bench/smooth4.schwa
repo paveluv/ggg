@@ -1,5 +1,5 @@
 ;;; bench/smooth4.schwa - smoothstep of 16384 floats, four at a time
-;;; (SCHWA.md, "Fast code"): written out where it is used, of vectors,
+;;; (schwa-manual/fast-cpu.md): written out where it is used, of vectors,
 ;;; as gcc makes bench/c/smooth_inline.c of itself.
 
 (module (bench smooth4))

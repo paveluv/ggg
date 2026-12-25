@@ -1,0 +1,172 @@
+;;; tests/whole.schwa — what a stop leaves whole. A map, a vector, a
+;;; table of names, an arena and the heap under them are worked on
+;;; without end, and tests/whole.mjs stops that where it comes: as ctrl-C
+;;; does, and by a stack that runs out. After each stop `look` compares
+;;; them all with what is known of them, kept apart in plain memory.
+
+(module (tests whole)
+  (import (ggg base) (ggg heap) (ggg vec) (ggg map) (ggg atoms)))
+
+(interruptible)
+(shared-memory 1024)
+
+(const keys 3000)
+(const names 1500)
+(const parts 60)
+
+;; what is known: each key's value, or -1 for a key that isn't there
+(buffer known i32 keys)
+(var held (@? (map i32)) none)
+(var row (@? (vec i32)) none)
+(var table (@? atoms) none)
+(var pages (@? arena) none)
+(var pushed i32 0)
+(var named i32 0)
+;; the arena's blocks: where each is, and its bytes, which are all the
+;; number of the block
+(layout part [at i32] [bytes i32])
+(buffer part-list part parts)
+(var parted i32 0)
+;; the key that is being put or taken out: what became of it isn't known
+(var at-key i32 -1)
+(var seed i32 1)
+(var step-seed i32 1)                   ; as the last step began
+;; whether all of it is there: a stop may come before that
+(var ready i32 0)
+
+(func (random [n i32]) -> i32
+  (set! seed (+ (* seed 1103515245) 12345))
+  (rem-u (shr-u seed 8) n))
+
+(func (begin-anew)
+  (set! held (map-of none i32))
+  (set! row (vec-of none i32))
+  (set! table (atoms-new none))
+  (set! pages (arena-new))
+  (set! pushed 0)
+  (set! named 0)
+  (set! parted 0)
+  (for (k 0 keys) (set! (^ (+ known k)) -1))
+  (set! ready 1))
+
+(func (all-back)
+  (set! ready 0)
+  (when-some (m held) (set! held none) (map-free! m))
+  (when-some (v row) (set! row none) (vec-free! v))
+  (when-some (t table) (set! table none) (atoms-free! t))
+  (when-some (a pages) (set! pages none) (arena-free! a)))
+
+;; A name for a number: its digits, in memory of its own.
+(buffer digits u8 8)
+(func (name-of [n i32]) -> i32
+  (for (i 0 6)
+    (set! (^ (+ digits i)) (+ 48 (rem n 10)))
+    (set! n (/ n 10)))
+  6)
+
+(func (step)
+  (set! step-seed seed)
+  (let ([m (sure held)] [v (sure row)] [t (sure table)]
+        [what (random 9)] [k (random keys)])
+    (cond
+      [(< what 4)
+       (set! at-key k)
+       (map-put! m k (* k 7))
+       (set! (^ (+ known k)) (* k 7))
+       (set! at-key -1)]
+      [(= what 4)
+       (set! at-key k)
+       (map-remove! m k)
+       (set! (^ (+ known k)) -1)
+       (set! at-key -1)]
+      [(= what 5)
+       (vec-add! v (* pushed 3))
+       (set! pushed (+ pushed 1))]
+      [(= what 6)
+       (when (< named names)
+         (drop (atom! t digits (name-of named)))
+         (set! named (+ named 1)))]
+      [(= what 7)
+       (let ([a (sure pages)] [n (+ 1 (random 9000))])
+         (when (= parted parts)
+           (arena-reset! a)
+           (set! parted 0))
+         (let ([at (arena-alloc a n)] [p (+ part-list parted)])
+           (memory.fill ((@ u8) at) parted n)
+           (set! (part.at p) at)
+           (set! (part.bytes p) n)
+           (inc! parted)))]
+      [else
+       (let ([n (if (random 4) (random 3000) (random 200000))])
+         (heap-free (heap-alloc n) n))])))
+
+(func (work [steps i32])
+  (while 1
+    (all-back)
+    (begin-anew)
+    (for (i 0 steps) (step))))
+
+;; One step, so many calls down.
+(func (step-under [calls i32]) -> i32
+  (if (= calls 0)
+      (then (step) 0)
+      (else (+ (step-under (- calls 1)) 1))))
+
+;; Returns 0, or what isn't as it should be.
+(func (look) -> i32
+  (unless ready (return 0))
+  (let ([m (sure held)] [v (sure row)] [t (sure table)] [n i32 0])
+    (for (k 0 keys)
+      (when (and (!= k at-key)
+                 (!= (map-get m k -1) (^ (+ known k))))
+        (return 1)))
+    (let ([i (map-next m 0)])
+      (while (>= i 0)
+        (inc! n)
+        (set! i (map-next m (+ i 1)))))
+    (unless (= n (map-count m)) (return 2))
+    ;; one may have been added that has no value yet
+    (unless (<=u (- (vec-count v) pushed) 1) (return 3))
+    (for (i 0 pushed)
+      (unless (= (vec-ref v i) (* i 3)) (return 4)))
+    (unless (<=u (- (atoms-count t) named) 1) (return 5))
+    (for (i 0 named)
+      (unless (= (atom-find t digits (name-of i)) i) (return 6)))
+    ;; all of them may be back, where the arena was being reset
+    (for (i 0 (if (= parted parts) 0 parted))
+      (let ([p (+ part-list i)])
+        (for (k 0 (part.bytes p))
+          (unless (= (^ (+ ((@ u8) (part.at p)) k)) i) (return 7)))))
+    0))
+
+;; Takes blocks, writes over all of each, and gives them back: what the
+;; heap gives is nobody's, or `look` finds it out.
+(buffer blocks i32 40)
+(func (block-size [i i32]) -> i32
+  (* (if (bit-and i 1) 24 32) (shl 1 (rem (/ i 2) 13))))
+(func (write-over)
+  (for (i 0 40)
+    (let ([n (block-size i)] [at (heap-alloc n)])
+      (memory.fill ((@ u8) at) 255 n)
+      (set! (^ (+ blocks i)) at)))
+  (for (i 0 40)
+    (heap-free (^ (+ blocks i)) (block-size i))))
+
+;; After a stop: what was being added is counted, or done again, and the
+;; next step is the one that was stopped.
+(func (go-on)
+  (set! seed step-seed)
+  (unless ready (begin-anew))
+  (let ([v (sure row)] [t (sure table)])
+    (when (> (vec-count v) pushed) (vec-shorten! v pushed))
+    (when (> (atoms-count t) named) (inc! named))
+    (when (>= at-key 0)
+      (set! (^ (+ known at-key)) (map-get (sure held) at-key -1))
+      (set! at-key -1))))
+
+(expose "begin" begin-anew)
+(expose "work" work)
+(expose "step_under" step-under)
+(expose "look" look)
+(expose "write_over" write-over)
+(expose "go_on" go-on)

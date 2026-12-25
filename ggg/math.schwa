@@ -11,9 +11,9 @@
 ;;; f32's seven digits: a fit, a sum of many, a sound's phase after an
 ;;; hour, a clipping test that must come out the same everywhere. They
 ;;; give the same bits on every engine, each within an ulp of the exact
-;;; value (the section "in f64" says how; SCHWA.md, Numbers, how near):
-;;; sin, cos, tan, asin, acos, atan, atan2, exp, ln, log2, log10, pow;
-;;; sin-cos-f64 both at once; fma-f64 a b + c rounded once; and
+;;; value (the section "in f64" says how; schwa-manual/numbers.md, how
+;;; near): sin, cos, tan, asin, acos, atan, atan2, exp, ln, log2, log10,
+;;; pow; sin-cos-f64 both at once; fma-f64 a b + c rounded once; and
 ;;; exp-f64x2, sin-cos-f64x2 and fma-f64x2 of two lanes, each as the f64
 ;;; one gives it, to the bit. mul-high-u64 is the high half of a product
 ;;; of u64s.

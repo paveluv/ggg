@@ -37,7 +37,7 @@
 // left half done: a lock that nobody has now (ggg/lock.schwa), and a
 // pool whose threads are at work that nobody waits for (ggg/pool.schwa).
 
-import { GONE, makePiece, threadsOf } from './ggg-thread.js';
+import { GONE, makePiece, raiseStop, threadsOf } from './ggg-thread.js';
 
 // The kinds of line that the app is told (apps/console.schwa).
 export const SAID = 0;          // by the compiler: "defined twice"
@@ -45,6 +45,11 @@ export const MISTAKE = 1;       // a statement that was refused, and why
 export const VALUE = 2;         // what a statement that ran gave
 export const LOGGED = 3;        // what the code that ran wrote to the log
 export const STOPPED = 4;       // why what ran ended early
+
+// The bits of the word that ask something of what runs, and so nothing
+// of what runs after it (ggg/host.schwa): to stop, to look in, that a key
+// which stops was pressed, and to stop at once.
+const ASKED = 1 | 2 | 16 | 1 << 31;
 
 // Whether this engine can set a call aside.
 export const waits = typeof WebAssembly.promising === 'function';
@@ -81,6 +86,7 @@ export function session(host) {
   let running = false;                  // a statement runs, or waits
   let stopping = false;                 // it was asked to stop
   let stopped = false;                  // and has been told to
+  let atOnce = false;                   // and asked twice
   let mending = false;                  // what was broken off is put
                                         // right, which isn't to be
   let resting = false;                  // its threads wait, but for what
@@ -107,6 +113,7 @@ export function session(host) {
       if (now) {
         stopping = false;
         stopped = true;
+        atOnce = raised < 0;
       }
       return now ? 1 : 0;
     };
@@ -174,6 +181,9 @@ export function session(host) {
     if (word && !mark) {
       throw new Error(`a piece of ${library} is not interruptible`);
     }
+    // a stop asked for while it was compiled is not for its start
+    if (word) Atomics.and(word, 0, ~ASKED);
+    stopping = stopped = false;
     const exports = makePiece(library, module, kept,
                               () => host.imports(module, memory, kept));
     // what a statement runs is its piece's, of whichever session
@@ -224,7 +234,8 @@ export function session(host) {
     return reason !== null ? `it stopped: a thread of it: ${reason}`
       : e instanceof WebAssembly.Exception
         ? 'it threw, and nothing caught it'
-      : e.message === 'unreachable' && stopped ? 'it was stopped'
+      : e.message === 'unreachable' && stopped
+        ? `it was stopped${atOnce ? ', perhaps in the middle of a change' : ''}`
       : `it stopped: ${e.message}`;
   }
 
@@ -232,7 +243,7 @@ export function session(host) {
   // and stopped, and returns what it gives. What was asked for before
   // it began is not for it; the bell is the threads'.
   async function calls(f, ...args) {
-    if (word) Atomics.and(word, 0, ~3);
+    if (word) Atomics.and(word, 0, ~ASKED);
     stopping = stopped = false;
     running = true;
     threads.runs(true);
@@ -248,23 +259,30 @@ export function session(host) {
 
   // The same, and what it left half done, if it is broken off, is put
   // right. What is thrown then says why it ended.
-  class Ended extends Error {}
+  class Ended extends Error {
+    constructor(reason, atOnce) {
+      super(reason);
+      this.atOnce = atOnce;
+    }
+  }
   async function called(f, ...args) {
     try {
       return await calls(f, ...args);
     } catch (e) {
-      const reason = why(e);
+      const ended = new Ended(why(e), stopped && atOnce);
       await mend(threads.why() === null ? 0 : 1);
-      throw new Ended(reason);
+      throw ended;
     }
   }
 
   // Has the libraries that keep threads put right what was broken off,
-  // and with `thread`, that a thread stopped.
+  // and with `thread`, that a thread stopped. A session without threads
+  // may have a lock all the same.
   async function mend(thread) {
     mending = true;
     try {
-      const free = kept['(ggg lock)']?.['lock-broken-off'];
+      const free = kept['(ggg thread)']?.['thread-broken-off']
+        ?? kept['(ggg lock)']?.['lock-broken-off'];
       const pool = kept['(ggg pool)']?.['pool-broken-off'];
       if (free) await calls(free);
       if (pool) await calls(pool, thread);
@@ -282,6 +300,9 @@ export function session(host) {
       result = await called(toRun);
     } catch (e) {
       host.said(STOPPED, e.message);
+      // the keys that asked twice are the app's to see to yet: before
+      // anything else runs, which they are not to stop
+      if (e.atOnce) await new Promise((go) => setTimeout(go, 0));
       return;
     }
     if (types.length === 0) return;
@@ -333,7 +354,9 @@ export function session(host) {
                     .replace(/^%run: /, ''));
         }
       } catch (e) {
-        host.said(MISTAKE, `the host: ${e.message}`);
+        // what a piece begins may have been stopped too
+        if (what === 'piece' && stopped) host.said(STOPPED, why(e));
+        else host.said(MISTAKE, `the host: ${e.message}`);
       }
     }
     host.ran();
@@ -384,11 +407,12 @@ export function session(host) {
     forget(numbers) {
       turn = turn.then(() => forget(numbers));
     },
-    // Stops what runs, at its next look.
+    // Stops what runs, at its next look; or at once, where it was asked
+    // to stop and hasn't looked since (ggg/host.schwa).
     stop() {
       if (!running) return;
       stopping = true;
-      if (word) Atomics.or(word, 0, 1);
+      if (word) raiseStop(word, 1);
     },
     // Asks the session for a frame of w by h, at so many device pixels
     // to one, for time t: its shell is told the size if that is new,

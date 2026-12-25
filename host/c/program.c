@@ -320,9 +320,10 @@ void w2c_args_read(struct w2c_args* args, u32 i, u32 at) {
   }
 }
 
-/* "file": a file's size, or -1 if there is none; its bytes read into
- * memory, as many as were read, or -1; and bytes of memory written as
- * a file, 0 if they were, or -1. Each says why it failed (failed). */
+/* "file": a file's size, or -1 if there is none, or it is 2 GB or more,
+ * which a program has no room for; its bytes read into memory, as many
+ * as were read, or -1; and bytes of memory written as a file, 0 if they
+ * were, or -1. Each says why it failed (failed). */
 
 u32 w2c_file_size(struct w2c_file* file, u32 path) {
   char* name = string_at(path);
@@ -332,7 +333,7 @@ u32 w2c_file_size(struct w2c_file* file, u32 path) {
   if (stat(name, &st) != 0) {
     failed(errno);
   } else if (S_ISREG(st.st_mode)) {
-    size = (u32)st.st_size;
+    size = st.st_size <= 0x7fffffff ? (u32)st.st_size : failed(EFBIG);
   } else {
     /* no file to read, of which the system has nothing to say */
     failure = S_ISDIR(st.st_mode) ? 4 : 1;

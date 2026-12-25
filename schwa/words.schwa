@@ -18,7 +18,7 @@
 (library (schwa words)
   (layer 20)
   (import (ggg base) (ggg atoms) (schwa instrs))
-  (export words-intern! word-instr own-word? defining-word?))
+  (export words-intern! word-instr own-word? schwas-own? defining-word?))
 
 ;; (words name ...) defines w-<name> for each, numbered from 0, and
 ;; their texts in the same order.
@@ -30,6 +30,7 @@
 (words
   ;; a file's header
   module library layer import export only except internals prefix
+  uninterruptible
   ;; definitions, from func to array
   func expose const buffer data layout sum-layout macro var hook impl
   signature consts
@@ -100,6 +101,11 @@
 (func (own-word? [atom i32]) -> i32
   (or (and (>= atom w-let) (<= atom w-i64-u))
       (>= (word-instr atom) 0)))
+
+;; Whether it is one of those, or one that a library may give a meaning
+;; of its own, from ^ to case-is.
+(func (schwas-own? [atom i32]) -> i32
+  (or (own-word? atom) (and (>= atom w-^) (<= atom w-case-is))))
 
 (func (defining-word? [atom i32]) -> i32
   (or (and (>= atom w-func) (<= atom w-array))

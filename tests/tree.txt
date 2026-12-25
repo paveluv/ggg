@@ -85,7 +85,7 @@ defined four
 3
 > :use 1
 > (call-twice 3)
-call-twice is not defined
+call-twice is not defined: (tests fixtures caller) exports it
   in (call-twice 3)
 > :use 2
 > (func (words) -> i32 (str-len "words of a session's"))

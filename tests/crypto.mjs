@@ -182,6 +182,36 @@ for (const [name, kind, size] of hashes) {
     }
   }
 }
+// Written over its key, or over what it is for: right for as many bytes
+// as the hash has, which are written once all of it is read, and more
+// than those stop the module, for it reads both again.
+for (const [name, kind, size] of hashes) {
+  const [ikm, info] = [random(40), random(10)];
+  const want = (n) =>
+    Buffer.from(crypto.hkdfSync(name, ikm, Buffer.alloc(0), info, n));
+  const over = (at, forWhat, n) => {
+    hkdfOf(kind, Buffer.alloc(0), ikm, Buffer.alloc(0), 1);
+    memory().set(info, output + forWhat);
+    m['hkdf-over'](kind, at, forWhat, info.length, n);
+    return made(n, output + at);
+  };
+  const stops = (...how) => {
+    try { over(...how); } catch (e) {
+      return e instanceof WebAssembly.RuntimeError;
+    }
+    return false;
+  };
+  const far = 4 * size;
+  if (!over(0, far, size).equals(want(size)) ||
+      !over(far, far, size).equals(want(size)) ||
+      !over(size, far, 3 * size).equals(want(3 * size))) {
+    fail(`HKDF-${name} over its key, or beside it`);
+  }
+  if (!stops(0, far, size + 1) || !stops(size - 1, far, 2 * size) ||
+      !stops(size, 2 * size, 2 * size) || !stops(far, far, size + 1)) {
+    fail(`HKDF-${name} goes on over what it reads again`);
+  }
+}
 
 // ---------------------------------------------------------------- ChaCha20
 
@@ -742,6 +772,9 @@ console.log(Object.entries(timed).map(([what, ms]) => `${what} ` +
     memory()[y + k] = a[k];
   }
 }
+
+// built with checks, the module looks at all its memory once more
+m['heap-check']();
 
 console.log('SHA-256, -384 and -512, HMAC, HKDF, ChaCha20, Poly1305, ' +
             'the two together, X25519, AES, GCM, big numbers, RSA, ' +

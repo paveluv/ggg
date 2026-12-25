@@ -1,12 +1,12 @@
 # schwa against C
 
 Thirteen small programs that only compute, each written twice: in C,
-built by `gcc -O3`, and in schwa, written as SCHWA.md says fast schwa
-is written. Every way of running each gives the same answer, to the
-bit: the integers, and the floats too, since the C does its adds and
-multiplies in the same order as the schwa and no multiply-add is
-fused. The times are in milliseconds, the least and the middle of 15
-runs of each way.
+built by `gcc -O3`, and in schwa, written as the manual says fast schwa
+is written (`schwa-manual/fast-cpu.md`). Every way of running each gives
+the same answer, to the bit: the integers, and the floats too, since the
+C does its adds and multiplies in the same order as the schwa and no
+multiply-add is fused. The times are in milliseconds, the least and the
+middle of 15 runs of each way.
 
 ```bash
 ./build bench              # builds and runs all of them: some minutes
@@ -305,7 +305,7 @@ it counts the bytes that are 0 sixteen at a time (`pcmpeqb`). V8 does
 neither, and schwa writes what the code says: a byte, a test and a
 jump, eight million times. Written so by hand (`why/sieve-split.schwa`:
 `i8x16.eq`, `i8x16.bitmask`, `i32.popcnt`), it is 44.4 ms, gcc's time.
-That is no fault of the compiler's: it is SCHWA.md's "work four at a
+That is no fault of the compiler's: it is the manual's "work four at a
 time", for bytes, which come sixteen at a time.
 
 ### fib, 1.78: the engine
@@ -329,7 +329,7 @@ on the data (a quarter of the inputs are below 0, a quarter above 1)
 and are mispredicted. With a `select` of a compare in each's place,
 `(select 0.0 t (< t 0.0))`, which is C's `?:`, V8 has a compare and
 one jump for each, as gcc has for the first `?:`, and is faster than
-gcc (`why/smooth-select.schwa`: 75.0 against 78.8). SCHWA.md said that
+gcc (`why/smooth-select.schwa`: 75.0 against 78.8). The manual said that
 `select`, `min` and `max` have no jump: of the WebAssembly that is so,
 but not of what V8 makes of them for floats. wasm2c pays for `min` and
 `max` too, in C (121). Fix 3 took 6% off both, and off the select:
@@ -421,10 +421,10 @@ walking by places (`why/dot4-walk.schwa`). The compiler writes that now
 less. xxh's 5% is V8's: it loads each word with an instruction of its
 own, where gcc's multiply reads memory itself.
 
-## What SCHWA.md said, held to these
+## What the manual said, held to these
 
 - "`select`, `min`, `max`, `abs` have no jump": not `select`, `min`
-  and `max` of floats in V8, above; written into SCHWA.md with the
+  and `max` of floats in V8, above; written into the manual with the
   numbers.
 - "V8 writes small functions out itself": so it does; smooth-call is
   the time of smooth-inline in V8, and faster than gcc's C with the

@@ -62,15 +62,21 @@ session() {
     2>&1 | fold -s -w 80 | sed 's/ *$//' > out/session.txt
   cmp out/session.txt tests/session.txt
 }
+# each line of tests/again.schwa that asks must answer 1
+again() {
+  node tools/repl.mjs < tests/again.schwa > out/again.txt 2>&1
+  [ "$(grep -c '^> (= ' out/again.txt)" = "$(grep -c '^1$' out/again.txt)" ]
+}
 each session session &
 each depends typed depends &
 each tree typed tree &
+each again again &
 each load node tests/load.mjs out/load.txt &
 each imports node tools/sessions.mjs tests/imports.schwa "(ggg base)" &
 each threads node tests/session-threads.mjs &
 each side node tests/side.mjs out/core.wasm &
 each forever node tests/forever.mjs 1500 3 values &
 wait
-[ "$(ls out/*.done | wc -l)" = 8 ] || exit 1
+[ "$(ls out/*.done | wc -l)" = 9 ] || exit 1
 echo "and so does a compiler that sweeps at every answer, and spoils what \
 it gives back"

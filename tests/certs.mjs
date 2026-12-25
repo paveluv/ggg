@@ -278,6 +278,9 @@ const timed = (chain, roots, host) => {
 const rsa = timed(['leaf1', 'inter1'], ['rootA'], 'localhost');
 const ec = timed(['leaf2'], ['rootB'], 'direct.test');
 
+// built with checks, the module looks at all its memory once more
+m['heap-check']();
+
 console.log(`certificates: ${checks} chains checked, each as it should be; ` +
             `400 cut or changed, and no trap; ${store}; a chain of RSA ` +
             `${rsa} ms, of P-256 under P-384 ${ec} ms`);

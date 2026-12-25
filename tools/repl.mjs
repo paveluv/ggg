@@ -45,6 +45,7 @@
 // bit 1 of it.
 import { createInterface } from 'node:readline';
 import { Worker } from 'node:worker_threads';
+import { raiseStop } from '../host/js/ggg-thread.js';
 import { read } from './session.mjs';
 
 const named = process.argv.slice(2).filter((a) => a.startsWith('('));
@@ -87,12 +88,16 @@ await ask({ begin: true });             // the libraries' pieces
 const terminal = process.stdin.isTTY;
 const typed = createInterface({ input: process.stdin,
                                 output: terminal ? process.stdout : null,
+                                // an Escape is one, and not the first of
+                                // a longer key, unless more comes at once
+                                escapeCodeTimeout: 50,
                                 prompt: '> ' });
 const prompt = () => {
   typed.setPrompt(at ? `${at}> ` : '> ');
   typed.prompt();
 };
 let text = '';
+let noted;                              // the statement that a note was of
 
 // What a line that begins with a colon asks, or undefined.
 function command(line) {
@@ -108,11 +113,22 @@ function command(line) {
 }
 
 // ctrl-C: what runs is stopped; with nothing running, what was being
-// typed is let go, and a session that isn't typed ends.
+// typed is let go, and a session that isn't typed ends. What runs is
+// stopped where nothing is half changed (ggg/host.schwa): where that is
+// long in coming, a second ctrl-C stops it at once.
 function interrupt() {
   if (answered) {
-    if (word) Atomics.or(word, 0, 1);
-    else console.log('what runs can\'t be stopped: it was built by the '
+    if (word) {
+      raiseStop(word, 1);
+      const during = answered;
+      setTimeout(() => {
+        if (answered !== during || noted === during
+            || !(Atomics.load(word, 0) & 1)) return;
+        noted = during;
+        console.log('it has not stopped yet: ctrl-C again stops it at '
+                    + 'once, unless it waits for the host');
+      }, 1000).unref();
+    } else console.log('what runs can\'t be stopped: it was built by the '
                      + 'compiler that Chez runs, and looks at no word');
   } else if (terminal) {
     text = '';
@@ -160,6 +176,6 @@ for await (const line of typed) {
     await ask({ statement: text });
   }
   text = '';
-  if (terminal) prompt();
+  if (terminal && !typed.closed) prompt();
 }
 session.postMessage({ end: true });

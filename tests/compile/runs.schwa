@@ -8,15 +8,16 @@
 (module (tests compile runs))
 
 ;; Whole numbers and floats by turns, a wide one and a double among
-;; them: seven runs as they are made, and four types.
+;; them: seven runs as they are made, and four types. None is read by
+;; what comes right after it alone, which would make it no variable.
 (func (mixed [n i32] [x f32]) -> f64
   (let ([count (+ n 1)]
         [half (* x 0.5)]
         [twice (* count 2)]
         [wide (i64 twice)]
         [third (/ half 3.0)]
-        [far (f64 third)]
-        [last (+ twice 1)])
+        [last (+ twice 1)]
+        [far (f64 third)])
     (+ (f64 count) (f64 half) (f64 twice) (f64 wide) far (f64 last))))
 
 ;; One type: no variable is numbered otherwise than it was made.

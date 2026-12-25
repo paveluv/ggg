@@ -55,3 +55,136 @@ top.schwa is a library: a build begins from a module's top file, (module NAME
 ...)
 > and a header that is right
 taken
+> forms deeper in each other than the compiler can go
+top.schwa:2: forms are more than 1000 deep in each other
+> a name that a library exports which nothing imports, in the same folder
+top.schwa:2: f: sized is not defined: (HERE other) exports it
+  in (sized 1)
+> and that more than one does
+top.schwa:2: f: sized is not defined: (HERE other) exports it, among others
+  in (sized 1)
+> no help: nothing imports a module, nor a file that is no library's
+top.schwa:2: f: sized is not defined
+  in (sized 1)
+> no help: files that can't be read to the end are left out
+top.schwa:2: f: sized is not defined
+  in (sized 1)
+> no help: a library exports it, and as what can't stand there
+top.schwa:2: f: sized is not defined
+  in (sized 1)
+> no help: a macro, where a value is meant
+top.schwa:2: f: sized is not defined
+  in (+ sized 1)
+> no help: a function, where a hook is
+top.schwa:2: sized is not a hook: nothing declares it
+> of several, the one that can stand there
+top.schwa:2: f: sized is not defined: (HERE more) exports it
+  in (+ sized 1)
+> no help: a library of a layer above the one that asks
+lib.schwa:2: sized is not defined
+  in (sized 1)
+> no help: one that imports the one that asks
+lib.schwa:2: sized is not defined
+  in (sized 1)
+> no help: one that is loaded, and does so by way of another
+lib.schwa:2: f: sized is not defined
+  in (sized 1)
+> no help: a variable of another library's, which can't be set
+top.schwa:2: f: totalz is not defined
+  in (set! totalz 1)
+> a header's export that is near what the file defines
+top.schwa:1: NAME exports thing-cuont, which it neither defines nor imports:
+the nearest name is thing-count
+> and that is near what a macro's use names, which defines another
+top.schwa:1: NAME exports shot, which it neither defines nor imports
+> no help: files whose headers an import would refuse
+top.schwa:2: f: sized is not defined
+  in (sized 1)
+> a layer that no number of the compiler's can be
+lib.schwa:1: a layer is a whole number from 0 up, said once
+> a name that a library beside another one passes on: both have it
+top.schwa:2: f: sized is not defined: (HERE more) exports it, among others
+  in (sized 1)
+> and where the one that defines it is in no folder that is looked in
+top.schwa:2: f: sized is not defined: (HERE more) exports it
+  in (sized 1)
+> no help: a value, which it may not be
+top.schwa:2: f: sized is not defined
+  in (+ sized 1)
+> and one of a macro's making, beside one that is written out
+top.schwa:2: f: sized is not defined: (HERE more) exports it, among others
+  in (+ sized 1)
+> data that a library exports, of which the size is asked
+top.schwa:2: f: sized is not defined: (HERE other) exports it
+  in (size-of sized)
+> what a library that is imported has, and doesn't export
+top.schwa:2: f: sized is not defined: LIB has it, and doesn't export it
+  in (sized 1)
+> and with another beside it, which does
+top.schwa:2: f: sized is not defined: (HERE other) exports it
+  in (sized 1)
+> no help: what it has can't stand there
+top.schwa:2: f: sized is not defined
+  in (sized 1)
+> what an import with a prefix gives by another name
+top.schwa:2: f: sized is not defined: the nearest name is l:sized
+  in (sized 1)
+> a pipe that is named as a file of schwa's is
+top.schwa:2: f: sized is not defined: (HERE other) exports it
+  in (sized 1)
+> more ways through the imports than there is time to follow
+lib.schwa:2: f: sized is not defined: (HERE a39) exports it
+  in (sized)
+> an uninterruptible library's function that calls what can be stopped
+lib.schwa:5: says: LIB is uninterruptible, and calls long of (HERE other),
+which isn't
+  in (long n)
+> but what is written out in it is its own code
+taken
+> nor one that is a value
+lib.schwa:5: twice: LIB is uninterruptible, and calls a function that is a
+value, which may be one that can be stopped
+  in (turn t (turn t n))
+> nor by a table
+lib.schwa:6: once: LIB is uninterruptible, and calls a function that is a
+value, which may be one that can be stopped
+  in (call_indirect turns turn 0 n)
+> nor by a reference
+lib.schwa:6: once: LIB is uninterruptible, and calls a function that is a
+value, which may be one that can be stopped
+  in (call_ref turn (ref.func turn same) n)
+> an inline function of one has no loop
+top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
+uninterruptible
+  in (loop continue (inc! n) (when (> n 100) (return n)) (br continue))
+  in (block break (loop continue (inc! n) (when (> n 100) (return n)) (br
+continue)))
+> nor one that is for any type
+top.schwa:4: f: with-it is inline and has a loop, which can be stopped: LIB is
+uninterruptible
+  in (loop continue (if (< n 100) (then (inc! n) (br continue))))
+  in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
+> nor does it go round by calling itself last
+top.schwa:3: f: with-it is inline and has a loop, which can be stopped: LIB is
+uninterruptible
+  in (return_call with-it (+ n 1))
+  in (if (< n 100) (return_call with-it (+ n 1)) n)
+> but two that call each other last have no loop
+taken
+> and one with a loop is not written out where it can be stopped
+top.schwa:3: f: up is written out and has a loop, which can be stopped: LIB is
+uninterruptible
+  in (loop continue (if (< n 100) (then (inc! n) (br continue))))
+  in (block break (loop continue (if (< n 100) (then (inc! n) (br continue)))))
+> its hook is given its body by a library that says the word too
+top.schwa:3: filled is a hook of LIB, which is uninterruptible, and NAME isn't
+> as here
+taken
+> nor does it call another library's hook: that may get another body
+lib.schwa:4: fills: LIB is uninterruptible, and calls filled of (HERE other),
+which isn't
+  in (filled n)
+> only a library is uninterruptible
+top.schwa:1: (uninterruptible) is no part of a module's header
+> and the word has nothing after it
+lib.schwa:1: (uninterruptible 3) is no part of a library's header

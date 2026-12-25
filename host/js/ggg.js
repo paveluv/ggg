@@ -32,7 +32,8 @@
 // side, which the place makes where its sound device is. This thread
 // sends that one what the module says is to be heard.
 
-import { importsOf, stringAt, threadGroups, why } from './ggg-thread.js';
+import { importsOf, raiseStop, stringAt, threadGroups, why }
+  from './ggg-thread.js';
 import { args as argsOf, files as filesOf } from './ggg-file.js';
 import { Net, netGroups } from './ggg-net.js';
 import { ATLAS_SIZE, fonts } from './ggg-font.js';
@@ -71,8 +72,9 @@ export const SHADING_WGSL = 1;
 //                      is due
 //   listen(to)         has what happens told from here on: to.resized();
 //                      to.pointer(what, x, y, button); to.key(code,
-//                      held) and to.keyUp, the keys by their codes
-//                      (ggg/shell.schwa); to.wheel(dx, dy), in pixels;
+//                      held, when, again) and to.keyUp, the keys by
+//                      their codes (ggg/shell.schwa), and whether one
+//                      is held down and repeats; to.wheel(dx, dy), in pixels;
 //                      to.paste(text); to.woke(), when a key or a
 //                      button goes down; to.hidden(is), when the place
 //                      is no longer seen, or is again. And asks
@@ -93,11 +95,12 @@ export const SHADING_WGSL = 1;
 //                      another number whenever what was drawn on it is
 //                      gone, and `texture()`; if it has any
 //   open(name)         leaves for another app
-//   sound(bytes, { stopped, log })
+//   sound(bytes, { stopped, log, why })
 //                      the sound side of a module that is heard, made
 //                      of its bytes: say(records), wake(), hide(is);
-//                      or of a session, with bytes null: the place
-//                      makes it of the session's pieces itself
+//                      `why` says why it stopped, of an error. Or of a
+//                      session, with bytes null: the place makes it of
+//                      the session's pieces itself
 //   picture(url)       an image file: its width and height, and
 //                      onto(device, texture), which puts its pixels on
 //                      a texture of that size, premultiplied
@@ -1982,6 +1985,7 @@ export async function boot(place, from, options = {}) {
   const sound = (bytes || options.session) && place.sound?.(bytes, {
     stopped: (reason) => console.error(`ggg: ${reason}`),
     log: (text) => console.log(new TextDecoder().decode(text)),
+    why,
   });
 
   // the module's shader, in the language that this host's GPU takes
@@ -2366,11 +2370,14 @@ export async function boot(place, from, options = {}) {
         });
       },
       pointer: (...what) => send({ call: 'pointer', args: what }),
-      key(key, held) {
+      key(key, held, again) {
         // where what runs can't be made to wait while its app sees to
-        // the keys, Escape and Control-G stop it from here: bit 1
-        if (stops && (key === 27 || (key === 103 && (held & 10)))) {
-          for (const word of words) Atomics.or(word, 0, 1);
+        // the keys, Escape and Control-G stop it from here: bit 1.
+        // Elsewhere bit 16 only says that such a key was pressed. Where
+        // one is pressed and what runs hasn't looked since the last, it
+        // is stopped at once
+        if (key === 27 || (key === 103 && (held & 10))) {
+          for (const word of words) raiseStop(word, stops ? 1 : 16, again);
         }
         send({ call: 'key', args: [key, held] });
       },
@@ -2400,8 +2407,8 @@ export async function boot(place, from, options = {}) {
       app.pointer(what, x, y, button);
       told(when);
     },
-    key(key, held, when) {
-      app.key(key, held);
+    key(key, held, when, again) {
+      app.key(key, held, again);
       told(when);
     },
     keyUp(key, held, when) {

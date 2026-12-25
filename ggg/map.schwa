@@ -26,7 +26,7 @@
 ;;; had gone past it, so no slot is left to stand for one that is gone.
 
 (library (ggg map)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg heap))
   (export map map-free! map-put! map-get map-has? map-remove!
           map-count map-next map-key-at map-value-at
@@ -94,34 +94,47 @@
   (let ([h (* key #x9e3779b1)])
     (bit-xor h (shr-u h 15))))
 
-;; Returns the slot that holds key, or the free one where it would go.
+;; Returns the slot that holds key, or the free one where it would go. A
+;; map that was freed stops the module here, if it is built with checks
+;; (heap.schwa): its room would be no power of two, and the search might
+;; have no end.
 (func (map-find [m (@ (map V))] [key i32]) -> (@ map-slot)
   (any V)
+  (when (built-for? checks) (must-be-set (map.room m)))
   (let ([slots (map.slots m)]
         [mask (- (map.room m) 1)]
         [i (bit-and (map-hash key) mask)])
     (forever
+      ;; two tests, the likelier first. In one, with or, both would be
+      ;; worked out each time, and finding a key would take longer
       (let ([slot (+ slots i)])
-        (when (one-of (map-slot.key slot) key map-none)
-          (return slot)))
+        (when (= (map-slot.key slot) key) (return slot))
+        (when (= (map-slot.key slot) map-none) (return slot)))
       (set! i (bit-and (+ i 1) mask)))))
 
 ;; A slot as the eight bytes that it is: its key and its value, moved
 ;; as one.
 (macro (slot-word slot) (i64.load ((@ i64) slot)))
 
-;; Moves the map to a table of twice the slots.
+;; Moves the map to a table of twice the slots. A module that is
+;; interruptible may be called again after it stopped, and the stack may
+;; run out wherever a function is called: there none is called from where
+;; the map has the new table to where that has every key, but for those of
+;; a build with checks, which need less of the stack than what came before.
 (func (map-grow [m (@ (map V))])
   (any V)
   (let ([old (map.slots m)]
         [old-room (map.room m)])
+    (set! (map.slots m) (map-slots-new (map.who m) (shl old-room 1)))
     (set! (map.room m) (shl old-room 1))
-    (set! (map.slots m) (map-slots-new (map.who m) (map.room m)))
     (for (i 0 old-room)
       (let ([from (+ old i)]
             [key (map-slot.key from)])
         (when (!= key map-none)
-          (set! (slot-word (map-find m key)) (slot-word from)))))
+          (set! (slot-word (if (interruptible?)
+                               (inline map-find m key)
+                               (map-find m key)))
+                (slot-word from)))))
     (mem-free (map.who m) (i32 old) (shl old-room 3))))
 
 ;;; A map to whole numbers is put to and got from by the numbers
@@ -158,6 +171,7 @@
   (any V)
   (when (= key map-none)
     (set! (map.has-none m) 0)
+    (when (built-for? checks) (value-unset! (place-of (map.none-value m))))
     (return))
   (let ([mask (- (map.room m) 1)]
         [gap (map-find m key)])
@@ -173,11 +187,19 @@
               [after (map-slot.key slot)])
           (when (= after map-none)
             (set! (map-slot.key (map-slot-at m i)) map-none)
+            (when (built-for? checks)
+              (value-unset! (place-of (map-slot.value (map-slot-at m i)))))
             (return))
           (let ([home (bit-and (map-hash after) mask)])
             (when (>=u (bit-and (- j home) mask) (bit-and (- j i) mask))
               (set! (slot-word (map-slot-at m i)) (slot-word slot))
               (set! i j))))))))
+
+;; With checks (heap.schwa), the value of a key that was taken out is as
+;; memory that was freed: a place that was kept of it reads no old value,
+;; if no other key's was moved there.
+(func (value-unset! [at (@ i32)])
+  (mem-unset! ((@ u8) at) (size-of i32)))
 
 ;; A free slot has the value of what was in it last: this clears those.
 (func (map-tidy! [m (@ (map V))])
@@ -189,11 +211,13 @@
 
 (func (map-count [m (@ (map V))]) -> i32
   (any V)
+  (when (built-for? checks) (must-be-set (map.count m)))
   (+ (map.count m) (map.has-none m)))
 
 ;; Returns the first place at or after i that holds a key, or -1.
 (func (map-next [m (@ (map V))] [i i32]) -> i32
   (any V)
+  (when (built-for? checks) (must-be-set (map.room m)))
   (while (<u i (map.room m))
     (when (!= (map-slot.key (map-slot-at m i)) map-none) (return i))
     (inc! i))
@@ -256,4 +280,10 @@
   (if-some (at (map-at m key))
     (then (^ at))
     (else other)))
-(macro (map-set! m key value) (set! (^ (map-place! m key)) value))
+;; The value is worked out first, for it may put a key in the map itself,
+;; which moves the slots.
+(macro map-set!
+  [(map-set! m key 'none) (set! (^ (map-place! m key)) none)]
+  [(map-set! m key value)
+   (let ([it value])
+     (set! (^ (map-place! m key)) it))])

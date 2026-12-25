@@ -4,7 +4,7 @@
 ;;; farthest.
 
 (module (tests matrix)
-  (import (ggg base) (ggg math) (ggg matrix)))
+  (import (ggg heap) (ggg base) (ggg math) (ggg matrix)))
 
 (buffer m matrix 1)
 (buffer n matrix 1)
@@ -80,3 +80,8 @@
   ;; and one to which far is as big as near, four high and eight wide
   (matrix-flat! n 4.0 2.0 1.0 9.0)
   (check (near? (matrix-apply n (f32x4 4.0 2.0 -5.0 1.0)) 1.0 1.0 0.5 1.0)))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

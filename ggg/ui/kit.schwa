@@ -813,6 +813,7 @@
 (var readout-keyed i32 0)               ; a bit for each line with a mark
 
 (func (ui-readout [s (@ str)])
+  (str-must-be-set s)
   (when (< readout-lines readout-lines-most)
     (let ([from (if readout-lines
                     (^ (+ readout-ends (- readout-lines 1)))

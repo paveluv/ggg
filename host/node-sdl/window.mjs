@@ -402,7 +402,7 @@ export async function opened({
   let typing = null;            // a key whose text is yet to come
   const press = (e, code, when) => {
     down.set(e.scancode, code);
-    to?.key(code, mods(e), when);
+    to?.key(code, mods(e), when, e.repeat);
   };
   // the text never came: the key is told by the character it is named
   // for

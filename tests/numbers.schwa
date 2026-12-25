@@ -362,3 +362,8 @@
   (clock-string seconds decimals))
 
 (expose "clock" clock-of)
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

@@ -73,12 +73,23 @@
     if (!game) fail('the game has no window');
     if (foot()) fail("the core's console is shown, and nothing is wrong");
     // opened beside the game, with what was said before; and once,
-    // however often it is asked for before it is there
-    await shot('key:alt+c');
-    await shot('key:alt+c');
+    // however often it is asked for before it is there: so both are
+    // pressed in one turn of the page, since once it is there the keys
+    // would go back to the game
+    for (let k = 0; k < 2; k++) {
+      for (const what of ['keydown', 'keyup']) {
+        document.body.dispatchEvent(new KeyboardEvent(what, {
+          key: 'c', code: 'KeyC', altKey: true, bubbles: true,
+          cancelable: true,
+        }));
+      }
+    }
     await opened('console: fireflies');
     const its = of('console: fireflies');
     if (ggg.keys !== its) fail('the console has not the keys');
+    const consoles = [...ggg.windows.values()].filter(
+      (o) => o.label === 'console: fireflies').length;
+    if (consoles !== 1) fail(`the game has ${consoles} consoles`);
     if (its.element.offsetLeft
         < game.element.offsetLeft + game.element.offsetWidth) {
       fail('the console is over its game');

@@ -1,0 +1,23 @@
+;;; tests/oversized.schwa — an app that asks for textures that no GPU
+;;; makes, which one its window's width says: 600 across, one that is
+;;; too large; 601, one with more levels than its size has; 602, one of
+;;; more memory than there is; and 603, one that every GPU makes. Its
+;;; host must say so and go on running itself, where the GPU's driver
+;;; was asked for it all the same, and crashed (tests/programs.sh).
+
+(module (tests oversized)
+  (import (ggg base) (ggg host) (ggg gpu) (ggg shader) (ggg gfx)
+          (ggg shell)))
+
+(var asked i32 0)
+
+(impl (app-draw [w f32] [h f32])
+  (unless asked
+    (set! asked 1)
+    (drop
+     (case (- (i32 w) 600)
+       [(0) (gpu-texture "rgba8unorm" 100000 100000)]
+       [(1) (gpu-texture-of "rgba8unorm" 64 64 1 9 1 0)]
+       [(2) (gpu-texture-of "rgba32float" 16384 16384 2048 1 1 0)]
+       [else (gpu-texture-of "rgba8unorm" 64 64 1 7 1 0)]))
+    (host-log "asked")))

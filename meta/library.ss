@@ -194,8 +194,8 @@
       d))
   (let ([d (give! name)])
     (unless d
-      (schwa-error "~a exports ~s, which it neither defines nor imports"
-                   (lib-label lib) name))
+      (schwa-error "~a exports ~s, which it neither defines nor imports~a"
+                   (lib-label lib) name (meant name wants-any '())))
     (when (layout-def? d)
       (for-each give! (layout-def-names d)))
     (when (structdef? d)
@@ -224,6 +224,47 @@
                                  (format "~a:~a" (lib-path lib) line)
                                  (lib-path lib)))])
     (define-form! (form-datum x))))
+
+;; Whether a header's clause is of a kind.
+(define (clause? c kind) (and (pair? c) (eq? (car c) kind)))
+
+;; Returns the layer that a header's clauses say, or #f of a module's,
+;; which has none; and refuses clauses that are mistaken.
+(define (header-layer name module? clauses)
+  (let ([layer #f] [exports? #f])
+    (for-each
+     (lambda (c)
+       (cond
+         [(clause? c 'layer)
+          (for-each
+           (lambda (n)
+             ;; a module has none, which is said when every clause is read
+             (unless (or module? (and (not layer) (layer? n)))
+               (schwa-error "a layer is a whole number from 0 up, said \
+                             once"))
+             (set! layer n))
+           (cdr c))]
+         [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
+         [(clause? c 'import) (void)]
+         [(and (equal? c '(uninterruptible)) (not module?)) (void)]
+         [else
+          (schwa-error "~s is no part of a ~a's header" c
+                       (if module? 'module 'library))]))
+     clauses)
+    (cond
+      [module?
+       (when layer
+         (schwa-error "a module's top file has no layer: it is above them \
+                       all"))
+       (when exports?
+         (schwa-error "a module's top file exports nothing: no library \
+                       imports it, and what the host is given, expose \
+                       gives"))]
+      [(not layer)
+       (schwa-error "a library says its layer, (layer n): what has none is \
+                     a module's top file, (module ~s ...)"
+                    name)])
+    layer))
 
 ;; Makes the library named from its forms, the header first, and returns
 ;; it. A file begins (library name ...) if it is one that others
@@ -262,10 +303,8 @@
          [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
                         (make-eq-hashtable) (make-eq-hashtable) '() #f
-                        module?)])
-    ;; whether a clause is of a kind; and what those of a kind hold, all
-    ;; together
-    (define (clause? c kind) (and (pair? c) (eq? (car c) kind)))
+                        module? (and (member '(uninterruptible) clauses) #t))])
+    ;; what the clauses of a kind hold, all together
     (define (clause kind)
       (apply append
              (map cdr (filter (lambda (c) (clause? c kind)) clauses))))
@@ -276,39 +315,7 @@
                   [*cur-fn* #f]
                   [*cur-forms* '()]
                   [*cur-where* where])
-        (let ([said 0] [exports? #f])
-          (for-each
-           (lambda (c)
-             (cond
-               [(clause? c 'layer)
-                (for-each
-                 (lambda (n)
-                   (set! said (+ said 1))
-                   ;; a module has none, which is said when every clause is read
-                   (unless (or module? (and (= said 1) (layer? n)))
-                     (schwa-error "a layer is a whole number from 0 up, \
-                                   said once"))
-                   (lib-layer-set! lib n))
-                 (cdr c))]
-               [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
-               [(clause? c 'import) (void)]
-               [else
-                (schwa-error "~s is no part of a ~a's header" c
-                             (if module? 'module 'library))]))
-           clauses)
-          (cond
-            [module?
-             (when (> said 0)
-               (schwa-error "a module's top file has no layer: it is \
-                             above them all"))
-             (when exports?
-               (schwa-error "a module's top file exports nothing: no \
-                             library imports it, and what the host is \
-                             given, expose gives"))]
-            [(= said 0)
-             (schwa-error "a library says its layer, (layer n): what has \
-                           none is a module's top file, (module ~s ...)"
-                          name)]))
+        (lib-layer-set! lib (header-layer name module? clauses))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         (for-each (lambda (x) (load-form! lib x)) (cdr forms))
         ;; a layout that a field named a place of, and nothing defined
@@ -317,9 +324,11 @@
           (when p
             (set! *promised* (remq p *promised*))
             (fluid-let ([*cur-where* (cdr p)])
-              (schwa-error "(@ ~a): ~a is not defined"
+              (schwa-error "(@ ~a): ~a is not defined~a"
                            (layout-def-name (car p))
-                           (layout-def-name (car p))))))
+                           (layout-def-name (car p))
+                           (meant (layout-def-name (car p)) wants-thing
+                                  '())))))
         (for-each (lambda (n) (export! lib n)) (clause 'export))
         ;; and what its definitions said to export, which a macro that
         ;; writes definitions does of the names it makes

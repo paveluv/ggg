@@ -1037,7 +1037,7 @@
       [busy
        (text-str! status-text "running, ")
        (elapsed! status-text)
-       (text-str! status-text "; Escape or Control-G stops it")]
+       (text-str! status-text "; Escape or Control-G stops it, twice at once")]
       [else (text-str! status-text "ready")])
     (drop (draw-chars pad (+ y 6.0) (text-start status-text)
                       (text-size status-text)

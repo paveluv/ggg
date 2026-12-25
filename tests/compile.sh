@@ -7,8 +7,10 @@
 # written out, and a let that names a variable again, must be the bytes
 # of the same written by hand (tests/borrowed.mjs); and programs
 # written at random, of numbers and of records in records, must return
-# what they do with nothing borrowed (tests/borrowing.mjs); and data
-# that is placed side by side must be one piece of the module's
+# what they do with nothing borrowed (tests/borrowing.mjs); and in
+# others, a place must be of the kind that its type says, however its
+# variable is named and set (tests/narrowing.mjs); and data that is
+# placed side by side must be one piece of the module's
 # (tests/joined.mjs); and a field of a record in a record must be one
 # load or store, and so where a call that is written out was given the
 # record (tests/fields.mjs); and a buffer's thing by a count must be read
@@ -16,11 +18,14 @@
 # offset (tests/offsets.mjs); and an operator of two constants of a type
 # must be the constant that the engine would work out, and a number
 # given to a function that is written out a constant there, where the
-# body never sets it (tests/known.mjs). Every program of the tree must
-# be the same built by both, too: the apps, the games and the tests,
-# each a module's top file. Then it builds itself: that must be the
-# module that Chez's made of it, and built by itself it must build
-# itself the same again.
+# body never sets it (tests/known.mjs); and what a function's code can
+# do without must not be in it, and it must return what it should all
+# the same, as must functions written at random (tests/trimmed.mjs).
+# Every program of the tree must be the same built by both, too: the
+# apps, the games and the tests, each a module's top file. Then it
+# builds itself: that must be the module that Chez's made of it, and
+# built by itself it must build itself the same again; and so it must
+# where its heap is past 2 GB of memory (tests/high.mjs).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -54,6 +59,10 @@ echo "the compiler in schwa builds $files files as Chez's does, to the byte"
 node tests/borrowed.mjs out/compile-borrowed.wasm
 node tests/borrowing.mjs
 
+# and programs written at random of a family's places: each is of the
+# kind that its type says, or the program is refused
+node tests/narrowing.mjs
+
 # and of two more, their data: what is placed side by side is one piece
 node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm
 
@@ -66,6 +75,10 @@ node tests/offsets.mjs out/compile-offsets.wasm
 
 # and of one more, constants of a type: worked out as the engine would
 node tests/known.mjs out/compile-known.wasm
+
+# and of one more, code in fewer instructions than its forms: and and or
+# with no jump, compares with 0, variables that are not needed
+node tests/trimmed.mjs out/compile-trimmed.wasm
 
 # and of one more, imports with a prefix: what they bring does what it
 # does under its own name, and the module's names of the same are its
@@ -118,6 +131,80 @@ done
 echo "and the $programs programs of the tree: its apps, games, \
 desktop and tests, and $alone that are the compiler in schwa's alone"
 
+# and some of them once more built with checks, which both compilers
+# take as one word, by itself or with a + between it and others: what a
+# library asks (built-for? checks) for is then in the module
+for name in units threads heap-checks kept-strings; do
+  case "$name" in
+    units|kept-strings) word=checks ;;
+    threads) word=wasm+checks ;;
+    heap-checks) word=names+checks ;;
+  esac
+  scheme --script meta/build.ss "tests/$name.schwa" "compile-$name" "$word" \
+    > /dev/null
+  node tools/run.mjs out/schwac.wasm "tests/$name.schwa" \
+    out/schwac-out.wasm "$word" > /dev/null
+  if ! cmp -s "out/compile-$name.wasm" out/schwac-out.wasm; then
+    echo "FAIL the compilers build tests/$name.schwa with checks differently:"
+    cmp "out/compile-$name.wasm" out/schwac-out.wasm | head -2
+    exit 1
+  fi
+done
+echo "and built to check themselves, four of the tests are the same by both"
+
+# a word that a compiler doesn't know is refused, and not passed over;
+# and one where the module's name may be is a word all the same
+for word in chekcs wasm+chekcs; do
+  if scheme --script meta/build.ss tests/traps.schwa compile-word "$word" \
+      > /dev/null 2>&1 ||
+     node tools/run.mjs out/schwac.wasm tests/traps.schwa \
+       out/schwac-out.wasm "$word" > /dev/null; then
+    echo "FAIL a module is built for $word, which nobody knows"
+    exit 1
+  fi
+done
+scheme --script meta/build.ss tests/threads.schwa wasm+checks > /dev/null
+if ! cmp -s out/threads.wasm out/compile-threads.wasm; then
+  echo "FAIL Chez: a build with checks and no name for the module"
+  exit 1
+fi
+# and so by ./build: FOR's words hold for a module as text, and a word
+# after an app's name is refused
+FOR=wgsl+checks ./build wat beeps > /dev/null
+if ! grep -q block-freed-twice out/beeps.wat ||
+   ./build beeps checks > /dev/null 2>&1; then
+  echo "FAIL ./build passes over a word that a module is built for"
+  exit 1
+fi
+# and so is one that is said as an option of ./build program is, and
+# checks for what makes no module of the caller's, or for what is kept
+# or weighed: demo/ is left as it was
+if scheme --script meta/build.ss tests/traps.schwa --checks \
+     > /dev/null 2>&1; then
+  echo "FAIL Chez: --checks is asked for, and nothing has it or says so"
+  exit 1
+fi
+for what in schwac-native demo measure; do
+  if FOR=wgsl+checks ./build $what > /dev/null 2>&1; then
+    echo "FAIL ./build $what is asked for checks, and does not say no"
+    exit 1
+  fi
+done
+if grep -aq block-freed-twice demo/*.wasm; then
+  echo "FAIL demo/ has a module that was built with checks"
+  exit 1
+fi
+# FOR with no language in it leaves an app's shaders as they are
+FOR=wgsl+checks ./build beeps > /dev/null
+mv out/beeps.wasm out/compile-beeps.wasm
+FOR=checks ./build beeps > /dev/null
+if ! cmp -s out/beeps.wasm out/compile-beeps.wasm; then
+  echo "FAIL FOR=checks ./build beeps is not what FOR=wgsl+checks makes"
+  exit 1
+fi
+./build beeps > /dev/null
+echo "and a word that nobody knows is refused"
+
 by_schwa schwa/schwac.schwa out/schwac-self.wasm
 if ! cmp -s out/schwac.wasm out/schwac-self.wasm; then
   echo "FAIL the compiler in schwa doesn't build itself as Chez builds it:"
@@ -131,6 +218,7 @@ if ! cmp -s out/schwac-self.wasm out/schwac-self2.wasm; then
   exit 1
 fi
 echo "and it builds itself as Chez builds it; built by itself, the same again"
+node tests/high.mjs
 
 # and a project in a folder of its own, built from there: a library is
 # looked for in the working folder, and then in each that --lib says,
@@ -157,6 +245,16 @@ if [ "$status" != 34 ]; then
   echo "FAIL a project elsewhere, built, returns $status and not 34"
   exit 1
 fi
+cd tests/fixtures/elsewhere
+said="$(node ../../../tools/run.mjs ../../../out/schwac.wasm --lib ../../.. \
+  film/clips.schwa ../../../out/elsewhere.wasm)" || true
+cd ../../..
+want="film/clips.schwa:9: main: clip-stop is not defined
+  in (clip-stop (clipped))"
+if [ "$said" != "$want" ]; then
+  echo "FAIL of a library that hides the stack's, the compiler says: $said"
+  exit 1
+fi
 echo "and a project elsewhere, of its own files and the stack's (--lib)"
 
 # and a file of several mistakes: the compiler in schwa goes on after
@@ -178,6 +276,36 @@ for name in several cascade; do
     exit 1
   fi
 done
+# and a parameter that is set by a macro that stands for it is found as
+# the call is written out, which is then done again: once for each, and
+# not for each time that the call it is in is done again, or 12 deep in
+# one another, of 4 parameters each, they are more than memory holds
+{
+  echo '(module (out deep))'
+  echo '(macro (itself v) v)'
+  echo '(func inline (f0 [a i32] [b i32] [c i32] [d i32]) -> i32 a)'
+  for i in $(seq 1 12); do
+    echo "(func inline (f$i [a i32] [b i32] [c i32] [d i32]) -> i32"
+    echo "  (let ([under (f$((i - 1)) 1 2 3 4)])"
+    for v in a b c d; do echo "    (set! (itself $v) (+ $v 1))"; done
+    echo "    (+ a under)))"
+  done
+  echo '(func (main) -> i32 (f12 1 2 3 4))'
+  echo '(expose "main" main)'
+} > out/deep.schwa
+by_schwa out/deep.schwa out/deep-schwa.wasm
+scheme --script meta/build.ss out/deep.schwa deep > /dev/null
+if ! cmp -s out/deep.wasm out/deep-schwa.wasm; then
+  echo "FAIL the compilers build out/deep.schwa differently"
+  exit 1
+fi
+if [ "$(wc -c < out/deep.wasm)" -gt 1000 ]; then
+  echo "FAIL out/deep.schwa is $(wc -c < out/deep.wasm) bytes"
+  exit 1
+fi
+echo "and calls 12 deep, whose parameters are found to be set as they are \
+written out, are $(wc -c < out/deep.wasm) bytes, by both"
+
 # and of more than 20 it says the first 20 that it finds, in the order
 # of the file: here the third is found first, by what the host is given
 {

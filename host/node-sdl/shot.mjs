@@ -1,7 +1,7 @@
 // host/node-sdl/shot.mjs - runs an app in a window that is never shown,
 // with nothing heard, and takes a picture of it:
 //
-//   node host/node-sdl/shot.mjs APP [PNG] [options]
+//   node host/node-sdl/shot.mjs APP [PNG] [options] [-- ARGS...]
 //     --ms N        how long to let it run first (1500)
 //     --size WxH    the window, in the units an app is told (960x600)
 //     --scale N     the screen's pixels to one of those (1): the picture
@@ -12,6 +12,7 @@
 //                   which is Alt and the left arrow
 //     --show        the window is shown
 //     --sound       what is heard is heard: a sound device is opened
+//     -- ARGS...    the arguments that the app is run with
 //
 // The steps are told to the window as SDL tells them, so the host's own
 // reading of keys and mouse is what is tried; where the mouse is, is
@@ -28,7 +29,10 @@ import { pathToFileURL } from 'node:url';
 import { createCanvas } from '@napi-rs/canvas';
 import { opened } from './window.mjs';
 
-const args = process.argv.slice(2);
+const all = process.argv.slice(2);
+const apart = all.indexOf('--');
+const args = apart < 0 ? all : all.slice(0, apart);
+const given = apart < 0 ? [] : all.slice(apart + 1);
 const option = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i < 0 ? fallback : args.splice(i, 2)[1];
@@ -57,7 +61,7 @@ const shown = await opened({
   modules: named ? new URL('out/', tree)
     : pathToFileURL(`${dirname(resolve(app))}/`),
   files: tree.href, title: app, width, height, scale, hidden: !show,
-  mute: !sound,
+  mute: !sound, args: given,
 });
 const { window } = shown;
 const wait = (time) => new Promise((done) => setTimeout(done, time));

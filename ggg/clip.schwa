@@ -85,7 +85,10 @@
 (func (clip-new [who (@? arena)] [frames i32] [rate i32] [sides i32]
                 [kind i32])
   -> (@ clip)
-  (let ([bytes (+ (size-of clip) (* frames (clip-frame-bytes sides kind)))]
+  (let ([all (+ (* (i64-u frames) (i64 (clip-frame-bytes sides kind)))
+                (size-of clip))]
+        ;; seven hours of a recording are more than 4 GB
+        [bytes (if (i32 (shr-u all 32)) (memory-used-up) (i32 all))]
         [c ((@ clip) (mem-alloc who bytes))])
     (memory.fill c 0 bytes)
     (clip-init! c ((@ u8) (+ (i32 c) (size-of clip))) frames rate sides

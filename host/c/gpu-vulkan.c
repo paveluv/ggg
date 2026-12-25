@@ -279,8 +279,8 @@ VkImageAspectFlags vk_aspects(VkFormat format) {
 
 // Memory of a kind: of the card's own first, where it has that kind
 // there, since what the GPU reads from elsewhere it reads slowly.
-bool vk_memory(VkMemoryRequirements needs, VkMemoryPropertyFlags how,
-               VkDeviceMemory *made) {
+static bool vk_memory(VkMemoryRequirements needs, VkMemoryPropertyFlags how,
+                      VkDeviceMemory *made) {
   for (int near = 1; near >= 0; near--) {
     VkMemoryPropertyFlags wanted = how
       | (near ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0);
@@ -296,6 +296,56 @@ bool vk_memory(VkMemoryRequirements needs, VkMemoryPropertyFlags how,
       }
     }
   }
+  return false;
+}
+
+// Whether the GPU makes images as one is described: of its format for
+// its uses, as large, of as many layers, levels and samples. What it is
+// asked for past that it may do anything with, and a driver may crash.
+static bool vk_takes(const VkImageCreateInfo *as) {
+  VkImageFormatProperties most;
+  if (vkGetPhysicalDeviceImageFormatProperties(
+        vk_physical, as->format, as->imageType, as->tiling, as->usage,
+        as->flags, &most) != VK_SUCCESS
+      || as->extent.width > most.maxExtent.width
+      || as->extent.height > most.maxExtent.height
+      || as->extent.depth > most.maxExtent.depth) return false;
+  // a level for each time that the longest side halves, down to one texel
+  uint32_t longest = as->extent.width > as->extent.height
+    ? as->extent.width : as->extent.height;
+  if (as->extent.depth > longest) longest = as->extent.depth;
+  uint32_t levels = 1;
+  while (longest >> levels) levels++;
+  return as->arrayLayers <= most.maxArrayLayers
+    && as->mipLevels <= most.maxMipLevels && as->mipLevels <= levels
+    && !(as->samples & (as->samples - 1))
+    && (as->samples & most.sampleCounts);
+}
+
+// An image, and memory of the card's for it; or nothing, if the GPU
+// makes none such, or has no room for it. `why` says which.
+bool vk_image(const VkImageCreateInfo *as, VkImage *image,
+              VkDeviceMemory *memory, const char **why) {
+  *image = VK_NULL_HANDLE;
+  *memory = VK_NULL_HANDLE;
+  *why = "makes no";
+  if (!vk_takes(as)) return false;
+  if (vkCreateImage(vk_device, as, NULL, image) != VK_SUCCESS) {
+    *image = VK_NULL_HANDLE;
+    return false;
+  }
+  VkMemoryRequirements needs;
+  vkGetImageMemoryRequirements(vk_device, *image, &needs);
+  if (vk_memory(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memory)) {
+    if (vkBindImageMemory(vk_device, *image, *memory, 0) == VK_SUCCESS) {
+      return true;
+    }
+    vkFreeMemory(vk_device, *memory, NULL);
+  }
+  vkDestroyImage(vk_device, *image, NULL);
+  *image = VK_NULL_HANDLE;
+  *memory = VK_NULL_HANDLE;
+  *why = "has no room for a";
   return false;
 }
 
@@ -1570,7 +1620,7 @@ static struct {
 
 #define FRAME_DEPTH VK_FORMAT_D32_SFLOAT
 
-static void attachment(uint32_t w, uint32_t h, VkFormat kind, uint32_t samples,
+static bool attachment(uint32_t w, uint32_t h, VkFormat kind, uint32_t samples,
                        VkImageUsageFlags usage, VkImage *image,
                        VkDeviceMemory *memory, VkImageView *view) {
   VkImageCreateInfo of = {
@@ -1580,18 +1630,16 @@ static void attachment(uint32_t w, uint32_t h, VkFormat kind, uint32_t samples,
     .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
-  vkCreateImage(vk_device, &of, NULL, image);
-  VkMemoryRequirements needs;
-  vkGetImageMemoryRequirements(vk_device, *image, &needs);
-  vk_memory(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memory);
-  vkBindImageMemory(vk_device, *image, *memory, 0);
+  const char *why;
+  if (!vk_image(&of, image, memory, &why)) return false;
   *view = vk_view(*image, kind, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1,
                   vk_aspects(kind));
+  return true;
 }
 
-static void beside_of(uint32_t w, uint32_t h) {
+static bool beside_of(uint32_t w, uint32_t h) {
   if (beside.w == w && beside.h == h && beside.samples == gpu_framing.samples
-      && beside.depth == gpu_framing.depth) return;
+      && beside.depth == gpu_framing.depth) return true;
   if (beside.several) {
     vkDestroyImageView(vk_device, beside.several_as, NULL);
     vkDestroyImage(vk_device, beside.several, NULL);
@@ -1607,16 +1655,20 @@ static void beside_of(uint32_t w, uint32_t h) {
   beside.h = h;
   beside.samples = gpu_framing.samples;
   beside.depth = gpu_framing.depth;
-  if (beside.samples > 1) {
-    attachment(w, h, vk_format, beside.samples,
-               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &beside.several,
-               &beside.several_in, &beside.several_as);
+  if ((beside.samples > 1
+       && !attachment(w, h, vk_format, beside.samples,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &beside.several,
+                      &beside.several_in, &beside.several_as))
+      || (beside.depth
+          && !attachment(w, h, FRAME_DEPTH, beside.samples,
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                         &beside.depths, &beside.depths_in,
+                         &beside.depths_as))) {
+    beside.w = 0;               // asked again at the next frame
+    gpu_fail("the GPU has no room for a frame's %s", "samples and depths");
+    return false;
   }
-  if (beside.depth) {
-    attachment(w, h, FRAME_DEPTH, beside.samples,
-               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &beside.depths,
-               &beside.depths_in, &beside.depths_as);
-  }
+  return true;
 }
 
 // Who waits for the next frame's pixels, as RGBA bytes, row after row.
@@ -1725,9 +1777,9 @@ bool gpu_sheets(Sheet *sheets, int nsheets, uint32_t clear) {
   if (!gpu_ready()) return false;
   uint64_t drawing = SDL_GetTicksNS();
   uint32_t index = taken_index;
-  taken = false;
   uint32_t tw = width, th = height;
-  beside_of(tw, th);
+  if (!beside_of(tw, th)) return false;
+  taken = false;
   VkFormat held = gpu_framing.depth ? FRAME_DEPTH : VK_FORMAT_UNDEFINED;
   // what the layers have that is new goes to the GPU first
   uint32_t count = 0;

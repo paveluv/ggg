@@ -58,7 +58,7 @@
 ;;; The bound each function is held to here is its worst as
 ;;; tools/ulps.mjs measured it, over 20,000 numbers or more of each,
 ;;; rounded up; atan and atan2 by more, as numbers whose ratio is near
-;;; 7/64 measured 0.67 (SCHWA.md, Numbers).
+;;; 7/64 measured 0.67.
 
 (test angles
   (check (< (worst-of-one sin-f64 sin-at sin-rows) 0.8))

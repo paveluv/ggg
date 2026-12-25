@@ -13,9 +13,13 @@
 // A trap leaves the module's code by a jump to where it was called
 // from (wasm-rt's own way), and is a trap as wasmtime has one, with
 // what it was in words. The host stops the module by giving back a trap
-// from a function of its own: that is jumped out by, the same way.
+// from a function of its own: that is jumped out by, the same way. In a
+// program that is built with checks, a trap says its functions too, as
+// an engine's does; in another, nothing for that is there.
 
+#define _GNU_SOURCE                     // for what frames.h asks
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,8 +28,41 @@
 #include "wasm-rt-impl.h"
 #include "wasmtime.h"
 
+// ./build has wasm-rt call ggg_trapped where the module's code traps, if
+// it is built with checks: it takes the return addresses, and jumps to
+// where the thread called into the module. Otherwise wasm-rt jumps
+// there itself, by a place of its own.
+#ifdef WASM_RT_TRAP_HANDLER
+#include "../frames.h"
+
+static _Thread_local wasm_rt_jmp_buf caught;
+static _Thread_local Frames at_trap;
+
+void ggg_trapped(wasm_rt_trap_t code) {
+  frames_take(&at_trap);
+  WASM_RT_LONGJMP(caught, code);
+}
+
+// A trap by a page that nobody may touch comes in the system's signal, on
+// a stack of its own, which is to have room to walk the other.
+static void room_for_traps(void) {
+  static const size_t room = 1 << 16;
+  stack_t stack = { .ss_sp = malloc(room), .ss_size = room };
+  if (stack.ss_sp) sigaltstack(&stack, NULL);
+}
+
+#else
+#define caught g_wasm_rt_jmp_buf
+#define room_for_traps()
+#endif
+
 struct wasmtime_error { char *message; };
-struct wasm_trap_t { char *message; };
+struct wasm_trap_t {
+  char *message;
+#ifdef WASM_RT_TRAP_HANDLER
+  Frames frames;
+#endif
+};
 
 // What is to be freed with a store: each thing, and what frees it.
 struct wasmtime_store {
@@ -86,9 +123,27 @@ void wasmtime_error_delete(wasmtime_error_t *error) {
 }
 
 wasm_trap_t *wasmtime_trap_new(const char *message, size_t length) {
-  wasm_trap_t *trap = malloc(sizeof *trap);
+  wasm_trap_t *trap = calloc(1, sizeof *trap);
   trap->message = copied(message, length);
   return trap;
+}
+
+void native_trap_functions(const wasm_trap_t *trap, char *why, size_t size) {
+#ifdef WASM_RT_TRAP_HANDLER
+  char *said = NULL;
+  size_t length = 0, used = strlen(why);
+  FILE *to = open_memstream(&said, &length);
+  if (!to) return;
+  frames_say(&trap->frames, "w2c_app_", to);
+  fclose(to);
+  // "  in a < b", and a line's end
+  if (length > 3) {
+    snprintf(why + used, size - used, ", %.*s", (int)length - 3, said + 2);
+  }
+  free(said);
+#else
+  (void)trap, (void)why, (void)size;
+#endif
 }
 
 void wasm_trap_message(const wasm_trap_t *trap, wasm_byte_vec_t *said) {
@@ -116,6 +171,7 @@ static void here(void) {
   if (ready) return;
   if (!wasm_rt_is_initialized()) wasm_rt_init();
   else wasm_rt_init_thread();
+  room_for_traps();
   ready = true;
 }
 
@@ -297,13 +353,16 @@ wasm_functype_t *wasmtime_func_type(const wasmtime_context_t *context,
 static _Thread_local wasm_trap_t *raised;
 
 static wasm_trap_t *trapped(wasm_rt_trap_t code) {
-  if (raised) {
-    wasm_trap_t *trap = raised;
-    raised = NULL;
-    return trap;
+  wasm_trap_t *trap = raised;
+  raised = NULL;
+  if (!trap) {
+    const char *what = wasm_rt_strerror(code);
+    trap = wasmtime_trap_new(what, strlen(what));
   }
-  const char *what = wasm_rt_strerror(code);
-  return wasmtime_trap_new(what, strlen(what));
+#ifdef WASM_RT_TRAP_HANDLER
+  trap->frames = at_trap;
+#endif
+  return trap;
 }
 
 void native_imported(void *given, uint32_t import, const wasmtime_val_t *a,
@@ -335,10 +394,12 @@ void *native_memory(void *given, uint32_t import) {
 // meanwhile, and the first's is as it was once it is back.
 #define GUARDED(code, does)                             \
   do {                                                  \
-    wasm_rt_jmp_buf outer = g_wasm_rt_jmp_buf;          \
-    code = wasm_rt_impl_try();                          \
+    wasm_rt_jmp_buf outer = caught;                     \
+    WASM_RT_SAVE_STACK_DEPTH();                         \
+    wasm_rt_set_unwind_target(&caught);                 \
+    code = WASM_RT_SETJMP(caught);                      \
     if (code == WASM_RT_TRAP_NONE) { does; }            \
-    g_wasm_rt_jmp_buf = outer;                          \
+    caught = outer;                                     \
   } while (0)
 
 wasmtime_error_t *wasmtime_func_call(wasmtime_context_t *context,

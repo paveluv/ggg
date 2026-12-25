@@ -309,6 +309,15 @@ Object.assign(tests, {
     }
     return [];
   },
+  // what is made of numbers alone, which the host's compiler takes
+  async known(code, shader) {
+    const out = bufferOf(1024);
+    compute(code, shader, { out }, 16, 1);
+    const words = new Int32Array(await read(out, 256));
+    const want = [-(2 ** 31), -56, -2, 3];
+    const k = words.findIndex((w, at) => w !== want[at & 3]);
+    return k < 0 ? [] : [`the word ${k} is ${words[k]}, not ${want[k & 3]}`];
+  },
   // memories gone to by places, of their words and of records
   async reached(code, shader) {
     const out = bufferOf(1024);

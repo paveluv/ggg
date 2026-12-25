@@ -135,12 +135,134 @@
     (inc! n)
     (* n n)))
 
+;; a case reads it for each of its clauses, and each reads the variable
+(func inline (counted-case [n i32]) -> i32
+  (inc! n)
+  (case n [(5) 1] [(6) 2] [else 3]))
+
+(func (counted-case-from-five) -> i32
+  (counted-case 5))
+
+(func (counted-case-from-five-by-hand) -> i32
+  (let ([n 5])
+    (inc! n)
+    (case n [(5) 1] [(6) 2] [else 3])))
+
+;; and so is one that the body sets by a macro that stands for it
+(macro (itself x) x)
+(func inline (recounted [n i32]) -> i32
+  (set! (itself n) (+ n 1))
+  (* n n))
+
+(func (recounted-from-five) -> i32
+  (recounted 5))
+
+(func (recounted-from-five-by-hand) -> i32
+  (let ([n 5])
+    (inc! n)
+    (* n n)))
+
+;; or by the name that a form gave it
+(layout link [next (@? link)] [weight i32])
+(buffer links link 3)
+
+(func inline (heavier [l (@? link)]) -> i32
+  (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 0)))
+
+(func (heavier-than-none) -> i32
+  (heavier none))
+
+(func (heavier-than-none-by-hand) -> i32
+  (let ([l (@? link)])
+    (set! l none)
+    (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 0))))
+
+;; but not where a test that is known leaves the set out
+(func inline (heavier-if-one [l (@? link)]) -> i32
+  (if (= l none)
+      0
+      (if-some (at l) (then (set! at (+ links 2)) (link.weight l)) (else 1))))
+
+(func (heavier-if-none) -> i32
+  (heavier-if-one none))
+
+(func (heavier-if-none-by-hand) -> i32
+  0)
+
+;; nor where the name that is set is another variable's by then
+(func inline (weighed [l (@? link)] [n i32]) -> i32
+  (if (= l none)
+      n
+      (if-some (k l)
+        (then
+          (let ([sum (link.weight k)])
+            (for (k 0 n) (inc! sum k))
+            sum))
+        (else 0))))
+
+(func (weighed-none [n i32]) -> i32
+  (weighed none n))
+
+(func (weighed-none-by-hand [n i32]) -> i32
+  n)
+
 ;; and so is each of one that calls itself last, which goes round
 (func inline (summed-down [n i32] [sum i32]) -> i32
   (if (= n 0) sum (summed-down (- n 1) (+ sum n))))
 
 (func (summed-to-four) -> i32
   (summed-down 4 0))
+
+;; what the module is built for is asked by a macro too, of the name that
+;; is written in it: here what only a build with checks does
+(macro (when-checked e ...)
+  (when (built-for? checks) e ...))
+
+(func (left-as-it-is [n i32]) -> i32
+  (when-checked (set! n (never-called)))
+  n)
+
+(func (left-as-it-is-by-hand [n i32]) -> i32
+  n)
+
+;; what comes after a number that settles an and or an or is not in the
+;; module, as an if's branch that is never taken is not: it has no
+;; function never-called, and no variable that only this would set
+(var calls i32 0)
+
+(func (never-called) -> i32
+  (inc! calls)
+  calls)
+
+(func (settled [a i32]) -> i32
+  (if (or (and 0 (never-called)) (and a (or 1 (never-called)))) 3 4))
+
+(func (settled-by-hand [a i32]) -> i32
+  (if (and a 1) 3 4))
+
+(expose "left-as-it-is" left-as-it-is)
+(expose "left-as-it-is-by-hand" left-as-it-is-by-hand)
+(expose "settled" settled)
+(expose "settled-by-hand" settled-by-hand)
+;; loops in loops: a `for` is written with its body in four places, and
+;; what the body sets is looked for in one of them. In all, there would
+;; be a million of the innermost to go through, and no memory for them
+(func inline (rounds [n i32]) -> i32
+  (let ([count 0])
+    (for (a 0 n) (for (b 0 n) (for (c 0 n) (for (d 0 n) (for (e 0 n)
+      (for (f 0 n) (for (g 0 n) (for (h 0 n) (for (i 0 n) (for (j 0 n)
+        (inc! count)))))))))))
+    count))
+
+(func (rounds-of-two) -> i32
+  (rounds 2))
+
+(func (rounds-of-two-by-hand) -> i32
+  (let ([count 0])
+    (for (a 0 2) (for (b 0 2) (for (c 0 2) (for (d 0 2) (for (e 0 2)
+      (for (f 0 2) (for (g 0 2) (for (h 0 2) (for (i 0 2) (for (j 0 2)
+        (inc! count)))))))))))
+    count))
 
 (expose "summed" summed)
 (expose "summed-by-hand" summed-by-hand)
@@ -170,4 +292,16 @@
 (expose "nested-by-hand" nested-by-hand)
 (expose "counted-from-five" counted-from-five)
 (expose "counted-from-five-by-hand" counted-from-five-by-hand)
+(expose "counted-case-from-five" counted-case-from-five)
+(expose "counted-case-from-five-by-hand" counted-case-from-five-by-hand)
 (expose "summed-to-four" summed-to-four)
+(expose "recounted-from-five" recounted-from-five)
+(expose "recounted-from-five-by-hand" recounted-from-five-by-hand)
+(expose "heavier-than-none" heavier-than-none)
+(expose "heavier-than-none-by-hand" heavier-than-none-by-hand)
+(expose "heavier-if-none" heavier-if-none)
+(expose "heavier-if-none-by-hand" heavier-if-none-by-hand)
+(expose "weighed-none" weighed-none)
+(expose "weighed-none-by-hand" weighed-none-by-hand)
+(expose "rounds-of-two" rounds-of-two)
+(expose "rounds-of-two-by-hand" rounds-of-two-by-hand)

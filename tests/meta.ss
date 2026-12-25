@@ -1450,6 +1450,153 @@
   '(struct spot [x f32])
   '(struct other [x f32])
   '(var kept (ref spot) (struct.new other 1.0)))
+;;; A form that tests a variable and names what it found gives the
+;;; variable one name more, of a narrower type: what sets the variable by
+;;; an older name must be right for that one too.
+
+(define (check-names what words . body)
+  (check-user what words '()
+    '(layout def [kind i32] [next (@? def)])
+    '(layout fn (sub def) [params i32])
+    '(layout gvar (sub def) [type i32])
+    '(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+    `(func (f [x (@? def)] [a (@ fn)] [b (@ gvar)])
+       (when-some (y x)
+         (when-is (z fn y) ,@body)))))
+
+(check-names "a variable is set by its older name" #f
+  '(set! x a))
+(check-names "but to what its newest name can be"
+  "x is z here, an (@ fn): what sets it must be one, and this is an \
+   (@ gvar). To set it, test a copy, (let ([copy y]) ...)"
+  '(set! x b))
+(check-names "by a local.tee too" "x is z here"
+  '(drop (local.tee x b)))
+(check-names "and where several are set" "x is z here"
+  '(set! (values x a) (values b a)))
+(check-names "and by a jump back to a loop in the form" "x is z here"
+  '(loop again (br again x b)))
+(check-names "a name that a let hides is not in what is said"
+  "x is an (@ fn) here: what sets it must be one, and this is an (@ gvar). \
+   To set it, test a copy, (let ([copy x]) ...)"
+  '(let ([z 1] [y 2]) (set! x b)))
+(check-names "by the new name it is said as of any variable"
+  "z wants (@ fn), has (@ gvar)"
+  '(set! z b))
+(check-names "a let's variable is another" #f
+  '(let ([w z]) (set! x a) (drop (fn.params w))))
+(check-names "a copy leaves the older name alone" #f
+  '(let ([w (@ def) z]) (when-is (v fn (begin w)) (set! w b))))
+
+;;; What can't be none is given what it begins as, and is set by nothing
+;;; that is another type: a variable, a field, an element, a place of one.
+(check-names "a place that can't be none begins as something"
+  "w can't be none, and is given no first value: give it one, or say (@? \
+   fn), which begins as none"
+  '(let ([w (@ fn)]) (set! w a)))
+(check-names "one that can be begins as none" #f
+  '(let ([w (@? fn)]) (set! w a)))
+(define (check-places what words . body)
+  (check-user what words '()
+    '(layout fn [params i32])
+    '(struct held [what (@ fn)])
+    '(array places (@ fn))
+    '(array spaces (@? fn))
+    '(data-aside bytes i32 1 2 3)
+    `(func (f [at (@ (@ fn))] [n i32]) ,@body)))
+(check-places "a struct with such a field has no default"
+  "a field of held can't be none, and has no value to begin as"
+  '(drop (struct.new_default held)))
+(check-places "nor has an array of them"
+  "an element of places can't be none, and has no value to begin as"
+  '(drop (array.new_default places n)))
+(check-places "an array of what can be none has" #f
+  '(drop (array.new_default spaces n)))
+(check-places "bytes are no places"
+  "holds places, and data is bytes: to make them none, use \
+   array.new_default or array.fill"
+  '(drop (array.new_data spaces bytes 0 3)))
+(check-places "a number is not stored where a place is"
+  "i32.store takes (@ i32), and is given (@ (@ fn))"
+  '(i32.store at n))
+(check-places "nor by what only one thread does at a time"
+  "i32.atomic.store takes (@ i32), and is given (@ (@ fn))"
+  '(i32.atomic.store at n))
+(check-places "nor at the place of a load of one"
+  "place-of takes no load from an (@ (@ fn)): that is where its place is"
+  '(i32.store (place-of (i32.load at)) n))
+(check-places "but where it is said to hold a number" #f
+  '(inc! (^ (place-of (i32.load ((@ i32) at)))) n))
+(check-places "a place is loaded as a number" #f
+  '(drop (+ (i32.load at) (i32.atomic.load at)))
+  '(drop (+ (i64.load32_s at) (i64.load32_u at) (i64.atomic.load32_u at)))
+  '(drop (i32x4.add (v128.load32_zero at) (v128.load32_splat at)))
+  '(drop (v128.load32_lane 1 at (i32x4.splat 0)))
+  '(drop (memory.atomic.notify at 1)))
+(check-places "and no number is stored by the name of a load"
+  "i64.store32 takes (@ i32), and is given (@ (@ fn)): ^ sets it"
+  '(set! (i64.load32_u at) 1))
+(check-places "what is at an offset from one is not known"
+  "place-of takes no load from an (@ (@ fn))"
+  '(drop (^ (place-of (i32.load offset=4 at)))))
+(check-places "there is no place of what an atomic add reads"
+  "place-of: it is of a field or a load"
+  '(drop (^ (place-of (i32.atomic.rmw.add at)))))
+
+;;; A variable of the module's says what is wrong in its first value.
+(check-user "a module's reference begins as no array of what is never none"
+  "an element of places can't be none, and has no value to begin as"
+  '()
+  '(layout fn [params i32])
+  '(array places (@ fn))
+  '(var all (ref null places) (array.new_default places 4)))
+(check-user "nor as what is not defined" "fast is not defined" '()
+  '(struct spot [x f32])
+  '(var kept (ref null spot) (fast 1.0)))
+
+;;; A number that a call gives is known in the body of a function that is
+;;; written out up to where the body sets the parameter, by whatever
+;;; name: what comes after is made of no number, and refused for none.
+(define (check-set what words . body)
+  (check-user what words '()
+    '(layout fn [params i32])
+    '(buffer fns fn 4)
+    '(macro (itself x) x)
+    `(func inline (g [i i32] [x f32]) -> i32 ,@body)
+    '(func (f) -> i32 (g 4 9.0))))
+(check-set "a number is known, and is no place"
+  "this is the place after the last of fns"
+  '(fn.params (+ fns i)))
+(check-set "but once it is set by a macro" #f
+  '(set! (itself i) 0)
+  '(fn.params (+ fns i)))
+(check-set "a branch that a number took is not the only one after it" #f
+  '(set! (itself i) 0)
+  '(let ([r (if (= i 4) 1 x)]) (i32 (sqrt r))))
+
+;;; What a call of a function for any type is given is worked out with
+;;; nothing said of its names: a return in it is the caller's.
+(define (check-any what words . body)
+  (check-user what words '()
+    '(layout fn [params i32])
+    '(layout gvar [type i32])
+    '(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+    '(func (second [p (@ T)] [q (@ U)]) -> (@ U) (any T U) q)
+    `(func (f [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U) ,@body)))
+(check-any "a return in an operand gives what the function returns" #f
+  '(drop (same (if n (then (return p)) (else q))))
+  'p)
+(check-any "and nothing else"
+  "return wants (@ T), has (@ U)"
+  '(drop (same (if n (then (return q)) (else q))))
+  'p)
+(check-any "a last call in an operand is held to it too"
+  "second returns (@ U), and this function returns (@ T)"
+  '(drop (same (if n (then (return_call second p q)) (else q))))
+  'p)
+(check-any "a last call returns what its operands say" #f
+  '(return_call second q p))
+
 ;;; What doesn't fit its place is refused, where its bits would be lost.
 (check-user "a buffer holds no fewer than none" "none or more, and no \
                                                     more than memory has \

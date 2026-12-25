@@ -1350,6 +1350,743 @@
   (case-is x
     [(g fn) (gvar.type g)]
     [(v gvar) 0]))
+;;; a variable set by an older name to what its new name can't be
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (if-is (z fn y)
+            (then (set! x b) (fn.params z))
+            (else -1)))
+    (else -2)))
+;;; and set so by a local.tee
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (if-is (z fn y)
+            (then (+ (def.kind (local.tee x b)) (fn.params z)))
+            (else -1)))
+    (else -2)))
+;;; and set among several, to a place of the family
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (two [d (@ def)]) -> ((@ def) i32) (values d 1))
+(func (f [x (@? def)]) -> i32
+  (let ([n 0])
+    (when-some (y x)
+      (when-is (z fn y)
+        (set! (values x n) (two y))
+        (set! n (fn.params z))))
+    n))
+;;; and in a case-is, further down a loop than the name is read
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (let ([n 0])
+    (when-some (y x)
+      (case-is y
+        [(z fn)
+         (loop again
+           (set! n (+ n (fn.params z)))
+           (set! x b)
+           (when (< n 9) (br again)))]
+        [(_ gvar) (nop)]))
+    n))
+;;; and by a jump back to a loop that begins where it has the name
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)] [n i32]) -> i32
+  (when-some (y x)
+    (when-is (z fn y)
+      (loop again
+        (set! n (- n (fn.params z)))
+        (when n (br again x b)))))
+  n)
+;;; and by a walk inside, whose own name for it is of another kind
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (let ([n 0])
+    (when-some (y x)
+      (when-is (z fn y)
+        (loop top
+          (when-is (v gvar x)
+            (inc! n)
+            (br top x b)))
+        (set! n (fn.params z))))
+    n))
+;;; and in what a try tries
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(tag (gone))
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (let ([n 0])
+    (when-some (y x)
+      (when-is (z fn y)
+        (try (set! x b) (throw gone)
+          (catch_all (set! n (fn.params z))))))
+    n))
+;;; and in a function that is written out, by its parameter's name
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (g [p (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y p)
+    (then (if-is (z fn y)
+            (then (set! p b) (fn.params z))
+            (else -1)))
+    (else -2)))
+(func (f [x (@ def)] [b (@ gvar)]) -> i32 (g x b))
+;;; and by a macro that is given the older name
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(macro (as-fn (name place) other to body ...)
+  (when-is (name fn place) (set! other to) body ...))
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (let ([n 0])
+    (when-some (y x)
+      (as-fn (z y) x b (set! n (fn.params z))))
+    n))
+;;; and where the new name is _, and the one before it is narrower too
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (if-is (_ fn y)
+            (then (set! x b) (fn.params y))
+            (else -1)))
+    (else -2)))
+;;; and where every name that it was found by is _
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (_ x)
+    (then (if-is (_ fn _)
+            (then (set! x b) (fn.params _))
+            (else -1)))
+    (else -2)))
+;;; and where a let hides the new name for a while
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (if-is (z fn y)
+            (then (let ([z 1]) (set! x b)) (fn.params z))
+            (else -1)))
+    (else -2)))
+;;; and where one hides every name that it was found by
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (if-is (z fn y)
+            (then (let ([z 1] [y 2]) (set! x b)) (fn.params z))
+            (else -1)))
+    (else -2)))
+;;; and where it was tested twice, and each name found another kind
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [b (@ gvar)]) -> i32
+  (if-some (y x)
+    (then (when-is (y fn y) (when-is (z gvar x) (set! x b))) (def.kind x))
+    (else -2)))
+;;; several set at once, one of them to another kind
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (two [d (@ def)]) -> ((@ def) i32) (values d 1))
+(func (f [x (@ fn)]) -> i32
+  (let ([n 0])
+    (set! (values x n) (two x))
+    n))
+;;; a variable set by an older name to what its new name can be is taken
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(tag (gone))
+(func inline (last-of [p (@ def)]) -> i32
+  (while-some (n (def.next p)) (set! p n))
+  (def.kind p))
+(func (f [x (@? def)] [a (@ fn)] [b (@ gvar)] [n i32]) -> i32
+  (when-some (y x)
+    (when-is (z fn y)
+      (set! x a)
+      (drop (local.tee y a))
+      (inc! n (fn.params z)))
+    ;; after the form, and in its other branch, the name is gone
+    (set! x b)
+    (if-is (z fn y)
+      (then (inc! n (fn.params z)))
+      (else (set! x b)))
+    ;; a let's variable is another, and so is a parameter's
+    (let ([w y])
+      (when-is (z fn w) (set! x b) (inc! n (fn.params z)))
+      (when-is (z fn y) (set! w b) (inc! n (fn.params z)))
+      (when-is (z fn y) (inc! n (last-of x)) (inc! n (fn.params z))))
+    (when-is (z fn (begin y)) (set! x b) (inc! n (fn.params z)))
+    (try (when-is (z fn y) (throw gone)) (catch_all (set! x b))))
+  n)
+;;; a walk's jump back leaves the names that its body gave
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [x (@? def)] [n i32]) -> i32
+  (loop again
+    (when-some (y x)
+      (when-is (z fn y)
+        (inc! n (fn.params z))
+        (br again x (fn.next z)))))
+  (while-some (y x (def.next y))
+    (when-is (z fn y) (inc! n (fn.params z))))
+  n)
+;;; a field and a variable of the module's are read once, and may be set
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(var held (@? def) none)
+(func (f [x (@ def)] [b (@ gvar)]) -> i32
+  (let ([n 0])
+    (when-some (y held)
+      (when-is (z fn y) (set! held b) (inc! n (fn.params z))))
+    (when-some (y (def.next x))
+      (when-is (z fn y) (set! (def.next x) b) (inc! n (fn.params z))))
+    n))
+;;; a set that is the last thing done is refused as any other is
+(layout form [kind i32])
+(layout num (sub form) [value i32])
+(layout quote (sub form) [of (@ form)])
+(sum-layout (form f) (form.kind f) [1 num] [2 quote])
+(func (stripped [f (@? form)]) -> (@? form)
+  (when-some (at f)
+    (when-is (q quote at)
+      (set! f (quote.of q))))
+  f)
+;;; and one that a jump back to a loop follows
+(layout form [kind i32])
+(layout num (sub form) [value i32])
+(layout quote (sub form) [of (@ form)])
+(sum-layout (form f) (form.kind f) [1 num] [2 quote])
+(func (value-of [f (@? form)]) -> i32
+  (loop again
+    (when-some (at f)
+      (case-is at
+        [(q quote) (set! f (quote.of q)) (br again)]
+        [(n num) (return (num.value n))])))
+  -1)
+;;; a copy that is tested is taken, and a jump that sets the variable
+(layout form [kind i32])
+(layout num (sub form) [value i32])
+(layout quote (sub form) [of (@ form)])
+(sum-layout (form f) (form.kind f) [1 num] [2 quote])
+(func (stripped [f (@? form)]) -> (@? form)
+  (when-some (at f)
+    (when-is (q quote (begin at))
+      (set! f (quote.of q))))
+  f)
+(func (value-of [f (@? form)]) -> i32
+  (loop again
+    (when-some (at f)
+      (case-is at
+        [(q quote) (br again f (quote.of q))]
+        [(n num) (return (num.value n))])))
+  -1)
+;;; a walk of a kind, whose variable is set to another by its older name
+(layout form [kind i32])
+(layout num (sub form) [value i32])
+(layout quote (sub form) [of (@ form)])
+(sum-layout (form f) (form.kind f) [1 num] [2 quote])
+(func (bare [f (@? form)] [odd (@ form)] [other (@ form)]) -> (@? form)
+  (when-some (at f)
+    (while-is (q quote at (quote.of q))
+      (when (= (quote.of q) odd) (set! f other))))
+  f)
+;;; which a copy that walks is free of, as the message says
+(layout form [kind i32])
+(layout num (sub form) [value i32])
+(layout quote (sub form) [of (@ form)])
+(sum-layout (form f) (form.kind f) [1 num] [2 quote])
+(func (bare [f (@? form)] [odd (@ form)] [other (@ form)]) -> (@? form)
+  (when-some (at f)
+    (let ([copy at])
+      (while-is (q quote copy (quote.of q))
+        (when (= (quote.of q) odd) (set! f other)))))
+  f)
+;;; where a macro wrote the new name, the message has the tested one
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(macro (as-fn place body ...)
+  (when-is (it fn place) body ...))
+(func (f [x (@? def)] [b (@ gvar)])
+  (when-some (y x)
+    (as-fn y (set! x b))))
+;;; and neither where a macro wrote both
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(macro (as-fn place body ...)
+  (when-some (some place) (when-is (it fn some) body ...)))
+(func (f [x (@? def)] [b (@ gvar)])
+  (as-fn x (set! x b)))
+;;; but all of them where the variable is the macro's own
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(macro (as-fn place other)
+  (let ([from (begin place)])
+    (when-some (some from)
+      (when-is (it fn some) (set! from other)))))
+(func (f [x (@? def)] [b (@ gvar)])
+  (as-fn x b))
+;;; a parameter set by the name that a form gave it, and given no variable
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(buffer fns fn 2)
+(func inline (some-set [p (@? def)]) -> i32
+  (if-some (y p)
+    (then (set! y (+ fns 1)) (def.kind y))
+    (else 0)))
+(func inline (is-set [p (@ def)]) -> i32
+  (if-is (z fn p)
+    (then (drop (local.tee z (+ fns 1))) (def.kind p))
+    (else 0)))
+(func inline (case-set [p (@ def)]) -> i32
+  (case-is p
+    [(z fn) (set! z (+ fns 1)) (def.kind p)]
+    [(g gvar) (gvar.type g)]))
+(func inline (walked [p (@? def)]) -> i32
+  (let ([n 0])
+    (when-some (y p)
+      (loop again
+        (inc! n)
+        (when-some (next (def.next y))
+          (br again y next))))
+    n))
+(func (f) -> i32
+  (+ (some-set fns) (some-set none) (is-set fns) (case-set fns)
+     (walked fns) (walked none)))
+;;; and one set by a macro that stands for it
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(buffer fns fn 1)
+(buffer gvars gvar 1)
+(macro (itself x) x)
+(func inline (set-so [p (@ def)]) -> i32
+  (set! (itself p) gvars)
+  (def.kind p))
+(func inline (counted [n i32] [m i32]) -> i32
+  (set! (values (itself n) m) (values (+ n 1) n))
+  (+ (* 10 n) m))
+(func (f) -> i32
+  (+ (set-so fns) (counted 5 6)))
+;;; and after such a set nothing is made of the number that was given
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(buffer fns fn 4)
+(macro (itself x) x)
+(func inline (kind-at [i i32]) -> i32
+  (when (< i 0) (set! (itself i) 0))
+  (def.kind (+ fns i)))
+(func inline (root [n i32] [x f32]) -> f32
+  (set! (itself n) 1)
+  (let ([r (if n x 1)]) (sqrt r)))
+(func inline (first-of [p (@? def)] [d (@ def)]) -> i32
+  (set! (itself p) d)
+  (let ([r (if-some (q p) q (return 0))]) (def.kind r)))
+(func (f) -> i32
+  (+ (kind-at -1) (i32 (root 0 9.0)) (first-of none fns)))
+;;; but before it the number is known, and is no place there
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(buffer fns fn 4)
+(macro (itself x) x)
+(func inline (kind-at [i i32]) -> i32
+  (let ([kind (def.kind (+ fns i))])
+    (set! (itself i) 0)
+    (+ kind i)))
+(func (f) -> i32 (kind-at 4))
+;;; a jump back that what the call gives leaves out is no mistake
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (turns [p (@? def)]) -> i32
+  (let ([n 0])
+    (loop again
+      (when p
+        (inc! n)
+        (when (< n 3) (br again))))
+    n))
+(func inline (by-case [k i32]) -> i32
+  (let ([n 0])
+    (loop again
+      (inc! n)
+      (case k
+        [(1) (when (< n 3) (br again))]
+        [else (nop)]))
+    n))
+(func (f) -> i32
+  (+ (turns none) (by-case 0) (by-case 1)))
+;;; but a loop with no jump back is one, in a function written out too
+(func inline (turns [n i32]) -> i32
+  (loop again
+    (inc! n))
+  n)
+(func (f) -> i32
+  (turns 0))
+;;; a variable that is always a place, and is given nothing to begin as
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [b (@ fn)] [n i32]) -> i32
+  (let ([w (@ fn)])
+    (when n (set! w b))
+    (fn.params w)))
+;;; and one that may be none, which begins as that
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [b (@ fn)] [n i32]) -> i32
+  (let ([w (@? fn)])
+    (when n (set! w b))
+    (if-some (z w) (then (fn.params z)) (else 0))))
+;;; a number stored where a place is kept
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))] [b (@ gvar)])
+  (i32.store at (i32 b)))
+;;; and exchanged there
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@? fn))] [b (@ gvar)]) -> i32
+  (i32.atomic.rmw.xchg at (i32 b)))
+;;; and stored at the place of its load, which it is itself
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))] [b (@ gvar)])
+  (i32.store (place-of (i32.load at)) (i32 b)))
+;;; what is at an offset from it may be no place
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(layout pair [first (@ fn)] [n i32])
+(func (f [p (@ pair)]) -> i32
+  (fn.params (^ (place-of (i32.load offset=4 (place-of (pair.first p)))))))
+;;; a place that is moved on by bytes is a number as it moves
+(layout quad [a f32] [b f32] [c f32] [d f32])
+(func (skip! [at (@ (@ quad))] [bytes i32])
+  (inc! (^ (place-of (i32.load at))) bytes))
+;;; and is said to be one
+(layout quad [a f32] [b f32] [c f32] [d f32])
+(func (skip! [at (@ (@ quad))] [bytes i32])
+  (inc! (^ ((@ i32) at)) bytes)
+  (inc! (^ (place-of (i32.load ((@ i32) at)))) bytes))
+;;; eight bytes are not stored there either
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))])
+  (i64.store at 1))
+;;; nor a lane of a vector
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))])
+  (v128.store32_lane 0 at (i32x4.splat 1)))
+;;; nor four bytes of an i64
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))])
+  (i64.store32 at 1))
+;;; one is loaded, and set as a place, or where a cast says a number is
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@ fn))] [b (@ fn)]) -> i32
+  (set! (^ at) b)
+  (set! (^ (+ at 1)) b)
+  (i32.store ((@ i32) at) (i32 b))
+  (i32.store offset=4 ((@ i32) at) (i32 b))
+  (+ (i32.load at) (i32.load offset=4 at) (i32.atomic.load at)))
+;;; all that reads four bytes reads a place there, or waits on it
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@? fn))]) -> i32
+  (+ (i32.wrap_i64 (+ (i64.load32_s at) (i64.load32_u at)
+                      (i64.atomic.load32_u at)))
+     (i32x4.extract_lane 0 (i32x4.add (v128.load32_zero at)
+                                      (v128.load32_splat at)))
+     (i32x4.extract_lane 1 (v128.load32_lane 1 at (i32x4.splat 0)))
+     (memory.atomic.wait32 at 0 0) (memory.atomic.notify at 1)))
+;;; but none reads a float there
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [at (@ (@? fn))]) -> f32
+  (f32.load at))
+;;; there is a place of what a load reads, but of no other's
+(buffer cell i32 1)
+(func (f)
+  (set! (^ (place-of (i32.atomic.load cell))) 5)
+  (set! (^ (place-of (memory.atomic.wait32 cell))) 5))
+;;; so of nothing that adds
+(buffer cell i32 1)
+(func (f)
+  (set! (^ (place-of (i32.atomic.rmw.add cell))) 5))
+;;; a struct of zeros, one of whose fields is always a place
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(struct held [n i32] [what (@ fn)])
+(func (f) -> i32
+  (fn.params (held.what (struct.new_default held))))
+;;; and an array of them
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@ fn))
+(func (f [n i32]) -> i32
+  (fn.params (array.get (array.new_default places n) 0)))
+;;; and one that a variable of the module's begins as
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@ fn))
+(var all (ref null places) (array.new_default places 4))
+;;; and a struct
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(struct held [n i32] [what (@ fn)])
+(var one (ref null held) (struct.new_default held))
+;;; what begins one so is said to be wrong where it is
+(struct held [n i32])
+(var one (ref null held) (struct.new held 1 2))
+;;; and it is made of constants
+(struct held [n i32])
+(func (two) -> i32 2)
+(var one (ref null held) (struct.new held (two)))
+;;; and an array of references that are never none
+(struct spot [x f32])
+(array spots (ref spot))
+(func (f [n i32]) -> f32
+  (spot.x (array.get (array.new_default spots n) 0)))
+;;; and an array of places that may be none, which begins as them
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@? fn))
+(func (f [n i32]) -> i32
+  (= (array.get (array.new_default places n) 0) none))
+;;; bytes make no array of places
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@? fn))
+(data-aside bytes i32 1 2 3)
+(func (f)
+  (drop (array.new_data places bytes 0 3)))
+;;; nor of places that are never none
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@ fn))
+(data-aside bytes i32 1 2 3)
+(func (f)
+  (drop (array.new_data places bytes 0 3)))
+;;; and are put in none
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(array places (@? fn))
+(data-aside bytes i32 1 2 3)
+(func (f)
+  (array.init_data (array.new_default places 3) 0 bytes 0 3))
+;;; a function for any type returns what it was given
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (either [p (@ T)] [q (@ T)] [n i32]) -> (@ T) (any T)
+  (when n (return q))
+  p)
+(func inline (turned [p (@ T)] [q (@ T)] [n i32]) -> (@ T) (any T)
+  (if n (return_call turned q p (- n 1)) p))
+(func inline (with-one [p (@ T)] [n i32]) -> ((@ T) i32) (any T)
+  (when n (return p 1))
+  (values p 0))
+(func (f [a (@ fn)] [b (@ fn)] [n i32]) -> i32
+  (let ([(c one) (with-one a n)])
+    (+ (fn.params (either a b n)) (fn.params (turned a b n))
+       (fn.params c) one)))
+;;; and not a thing of another type
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (either [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (when n (return q))
+  p)
+(func (f [a (@ fn)] [b (@ gvar)] [n i32]) -> i32
+  (fn.params (either a b n)))
+;;; nor goes round with one
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (turned [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (if n (return_call turned q q (- n 1)) p))
+(func (f [a (@ fn)] [b (@ gvar)] [n i32]) -> i32
+  (fn.params (turned a b n)))
+;;; nor leaves with one from what a call for any type is given
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+(func (g [p (@ T)] [b (@ gvar)] [n i32]) -> (@ T) (any T)
+  (drop (same (if n (then (return b)) (else b))))
+  p)
+(func (f [a (@ fn)] [b (@ gvar)]) -> i32
+  (fn.params (g a b 1)))
+;;; nor from what a function that is written out is given
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+(func inline (g [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (drop (same (begin (when n (return q)) q)))
+  p)
+(func (h [p (@ T)] [q (@ U)]) -> (@ T) (any T U)
+  (g p q 1))
+(func (f [a (@ fn)] [b (@ gvar)]) -> i32
+  (fn.params (h a b)))
+;;; nor goes round from there
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+(func inline (g [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (if n
+      (then (drop (same (begin (when n (return_call g q q 0)) q))) p)
+      (else p)))
+(func (h [p (@ T)] [q (@ U)]) -> (@ T) (any T U)
+  (g p q 1))
+(func (f [a (@ fn)] [b (@ gvar)]) -> i32
+  (fn.params (h a b)))
+;;; nor ends there by another's call
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (same [p (@ T)]) -> (@ T) (any T) p)
+(func (second [p (@ T)] [q (@ U)]) -> (@ U) (any T U) q)
+(func (g [p (@ T)] [q (@ U)] [n i32]) -> (@ U) (any T U)
+  (drop (same (if n (then (return_call second q p)) (else q))))
+  q)
+(func (f [a (@ fn)] [b (@ gvar)]) -> i32
+  (gvar.type (g a b 1)))
+;;; with what the function returns it leaves from there
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func inline (same [p (@? T)]) -> (@? T) (any T) p)
+(func (g [p (@ T)] [q (@ U)] [n i32]) -> (@ T) (any T U)
+  (drop (same (if n (then (return p)) (else q))))
+  (if-some (z (same (if-some (y (same q)) (then (return p)) (else none))))
+    (then p)
+    (else p)))
+(func (f [a (@ fn)] [b (@ gvar)]) -> i32
+  (fn.params (g a b 1)))
+;;; a function's last call is of one for any type, as its operands say
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (second [p (@ T)] [q (@ U)]) -> (@ U) (any T U) q)
+(func (g [p (@ T)] [q (@ U)]) -> (@ T) (any T U)
+  (return_call second q p))
+(func (f [a (@ fn)] [b (@ gvar)]) -> (@ fn)
+  (return_call g a b))
+;;; and is refused where that is another type
+(layout def [kind i32] [next (@? def)])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (second [p (@ T)] [q (@ U)]) -> (@ U) (any T U) q)
+(func (f [a (@ fn)] [b (@ gvar)]) -> (@ fn)
+  (return_call second a b))
 ;;; the next of a family whose kinds are bigger
 (layout def [kind i32])
 (layout fn (sub def) [params i32])
@@ -1579,6 +2316,404 @@
     (+ bias x)))
 ;;; an export of a name that is not defined
 (expose "example" example!)
+;;; a name that a library beside the loaded ones exports
+(func (f [x f32]) -> f32
+  (clamp x 0.0 1.0))
+;;; a name that a library exports which this one's library imports
+(import (ggg base) (ggg vec))
+(func (f) -> i32
+  (i32 (mem-alloc none 8)))
+;;; a layout that another library exports
+(func (f [x i32]) -> i32
+  (i32 ((@ vec) x)))
+;;; a function's name with two letters changed about
+(func (thing-count [x i32]) -> i32 (* x 2))
+(func (f [x i32]) -> i32
+  (thing-cuont x))
+;;; a letter that a function's name doesn't have
+(func (thing-count [x i32]) -> i32 (* x 2))
+(func (f [x i32]) -> i32
+  (thing-counts x))
+;;; a field's name without a letter
+(layout shot [x f32] [speed f32])
+(func (f [s (@ shot)]) -> f32
+  (shot.sped s))
+;;; and where it is set
+(layout shot [x f32] [speed f32])
+(func (f [s (@ shot)])
+  (set! (shot.sped s) 1.0))
+;;; a variable's name without a letter
+(func (f [total i32]) -> i32
+  (+ totl 1))
+;;; and where it is set, which is not to a constant of a nearer name
+(const total! 3)
+(func (f [tottal i32]) -> i32
+  (set! total 1)
+  tottal)
+;;; a constant's name with another letter
+(const most-bullets 3)
+(func (f) -> i32
+  (* most-bullats 2))
+;;; a macro's name without a letter
+(macro (twice x) (* x 2))
+(func (f [x i32]) -> i32
+  (twce x))
+;;; one of schwa's words, and one of its macros
+(func (f [x i32]) -> i32
+  (retrun x))
+;;; an unless with a letter less
+(func (f [x i32]) -> i32
+  (unles x (return 1))
+  2)
+;;; an instruction with a letter less
+(func (f [x f32]) -> f32
+  (f32.nearst x))
+;;; two names that are as near are both said: the two instructions
+(func (f [x i32]) -> i32
+  (i32.shr x 2))
+;;; and the two that read a byte
+(func (f [p i32]) -> i32
+  (i32.load8 p))
+;;; and of more than two none is
+(func (f [x f32]) -> i32
+  (i32.trunc x))
+;;; a name as another language writes it
+(func (draw-all-shots [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (drawAllShots x))
+;;; and in capitals
+(const max-shots 3)
+(func (f) -> i32
+  (+ MAX_SHOTS 1))
+;;; and without its mark
+(func (alive? [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (alive x))
+;;; a definition's word with a letter less
+(func (f) -> i32 1)
+(layot shot [x f32])
+;;; the type of a parameter
+(alias length i32)
+(func (f [x lenght]) -> i32 x)
+;;; the layout of a place
+(layout shot [x f32])
+(func (f [s (@ shoot)]) -> i32 1)
+;;; the hook of an impl
+(hook (on-start [x i32]) -> i32 x)
+(impl (on-strat [x i32]) -> i32 (+ x 1))
+;;; the function that is given to the host
+(func (start! [x i32]) -> i32 x)
+(expose "start" strat!)
+;;; a variable's type, in a let
+(alias length i32)
+(func (f) -> i32
+  (let ([x lenght 1]) x))
+;;; a layout's name with two letters changed about
+(layout star [x f32])
+(func (f [p (@ satr)]) -> i32 1)
+;;; a field's type, a layout that takes types and that a library exports
+(layout shot [x f32])
+(layout game [shots (@ (vec shot))])
+;;; and a field that is such a record
+(layout shot [x f32])
+(layout game [shots (vec shot)])
+;;; a constant that a library beside the loaded ones exports
+(func (f) -> f32
+  (* 2.0 pi))
+;;; a type that is defined further down
+(func (f [x meters]) -> i32 x)
+(alias meters i32)
+;;; a constant that is, and one of a near name above
+(const row-counts 2)
+(const area (* row-count 2))
+(const row-count 3)
+;;; a macro that is
+(const four (twice 2))
+(macro (twice x) (* x 2))
+;;; a layout that is, in a parameter
+(func (f [s (@ ship)]) -> i32 1)
+(layout ship [x f32])
+;;; a hook that is, though a function above has a near name
+(func (on-stop [x i32]) -> i32 x)
+(impl (on-stp [x i32]) -> i32 (+ x 1))
+(hook (on-stp [x i32]) -> i32 x)
+;;; and a function that the host is given
+(expose "start" start!)
+(func (start! [x i32]) -> i32 x)
+;;; one of several constants that are
+(const area (* row-count 2))
+(consts 1 column-count row-count)
+;;; no help: a function further down, which no constant is made of
+(const area (box-area 3 4))
+(func (box-area [w i32] [h i32]) -> i32 (* w h))
+;;; no help: nor of a variable
+(buffer cells i32 cell-count)
+(var cell-count i32 100)
+;;; no help: a variable further down is no type
+(func (f [s speed]) -> i32 1)
+(var speed f32 1.0)
+;;; no help: nor is a layout, which a parameter has a place of
+(func (f [s ship]) -> i32 1)
+(layout ship [x f32])
+;;; no help: nor is a function a hook
+(impl (on-start [x i32]) -> i32 (+ x 1))
+(func (on-start [x i32]) -> i32 x)
+;;; no help: nor a buffer a layout
+(func (f [s (@ ships)]) -> i32 1)
+(layout ship [x f32])
+(buffer ships ship 12)
+;;; no help: nor a function a definition
+(defpoint a 1)
+(func (defpoint [x i32]) -> i32 x)
+;;; no help: a macro's use further down names it, and defines another
+(macro (mk n) (alias <n>-id i32))
+(func (f [x foo]) -> i32 x)
+(mk foo)
+;;; no help: a constant that is made of itself
+(const total (+ total 1))
+;;; a macro's own variable, in the macro
+(macro (added x) (let ([total 1]) (+ x totl)))
+(func (f) -> i32
+  (added 2))
+;;; no help: a macro's name and a variable where the macro is used
+(macro (added x) (+ x totl))
+(func (f [total i32]) -> i32
+  (added total))
+;;; what other languages call rem
+(func (f [x i32]) -> i32
+  (% x 3))
+;;; and what they call bit-xor
+(func (f [x i32]) -> i32
+  (xor x 3))
+;;; and what bit-xor does
+(func (f [x i32]) -> i32
+  (bit-not x))
+;;; no help: nothing is near
+(func (thing-count [x i32]) -> i32 (* x 2))
+(func (f [x i32]) -> i32
+  (thing-total x))
+;;; no help: names of two letters are near to many
+(func (f [no i32]) -> i32
+  (+ on 1))
+;;; no help: and names of four with another letter
+(func (seat [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (seal x))
+;;; no help: and names that begin otherwise
+(func (master [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (faster x))
+;;; no help: a field of one letter, which is near to every other
+(layout foe [x f32] [y f32])
+(func (f [e (@ foe)]) -> f32
+  (foe.vx e))
+;;; a letter that is missing inside a name of five
+(func (f [index i32]) -> i32
+  (+ indx 1))
+;;; one that is too many inside a name of five
+(func (f [index i32]) -> i32
+  (+ indlex 1))
+;;; no help: and inside one of four
+(func (seat [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (sezat x))
+;;; but one that is there twice
+(func (seat [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (seaat x))
+;;; and in a name of three, which is as near to another one
+(func (f) -> i32
+  (foor (i 0 9) (nop))
+  1)
+;;; one that is missing at the end of a name of seven
+(func (f [counter i32]) -> i32
+  (+ counte 1))
+;;; no help: and at the end of one of six
+(func (f [shaded i32]) -> i32
+  (+ shade 1))
+;;; but an s that is missing there, of a name of four
+(func (f [gears i32]) -> i32
+  (+ gear 1))
+;;; no help: and of a name of three
+(func (f [arms i32]) -> i32
+  (+ arm 1))
+;;; and one that is too many: the plural of a layout's name
+(layout shot [x f32])
+(func (f [s (@ shots)]) -> i32 1)
+;;; and of a function's
+(func (gauge [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (gauges x))
+;;; no help: another letter there makes another word of a short name
+(func (gauge [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (gauged x))
+;;; no help: an s after two letters
+(func (f [up i32]) -> i32
+  (+ ups 1))
+;;; no help: a function that is another by its last letter
+(func (asin [x f32]) -> f32 x)
+(func (f [x f32]) -> f32
+  (asinh x))
+;;; no help: a type of five letters that is another by one of them
+(alias paint i64)
+(func (f [p point]) -> i32 1)
+;;; no help: a name of six that is another by its last letter
+(func (shaded [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (shader x))
+;;; no help: an instruction that has another form in schwa, and is refused
+(func (f [x i32]) -> i32
+  (locl.get x))
+;;; no help: and one that makes a number
+(func (f) -> i32
+  (i32.cosnt 1))
+;;; no help: a type that a field can't be is known by its name
+(alias handle externref)
+(layout ball [w handle])
+;;; no help: a layout that takes no types
+(layout star [x f32])
+(func (f [s (@ (star f32))]) -> i32 1)
+;;; no help: the first part of a name that goes on with _
+(var player_hp i32 100)
+(func (f) -> i32
+  (+ player 1))
+;;; no help: a constant where a question is meant
+(const key-down 4)
+(func (f) -> i32
+  (if key-down? 1 0))
+;;; but a question that is written otherwise
+(func (key_down? [x i32]) -> i32 x)
+(func (f [x i32]) -> i32
+  (key-down? x))
+;;; of an instruction's name without its end, and one that is the same
+(func (f) -> i32
+  (throw! 1))
+;;; the function of a function's value
+(signature (visitor [x i32]) -> i32)
+(func (double-it [x i32]) -> i32 (* x 2))
+(func (f) -> i32
+  (function visitor duoble-it))
+;;; and its signature
+(signature (visitor [x i32]) -> i32)
+(func (double-it [x i32]) -> i32 (* x 2))
+(func (f) -> i32
+  (function vistor double-it))
+;;; and one that a library exports, which is a function
+(signature (roll [least f32] [most f32]) -> f32)
+(func (f) -> i32
+  (function roll random-in))
+;;; a tag that is thrown
+(tag (mistake [why i32]))
+(func (f)
+  (throw mistkae 1))
+;;; and one that is caught
+(tag (mistake [why i32]))
+(func (f)
+  (try
+    (throw mistake 1)
+    (catch (mistke why) (nop))))
+;;; a function that is called last
+(func (double-it [x i32]) -> i32 (* x 2))
+(func (f [x i32]) -> i32
+  (return_call duoble-it x))
+;;; and one that is written out
+(func (double-it [x i32]) -> i32 (* x 2))
+(func (f [x i32]) -> i32
+  (inline duoble-it x))
+;;; a place of a layout that a library exports
+(func (f [m (@ matrix)]) -> i32 1)
+;;; the size of a layout
+(layout shot [x f32])
+(func (f) -> i32
+  (size-of shto))
+;;; and of data
+(data palette u8 1 2 3)
+(func (f) -> i32
+  (size-of pallette))
+;;; and of data further down
+(const palette-bytes (size-of palette))
+(data palette u8 1 2 3)
+;;; and of a buffer
+(buffer palette u8 16)
+(func (f) -> i32
+  (size-of palete))
+;;; and of data kept aside
+(data-aside palette u8 1 2 3)
+(func (f) -> i32
+  (size-of palete))
+;;; and of that further down
+(const palette-bytes (size-of palette))
+(data-aside palette u8 1 2 3)
+;;; no help: a constant, which is no data
+(const palette 3)
+(func (f) -> i32
+  (size-of palete))
+;;; what is defined, as neither
+(const palette 3)
+(func (f) -> i32
+  (size-of palette))
+;;; one of schwa's own words, which is no layout
+(func (f [m (@ sure)]) -> i32 1)
+;;; no help: what schwa doesn't have, and has near names of
+(func (f [x i32]) -> i32
+  (nand x 1))
+;;; no help: one of schwa's own words, which gives no value
+(func (f) -> i32
+  (+ sure 1))
+;;; nor does one that chooses an instruction
+(func (f) -> i32
+  (* bit-and 2))
+;;; no help: a function is no hook
+(func (on-start [x i32]) -> i32 x)
+(impl (on-strat [x i32]) -> i32 (+ x 1))
+;;; no help: a function where a value is meant
+(func (total [x i32]) -> i32 x)
+(func (f) -> i32
+  (+ totl 1))
+;;; no help: a variable where a function is meant
+(func (f [total i32]) -> i32
+  (totl 1))
+;;; a function with a mark, where a layout has the name without it
+(layout shot [x f32])
+(func (shot! [x f32]) -> f32 x)
+(func (f) -> f32
+  (shot 3.0))
+;;; and where a variable has it
+(func (score! [x i32]) -> i32 x)
+(func (f [score i32]) -> i32
+  (score score))
+;;; no help: a variable, which is near another function's name
+(func (scores [x i32]) -> i32 x)
+(func (f [score i32]) -> i32
+  (score 1))
+;;; and a value, where a function has it
+(func (total [x i32]) -> i32 x)
+(func (f [total! i32]) -> i32
+  (+ total 1))
+;;; no help: a name that is defined, and is near one that isn't it
+(layout shot [x f32])
+(func (shoot [x f32]) -> f32 x)
+(func (f) -> f32
+  (shot 3.0))
+;;; no help: a constant where a variable is set
+(const total 3)
+(func (f)
+  (set! totl 1))
+;;; no help: a value, which a library may export the function of
+(func (f) -> f32
+  (+ clamp 1.0))
+;;; no help: the variable is a macro's own
+(macro (added x) (let ([total 1]) (+ total x)))
+(func (f) -> i32
+  (added totl))
+;;; no help: the function that tells the kinds of a family is hidden
+(layout def [kind i32])
+(layout fn (sub def) [params i32])
+(layout gvar (sub def) [type i32])
+(sum-layout (def d) (def.kind d) [1 fn] [2 gvar])
+(func (f [d (@ def)]) -> i32
+  (def:kinds d))
 ;;; a name that is one of schwa's own words
 (func (lane [i i32]) -> i32 i)
 ;;; a name that is one of schwa's own macros
@@ -1628,3 +2763,7 @@
 (func (f [v f64x2]) -> f64x2 (lanes v 1 0 1))
 ;;; the lanes of a vector of lanes of 16 bits
 (func (f [v i16x8]) -> i16x8 (lanes v 1 0 3 2))
+;;; a library that is uninterruptible: its loop isn't written out elsewhere
+(import (ggg base) (ggg map))
+(func (f [m (@ (map i32))]) -> i32
+  (inline map-next m 0))

@@ -49,7 +49,8 @@
    word-changes! words-were! words-back! still? names-layout?
    form-in! forms-out! forms-none! short-form cur-forms
    cur-fn cur-line in-fn! at-line! oops forms-lent! forms-own! macro-in!
-   macro-out! macros-none! for-another checking-rest checking-rest!
+   macro-out! macros-none! macro-deep macro-deep! for-another
+   checking-rest checking-rest!
    ;; libraries
    lib lib-new lib-label lib-own-label
    c-lib c-libs c-prelude in-lib! code-lib in-code!
@@ -71,7 +72,8 @@
    shader-count shader-at shaders-now shaders-back!
    shaders-other shaders-other!
    names-kept names-kept!
-   shader!
+   checks-kept checks-kept!
+   shader! shaders
    shader-more
    shading-now shading-now!
    own-memory-given own-memory-given!
@@ -89,7 +91,7 @@
    def def-fn def-const def-field def-layout def-macro def-global def-sig
    def-tag def-alias def-table def-elems def-struct def-array def-sigref
    def-accessor def-aside def-memory
-   fn fn-new fn-local
+   fn fn-new fn-local answers-for runs-on?
    konst konst-new konst-ready konst-buffer konst-data konst-form
    konst-busy
    what-whole what-float what-string
@@ -991,6 +993,9 @@
                                         ; a prefix or not
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
+  [uninterruptible i32]                 ; it finishes before a stop
+  [apart i32]                           ; a library that it was last found
+                                        ; not to import (suggest.schwa)
   [pieced i32]                          ; in a session, it has its piece
   [session i32]                         ; it is a session's own, and the
                                         ; session is open
@@ -1023,7 +1028,9 @@
     (vec-init! (lib.uses l) c-who (size-of i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
+    (set! (lib.uninterruptible l) 0)
     (set! (lib.pieced l) 0)
+    (set! (lib.apart l) 0)
     (set! (lib.session l) 0)
     (set! (lib.above l) none)
     (set! (lib.owner l) none)
@@ -1190,10 +1197,16 @@
   [code i32]
   [locals (vec fn-local)]               ; three words each: name, type,
                                         ; and how many instructions set
-                                        ; it, 2 standing for more
+                                        ; it, 2 standing for more; once
+                                        ; the code is trimmed, whether it
+                                        ; is read and set (trim.schwa)
   [param-sets i32]                      ; the same count for each
                                         ; parameter, a word each, of the
                                         ; code as it was last made
+  [may-set i32]                         ; which of its parameters its
+                                        ; body may set, a bit each, as
+  [asked i32]                           ; it was found when `c-seq` was
+                                        ; this (params-set)
   [refs (vec i32)]                      ; the definitions it names
   [anys i32]                            ; the types that it is written
                                         ; for any of, the names of its
@@ -1218,6 +1231,10 @@
   [type i32]                            ; its type's number in the module
   [attended i32]                        ; it looks for the host's
                                         ; attention as it is come into
+  [told i32]                            ; the parameters that its body
+                                        ; was found to set as a call was
+                                        ; written out, a bit each
+                                        ; (written-out)
   ;; in a session
   [hooked i32]                          ; it was declared a hook, filled
                                         ; or not
@@ -1244,6 +1261,17 @@
     (vec-init! (fn.locals f) c-who (size-of fn-local))
     (vec-init! (fn.refs f) c-who (size-of i32))
     f))
+
+;; The library that says whether a function's code runs on where other code
+;; would be stopped: its body's; and of a hook the one that declared it,
+;; since a session may give the hook another body.
+(func (answers-for [f (@ fn)]) -> (@ lib)
+  (sure (if (fn.hooked f) (fn.lib f) (fn.body-lib f))))
+
+;; Whether it does: the host's code does, and an uninterruptible library's
+;; (expand.schwa).
+(func (runs-on? [f (@ fn)]) -> i32
+  (or (fn.module f) (lib.uninterruptible (answers-for f))))
 
 ;; What a number that is known as the module is built is: a whole
 ;; number, a float, whose bits are kept, or a string.
@@ -2200,6 +2228,15 @@
 (func (names-kept!)
   (set! names-kept 1))
 
+;; Whether the module is to check itself as it runs, which is for tests
+;; and is slower. What there is to check, and how, is the libraries' to
+;; say: they ask (built-for? checks). A module that is built without it
+;; has nothing of it.
+(var checks-kept i32 0)
+
+(func (checks-kept!)
+  (set! checks-kept 1))
+
 ;; Whether the code that is being made is a shader's: (shading?) asks.
 (var shading-now i32 0)
 
@@ -2477,6 +2514,10 @@
 ;; no macro in use: a mistake may have left some counted.
 (func (macros-none!)
   (set! macro-deep 0))
+
+;; Puts the count back to what it was, where work was left half done.
+(func (macro-deep! [deep i32])
+  (set! macro-deep deep))
 
 ;; Returns the library whose own code is being read.
 (func (base-lib) -> (@? lib)

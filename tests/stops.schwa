@@ -3,7 +3,8 @@
 ;;; such a module looks at, and has each of these stopped, made to wait,
 ;;; or left to finish with the answer it would have had.
 
-(module (tests stops))
+(module (tests stops)
+  (import (tests compile lib through)))
 
 (interruptible)
 (shared-memory 4)
@@ -92,6 +93,15 @@
 (func (spin-written-plain [n i32])
   (turn-round n))
 
+;; a library that finishes what it began, and then a loop here
+(func (spin-after-loop [n i32])
+  (drop (through-loop n))
+  (while 1 (inc! turns)))
+
+(func (spin-after-calls [n i32])
+  (drop (through-calls n))
+  (while 1 (inc! turns)))
+
 ;;; what ends, and answers the same whether or not it is looked in on
 
 (func (sum-to [n i32]) -> i64
@@ -119,6 +129,9 @@
         (br again)))
     i))
 
+(expose "throughs" throughs)
+(expose "spin_after_loop" spin-after-loop)
+(expose "spin_after_calls" spin-after-calls)
 (expose "spin_loop" spin-loop)
 (expose "spin_nested" spin-nested)
 (expose "spin_valued" spin-valued)

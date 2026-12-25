@@ -1,12 +1,17 @@
-;;; tests/fixtures/headers.schwa — files whose headers are mistaken, and
+;;; tests/fixtures/headers.schwa — files whose headers are mistaken, or
+;;; are read for a name that is not defined (schwa/suggest.schwa), and
 ;;; what both compilers say of them (tests/headers.mjs): headers.txt is
 ;;; what must be said, in the same words by both, with the line that
 ;;; the mistake is on. Each part begins ";;; " and its name, and is the
 ;;; top file of a build, out/headers/hN/top.schwa, whose library is
 ;;; written NAME. After a line ";; lib.schwa:", the rest of the part is
 ;;; out/headers/hN/lib.schwa, a library written LIB, which the top file
-;;; may import. What the compilers say is written with the same names,
-;;; and each file by its own name alone.
+;;; may import; and so with any other file, whose library is (HERE file).
+;;; DEEP stands for 4,000 open brackets, and a file that says PIPE is a
+;;; pipe that nothing is written to. One that says RUNGS is instead the
+;;; libraries a0, b0 ... a39, b39 of layer 2: each imports both of the
+;;; number below, and a39 exports sized. What the compilers say is
+;;; written with the same names, and each file by its own name alone.
 
 ;;; a file with nothing in it
 ;;; nor what has comments alone
@@ -115,3 +120,431 @@
   (layer 1)
   (export g))
 (func (g) -> i32 1)
+;;; forms deeper in each other than the compiler can go
+(module NAME)
+(func (f) -> i32 DEEP)
+;;; a name that a library exports which nothing imports, in the same folder
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; more.schwa:
+(library (HERE more) (layer 1) (export unsized))
+(func (sized [x i32]) -> i32 x)
+(func (unsized [x i32]) -> i32 x)
+;;; and that more than one does
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; more.schwa:
+(library (HERE more) (layer 1) (export sized))
+(const sized 1)
+;; third.schwa:
+(library (HERE third) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; no help: nothing imports a module, nor a file that is no library's
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(module (HERE other) (import (ggg base)))
+(func (sized [x i32]) -> i32 x)
+(expose "sized" sized)
+;; copy.schwa:
+(library (HERE more) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; no help: files that can't be read to the end are left out
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32] -> i32 x)
+;; more.schwa:
+DEEP
+;;; no help: a library exports it, and as what can't stand there
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(const sized 1)
+;;; no help: a macro, where a value is meant
+(module NAME (import (ggg base)))
+(func (f) -> i32 (+ sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(macro (sized x) x)
+;;; no help: a function, where a hook is
+(module NAME (import (ggg base)))
+(impl (sized) -> i32 1)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized) -> i32 1)
+;;; of several, the one that can stand there
+(module NAME (import (ggg base)))
+(func (f) -> i32 (+ sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(macro (sized x) x)
+;; more.schwa:
+(library (HERE more) (layer 1) (export sized))
+(consts one sized three)
+;;; no help: a library of a layer above the one that asks
+(module NAME (import LIB))
+;; lib.schwa:
+(library LIB (layer 1) (import (ggg base)) (export f))
+(const f (sized 1))
+;; other.schwa:
+(library (HERE other) (layer 2) (export sized))
+(macro (sized x) x)
+;;; no help: one that imports the one that asks
+(module NAME (import LIB))
+;; lib.schwa:
+(library LIB (layer 1) (import (ggg base)) (export f))
+(const f (sized 1))
+;; other.schwa:
+(library (HERE other) (layer 1) (import (only LIB f)) (export sized))
+(macro (sized x) x)
+;;; no help: one that is loaded, and does so by way of another
+(module NAME (import LIB (HERE other)))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (import (HERE more)) (export sized))
+(macro (sized x) x)
+;; more.schwa:
+(library (HERE more) (layer 1) (import LIB) (export h))
+(macro (h x) x)
+;; lib.schwa:
+(library LIB (layer 1) (import (ggg base)) (export f))
+(func (f) -> i32 (sized 1))
+;;; no help: a variable of another library's, which can't be set
+(module NAME (import LIB))
+(func (f) (set! totalz 1))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (export totals))
+(var totals i32 1)
+;;; a header's export that is near what the file defines
+(library NAME (layer 1) (export thing-cuont))
+(func (thing-count) -> i32 1)
+;;; and that is near what a macro's use names, which defines another
+(library NAME (layer 1) (export shot))
+(macro (mk n) (layout <n>-list [a i32]))
+(mk shot)
+;;; no help: files whose headers an import would refuse
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; a.schwa:
+(library (HERE a) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; b.schwa:
+(library (HERE b) (layer 1) (exports sized))
+(func (sized [x i32]) -> i32 x)
+;; c.schwa:
+(library (HERE c) (layer 1) (import sized))
+(func (sized [x i32]) -> i32 x)
+;; d.schwa:
+(library (HERE d) (layer "1") (export sized))
+(func (sized [x i32]) -> i32 x)
+;; e.schwa:
+(library (HERE e) (layer -5) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; g.schwa:
+(library (HERE g) (layer 1) (layer 2) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; h.schwa:
+(library (HERE h) (layer 4294967297) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; a layer that no number of the compiler's can be
+(module NAME (import LIB))
+;; lib.schwa:
+(library LIB (layer 4294967297))
+;;; a name that a library beside another one passes on: both have it
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; more.schwa:
+(library (HERE more) (layer 2) (import (HERE other)) (export sized))
+;;; and where the one that defines it is in no folder that is looked in
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; more.schwa:
+(library (HERE more) (layer 2) (import (elsewhere other)) (export sized))
+;;; no help: a value, which it may not be
+(module NAME (import (ggg base)))
+(func (f) -> i32 (+ sized 1))
+(expose "f" f)
+;; more.schwa:
+(library (HERE more) (layer 2) (import (elsewhere other)) (export sized))
+;;; and one of a macro's making, beside one that is written out
+(module NAME (import (ggg base)))
+(func (f) -> i32 (+ sized 1))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(macro (mk n) (const <n>d 1))
+(mk size)
+;; more.schwa:
+(library (HERE more) (layer 1) (export sized))
+(const sized 1)
+;;; data that a library exports, of which the size is asked
+(module NAME (import (ggg base)))
+(func (f) -> i32 (size-of sized))
+(expose "f" f)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(data sized u8 1 2 3)
+;;; what a library that is imported has, and doesn't export
+(module NAME (import LIB))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (export unsized))
+(func (sized [x i32]) -> i32 x)
+(func (unsized [x i32]) -> i32 (sized x))
+;;; and with another beside it, which does
+(module NAME (import LIB))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (export unsized))
+(func (sized [x i32]) -> i32 x)
+(func (unsized [x i32]) -> i32 (sized x))
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; no help: what it has can't stand there
+(module NAME (import LIB))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (export unsized))
+(const sized 1)
+(func (unsized [x i32]) -> i32 (+ sized x))
+;;; what an import with a prefix gives by another name
+(module NAME (import (ggg base) (prefix LIB l:)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; a pipe that is named as a file of schwa's is
+(module NAME (import (ggg base)))
+(func (f) -> i32 (sized 1))
+(expose "f" f)
+;; a.schwa:
+PIPE
+;; other.schwa:
+(library (HERE other) (layer 1) (export sized))
+(func (sized [x i32]) -> i32 x)
+;;; more ways through the imports than there is time to follow
+(module NAME (import (HERE a39) (HERE b39) LIB))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 2) (export f))
+(func (f) -> i32 (sized))
+;; rungs.schwa:
+RUNGS
+;;; an uninterruptible library's function that calls what can be stopped
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (says n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (import (HERE other))
+  (export says))
+(func (says [n i32]) -> i32
+  (long n))
+;; other.schwa:
+(library (HERE other) (layer 1)
+  (export long))
+(func (long [n i32]) -> i32
+  (let ([s 0])
+    (for (i 0 n) (inc! s i))
+    s))
+;;; but what is written out in it is its own code
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (says n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (import (HERE other))
+  (export says))
+(func (says [n i32]) -> i32
+  (+ (long n) (function turn other)))
+;; other.schwa:
+(library (HERE other) (layer 1)
+  (export long other turn))
+(signature (turn [n i32]) -> i32)
+(func (other [n i32]) -> i32 n)
+(func inline (long [n i32]) -> i32
+  (let ([s 0])
+    (for (i 0 n) (inc! s i))
+    s))
+;;; nor one that is a value
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (twice n n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export twice))
+(signature (turn [n i32]) -> i32)
+(func (twice [t i32] [n i32]) -> i32
+  (turn t (turn t n)))
+;;; nor by a table
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (once n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export once))
+(signature (turn [n i32]) -> i32)
+(table turns funcref 4)
+(func (once [n i32]) -> i32
+  (call_indirect turns turn 0 n))
+;;; nor by a reference
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (once n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export once))
+(signature (turn [n i32]) -> i32)
+(func (same [n i32]) -> i32 n)
+(func (once [n i32]) -> i32
+  (call_ref turn (ref.func turn same) n))
+;;; an inline function of one has no loop
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (with-it n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export with-it))
+(func inline (with-it [n i32]) -> i32
+  (forever
+    (inc! n)
+    (when (> n 100) (return n))))
+;;; nor one that is for any type
+(module NAME
+  (import LIB))
+(buffer there f32 1)
+(func (f [n i32]) -> i32 (with-it there n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export with-it))
+(func inline (with-it [p (@ T)] [n i32]) -> i32
+  (any T)
+  (while (< n 100) (inc! n))
+  n)
+;;; nor does it go round by calling itself last
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (with-it n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export with-it))
+(func inline (with-it [n i32]) -> i32
+  (if (< n 100) (return_call with-it (+ n 1)) n))
+;;; but two that call each other last have no loop
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (down n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export down))
+(func inline (even [n i32]) -> i32
+  (if (< n 1) 1 (return_call odd (- n 1))))
+(func inline (odd [n i32]) -> i32
+  (if (< n 1) 0 (return_call even (- n 1))))
+(func (down [n i32]) -> i32 (even n))
+;;; and one with a loop is not written out where it can be stopped
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (+ (up n) (inline up n)))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export up))
+(func (up [n i32]) -> i32
+  (while (< n 100) (inc! n))
+  n)
+;;; its hook is given its body by a library that says the word too
+(module NAME
+  (import LIB))
+(impl (filled [n i32]) -> i32 n)
+(func (f [n i32]) -> i32 (fills n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export filled fills))
+(hook (filled [n i32]) -> i32 0)
+(func (fills [n i32]) -> i32 (filled n))
+;;; as here
+(module NAME
+  (import LIB (HERE other)))
+(func (f [n i32]) -> i32 (fills n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible)
+  (export filled fills))
+(hook (filled [n i32]) -> i32 0)
+(func (fills [n i32]) -> i32 (filled n))
+;; other.schwa:
+(library (HERE other) (layer 2) (uninterruptible)
+  (import LIB))
+(impl (filled [n i32]) -> i32
+  (let ([s 0])
+    (for (i 0 n) (inc! s i))
+    s))
+;;; nor does it call another library's hook: that may get another body
+(module NAME
+  (import LIB))
+(func (f [n i32]) -> i32 (fills n))
+(expose "f" f)
+;; lib.schwa:
+(library LIB (layer 3) (uninterruptible)
+  (import (HERE other) (HERE third))
+  (export fills))
+(func (fills [n i32]) -> i32 (filled n))
+;; other.schwa:
+(library (HERE other) (layer 1)
+  (export filled))
+(hook (filled [n i32]) -> i32 0)
+;; third.schwa:
+(library (HERE third) (layer 2) (uninterruptible)
+  (import (HERE other)))
+(impl (filled [n i32]) -> i32 n)
+;;; only a library is uninterruptible
+(module NAME (uninterruptible))
+(func (f [n i32]) -> i32 n)
+(expose "f" f)
+;;; and the word has nothing after it
+(module NAME
+  (import LIB))
+;; lib.schwa:
+(library LIB (layer 1) (uninterruptible 3))

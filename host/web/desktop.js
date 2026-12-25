@@ -66,7 +66,7 @@
 
 import { coded, keyboard, mods, pointing } from './page.js';
 import { Watch, shownAt } from '../js/ggg-watch.js';
-import { GONE } from '../js/ggg-thread.js';
+import { GONE, raiseStop } from '../js/ggg-thread.js';
 
 // Every session's memory is shared by its threads, and a page must be
 // isolated from other sites to share memory: where its server didn't
@@ -924,17 +924,24 @@ function quiet(one, is) {
 // that is a statement, and the window stays stopped. The ground, or the
 // core's own session, has no button to go on by: only code that runs on
 // is broken off there; and so it is where a console asks (`rests` is
-// not so), and at once if what runs is a statement.
+// not so), and at once if what runs is a statement. A window that is
+// asked to stop again before it has answered is not waited for: its code
+// is stopped at its next look, or if it was to stop at that already and
+// hasn't looked since, wherever it is (ggg/host.schwa).
 const PATIENCE = 500;
 function stopIn(one, rests = !!one?.element) {
-  if (!one || one.failed || one.stopping) return;
+  if (!one || one.failed) return;
+  if (one.stopping) {
+    if (one.word) raiseStop(one.word, 1);
+    return;
+  }
   const stuck = silent(one) || (!rests && one.given.done < one.given.asked);
   if (rests && one.stopped && !stuck) {
     goOn(one);
     return;
   }
   const breakOff = () => {
-    if (one.word) Atomics.or(one.word, 0, 1);
+    if (one.word) raiseStop(one.word, 1, true);
   };
   if (rests) quiet(one, true);
   one.rests = rests;

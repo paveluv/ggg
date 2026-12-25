@@ -283,6 +283,9 @@ for (const b of broken) {
   }
 }
 
+// built with checks, the module looks at all its memory once more
+m['heap-check']();
+
 console.log(`mp3: ${files} files decoded as ffmpeg does, each sample ` +
             `within 1; ${seconds.toFixed(0)} seconds in ` +
             `${took.toFixed(0)} ms; ${broken.length} broken ones read`);

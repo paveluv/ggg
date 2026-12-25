@@ -360,8 +360,7 @@ general; the list was approved on 2026-12-14.
   word.
 - Charts: sparkline, line chart, legend.
 
-Asked for by an app made with ggg (an orchestra's player and its
-measures), on 2026-12-17: a titled card, a badge, a legend and a key of
+Added on 2026-12-17: a titled card, a badge, a legend and a key of
 the app's own colors, glyphs for play, pause, stop and sound, glyphs
 of the app's own, a readout at the pointer, a plot of the app's own
 numbers, a text to read from Markdown, an image and a heat picture in

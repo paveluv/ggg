@@ -4,7 +4,8 @@
 ;;; written here, by hand.
 
 (module (tests unicode)
-  (import (ggg base) (internals (ggg gfx)) (internals (ggg unicode))))
+  (import (ggg heap) (ggg base) (internals (ggg gfx))
+          (internals (ggg unicode))))
 
 (buffer one-font font 1)
 (buffer two-font font 1)
@@ -86,3 +87,8 @@
   ;; and as the next frame begins, every font's are
   (gfx-begin)
   (check (= (char-advance #x3b1 two-font) 0.0)))
+
+;; In a build with checks, tools/test.mjs has every block looked at after
+;; each test: nothing may have written past one, nor in one after it was
+;; freed.
+(expose "heap-check" heap-check!)

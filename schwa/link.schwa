@@ -17,8 +17,8 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
-          (schwa defs)
-          (schwa macro) (schwa expand) (schwa shade) (schwa fits))
+          (schwa defs) (schwa macro) (schwa expand) (schwa shade)
+          (schwa fits) (schwa trim))
   (export link-roots! link-over! link piece late? runs? sort-by-seq! calls?
           within-pages!
           piece-apart! piece-owed? pieces-begin! pieces-back!
@@ -120,6 +120,9 @@
            ;; what only it names
            [(expand-or-alone! d) (unreach! d)]
            [else
+            ;; at once: its code is in the processor's cache, and to
+            ;; come back to it later costs four times as much
+            (trim! d)
             ;; what it names, the last named first
             (for (i (- (vec-count (fn.refs d)) 1) -1 -1)
               (reach! ((@ def) (vec-i32 (fn.refs d) i))))
@@ -531,7 +534,8 @@
 ;; written by, a word each: it is not the number that the code made it
 ;; with, where another type's variable was made before it. A function
 ;; with no variables has no runs, and its parameters keep their
-;; numbers: three zeros.
+;; numbers: three zeros. A variable that the code no longer reads
+;; (trim.schwa) is in no run, and has no number.
 (func (local-runs [f (@ fn)]) -> (i32 i32 i32)
   (when (= (vec-count (fn.locals f)) 0) (return 0 0 0))
   (let ([locals (fn.locals f)]
@@ -550,14 +554,15 @@
     (for (i 0 n)
       (let ([type (written-type (fn-local.type (vec-at locals i)))]
             [run runs])
-        (while (and (< run end) (!= (i32.load offset=4 ((@ i32) run)) type))
-          (set! run (+ run 8)))
-        (when (= run end)
-          (i32.store ((@ i32) run) 0)
-          (i32.store offset=4 ((@ i32) run) type)
-          (set! end (+ end 8)))
-        (i32.store ((@ i32) run) (+ (i32.load ((@ i32) run)) 1))
-        (i32.store ((@ i32) (+ number (shl i 2))) (shr (- run runs) 1))))
+        (when (read? (vec-at locals i))
+          (while (and (< run end) (!= (i32.load offset=4 ((@ i32) run)) type))
+            (set! run (+ run 8)))
+          (when (= run end)
+            (i32.store ((@ i32) run) 0)
+            (i32.store offset=4 ((@ i32) run) type)
+            (set! end (+ end 8)))
+          (i32.store ((@ i32) run) (+ (i32.load ((@ i32) run)) 1))
+          (i32.store ((@ i32) (+ number (shl i 2))) (shr (- run runs) 1)))))
     ;; a parameter's number is its own, and a variable's the next of
     ;; its run
     (let ([run runs]
@@ -570,10 +575,11 @@
     (for (p 0 params)
       (i32.store ((@ i32) (+ numbers (shl p 2))) p))
     (for (i 0 n)
-      (let ([to (+ number (shl i 2))]
-            [from (+ next (i32.load ((@ i32) to)))])
-        (i32.store ((@ i32) to) (i32.load ((@ i32) from)))
-        (i32.store ((@ i32) from) (+ (i32.load ((@ i32) from)) 1))))
+      (when (read? (vec-at locals i))
+        (let ([to (+ number (shl i 2))]
+              [from (+ next (i32.load ((@ i32) to)))])
+          (i32.store ((@ i32) to) (i32.load ((@ i32) from)))
+          (i32.store ((@ i32) from) (+ (i32.load ((@ i32) from)) 1)))))
     (values runs (shr (- end runs) 3) numbers)))
 
 ;; In a piece, all that it is made of, in the order that says which of
@@ -663,9 +669,12 @@
       (for (i given n)
         (let ([f ((@ fn) (vec-i32 (sure reached) i))]
               [params (fn.params f)]
-              [locals (vec-count (fn.locals f))])
+              [locals (vec-count (fn.locals f))]
+              [kept 0])
+          (for (k 0 locals)
+            (when (read? (vec-at (fn.locals f) k)) (inc! kept)))
           (put-uleb! part (i64-u (def.index f)))
-          (put-uleb! part (i64-u (+ params locals)))
+          (put-uleb! part (i64-u (+ params kept)))
           (for (k 0 params)
             (put-uleb! part (i64-u k))
             (put-name! part
@@ -676,10 +685,13 @@
           ;; by their numbers, which are not in the order that they
           ;; were made in
           (let ([(runs count numbers) (local-runs f)])
-            (for (j params (+ params locals))
+            (for (j params (+ params kept))
               (for (k 0 locals)
                 (when
-                  (= (i32.load ((@ i32) (+ numbers (shl (+ params k) 2)))) j)
+                  (and (read? (vec-at (fn.locals f) k))
+                       (= (i32.load ((@ i32)
+                                     (+ numbers (shl (+ params k) 2))))
+                          j))
                   (put-uleb! part (i64-u j))
                   (put-name! part
                              (fn-local.name (vec-at (fn.locals f) k)))))))))
@@ -1726,6 +1738,7 @@
             (set! (instr.a place) (i64 (fn-slot! g)))
             ;; what a call through the table says of who it calls
             (memory.fill s 0 (size-of sig))
+            (set! (sig.kind s) def-sig)
             (set! (sig.params s) (fn.params g))
             (set! (sig.param-types s) (fn.param-types g))
             (set! (sig.result s) (fn.result g))
@@ -2025,15 +2038,18 @@
             [type (type-index! m (fn.params f) (fn.param-types f)
                                (fn.result f))])
         (set! (def.index f) i)
-        (if (< i given)
-            (set! (wasm-import.type (import-of! m f kind-func)) type)
-            (let ([w (vec-push! (wasm-module.funcs m))]
-                  [(runs run-count numbers) (local-runs f)])
-              (set! (wasm-func.type w) type)
-              (set! (wasm-func.runs w) run-count)
-              (set! (wasm-func.locals w) ((@? i32) runs))
-              (set! (wasm-func.numbers w) ((@? i32) numbers))
-              (set! (wasm-func.body w) ((@? instr) (fn.code f)))))))
+        (cond
+          [(< i given)
+           (set! (wasm-import.type (import-of! m f kind-func)) type)]
+          [else
+           (trim! f)
+           (let ([w (vec-push! (wasm-module.funcs m))]
+                 [(runs run-count numbers) (local-runs f)])
+             (set! (wasm-func.type w) type)
+             (set! (wasm-func.runs w) run-count)
+             (set! (wasm-func.locals w) ((@? i32) runs))
+             (set! (wasm-func.numbers w) ((@? i32) numbers))
+             (set! (wasm-func.body w) ((@? instr) (fn.code f))))])))
     ;; the tables: the others', the session's own of functions, and
     ;; then this piece's
     (for (i 0 tables-given)

@@ -77,11 +77,9 @@ static bool asked(const char *name, int32_t first, float second, int count,
     *at = (uint32_t)result.of.i32;
     return true;
   }
-  wasm_byte_vec_t why = { 0 };
-  if (trap) wasm_trap_message(trap, &why);
-  else wasmtime_error_message(error, &why);
-  fprintf(stderr, "ggg: its sound: %.*s\n", (int)why.size, why.data);
-  wasm_byte_vec_delete(&why);
+  char why[WHY_MOST];
+  host_why(trap, error, why, sizeof why);
+  fprintf(stderr, "ggg: its sound: %s\n", why);
   if (trap) wasm_trap_delete(trap);
   if (error) wasmtime_error_delete(error);
   stopped = true;

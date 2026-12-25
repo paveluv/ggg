@@ -1,5 +1,5 @@
 ;;; bench/dot4.schwa - the dot product of two rows of 16384 floats, four
-;;; at a time (SCHWA.md, "Fast code"): four sums in the lanes of a
+;;; at a time (schwa-manual/fast-cpu.md): four sums in the lanes of a
 ;;; vector, added together at the end (bench/c/dot4.c).
 
 (module (bench dot4))

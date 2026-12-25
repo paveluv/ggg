@@ -120,9 +120,11 @@ window.emit('keyDown', arrow);
 window.emit('keyUp', arrow);
 const held = key('up');
 window.emit('keyDown', held);
+window.emit('keyDown', { ...held, repeat: true });
 window.emit('blur', {});
-const wanted = 'down 65 1,up 65 0,down 113 0,up 113 0,down 4 0,up 4 0,'
-  + 'down 3 0,up 3 0';
+// a key that is held down says that it is pressed again, not twice
+const wanted = 'down 65 1 false,up 65 0,down 113 0 false,up 113 0,'
+  + 'down 4 0 false,up 4 0,down 3 0 false,down 3 0 true,up 3 0';
 const got = told.map((t) => t.join(' ')).join(',');
 if (got !== wanted) fail(`keys were told as ${got}`);
 state.app.key = down;

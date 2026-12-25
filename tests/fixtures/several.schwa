@@ -31,6 +31,32 @@
 (func (unused) -> i32
   (+ 1 2.5))
 
+;; a letter from twice, which its own mistake left out: it isn't
+;; suggested, and half, whose body alone is wrong, is
+(func (near [x i32]) -> i32
+  (twic x))
+(func (nearer [x i32]) -> i32
+  (hafl x))
+
+;; a name that is nowhere, twice: consts counts from it further down, and
+;; doesn't define it
+(const early (+ first-id 1))
+(consts first-id second-id third-id)
+
+;; the first words of these are wrong, and what each was to define is
+;; left out, though a library exports one, and another is near half
+(fnuc (clamp [x i32]) -> i32
+  x)
+(func (kept [x i32]) -> i32
+  (clamp x))
+(define (halfs [x i32]) -> i32 x)
+(func (halved [x i32]) -> i32
+  (halfs x))
+(fun inline (glow [x i32]) -> i32
+  x)
+(func (glowing [x i32]) -> i32
+  (glow x))
+
 ;; and what calls those whose bodies were wrong is right
 (func (main) -> i32
   (+ (half 1) (thrice 3)))

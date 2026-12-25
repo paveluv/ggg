@@ -1,0 +1,36 @@
+;;; tests/compile/lib/finished.schwa — an uninterruptible library, for
+;;; tests/compile/uninterruptible.schwa: all that such a library may do.
+;;; Its functions have loops, and so has an inline function of another
+;;; library that is written out in one of them. It calls its own
+;;; functions and the host. It gives a function's value away, and doesn't
+;;; call it. A macro of it has a loop, which is its user's code.
+
+(library (tests compile lib finished)
+  (layer 1) (uninterruptible)
+  (import (tests compile lib runs))
+  (export summed step stepped own-step times!))
+
+(host-func (note [n i32]) "host" "note")
+(signature (step [n i32]) -> i32)
+
+(func (one-more [n i32]) -> i32
+  (+ n 1))
+
+(func (own-step) -> i32
+  (i32 (function step one-more)))
+
+(func (summed [n i32]) -> i32
+  (let ([s i32 0])
+    (for (i 0 n) (set! s (+ s (one-more i))))
+    (note s)
+    (+ s (run-up n))))
+
+;; Written out where it is called, with no loop.
+(func inline (stepped [n i32]) -> i32
+  (if (> n 10) (summed n) (one-more n)))
+
+(macro (times! n form)
+  (let ([left n])
+    (while left
+      form
+      (dec! left))))

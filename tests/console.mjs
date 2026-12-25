@@ -11,7 +11,7 @@
 // A second thread stands in for the page, which raises the word that a
 // running statement looks at whenever it sends something: so the
 // statement waits, and this thread goes on with its keys.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { nodeImports, nodeMemory } from '../host/node/node.mjs';
 import { LOGGED, session } from '../host/js/ggg-session.js';
@@ -473,9 +473,15 @@ type('(step-of (function step-of next-of) 102)');
 key(RETURN);
 await until('2 103');
 want('a statement with no new paint gives no shader', given - wereGiven, 1);
-// such a function that is defined again as a paint is one by its value
-// too, though nothing takes that anew
+// such a function that is defined again as a paint is another: the value
+// that was taken is the old one's still, and nothing has the new one's
 type('(func (next-of [p f32x2] [with f32x4]) -> f32x4 (f32x4 0.25))');
+key(RETURN);
+await until('0 redefined next-of');
+want('a function whose value nothing has taken is in no shader',
+     given - wereGiven, 1);
+// until something paints with it
+type(`(begin ${paint('next-of')} 103)`);
 key(RETURN);
 await until('0 the shader rec-shader is rewritten, with glow, dots, next-of');
 
@@ -685,6 +691,30 @@ await until('1 mixed could run nowhere: it goes to cells, a shader\'s '
             + 'memory, which only a shader does; and it reads level, a '
             + 'global, which no shader does');
 
+// a library that a mistake kept from loading leaves no shader behind:
+// mended and imported again, its shader is the session's once
+mkdirSync('out/mended', { recursive: true });
+const shading = (rest) => writeFileSync('out/mended/shading.schwa',
+  `(library (out mended shading) (layer 5) (import (ggg base)))
+(shader-memory pool i32)
+(func (pour [x i32] [y i32]) (i32.store (+ pool x) (+ x y)))
+(shader pouring pour)
+${rest}`);
+shading('(func (wrong [x nope]))\n');
+type('(import (out mended shading))');
+key(RETURN);
+await until('1 out/mended/shading.schwa:5: nope is not a type');
+shading('');
+type('(import (out mended shading))');
+key(RETURN);
+await until('0 imported (out mended shading)');
+want('the shader of a library that was mended is given once',
+     shaded.match(/^\/\/! shader \d+ pouring/mg)?.length, 1);
+type('(shader again fill)');
+key(RETURN);
+await until('0 the shader again is written, with zeta, mid, early, fill');
+want('and is not given again', /pouring/.test(shaded), false);
+
 // a paste of several statements with a mistake among them: those before
 // it are made, a variable, a function and a shader, and are there to be
 // used; it and those after it are not
@@ -705,7 +735,7 @@ for (const line of ['0 defined kept', '0 defined more',
       now.lines.join('\n')}`);
   }
 }
-if (!/^\/\/! shader 2 spotting computes$/m.test(shaded)) {
+if (!/^\/\/! shader 4 spotting computes$/m.test(shaded)) {
   fail('a shader before a mistake in a paste is not given to the host');
 }
 if (now.has.some((line) => line.startsWith('var late'))) {
@@ -716,7 +746,7 @@ key(RETURN);
 await until('2 77');
 type('(+ spotting kept)');
 key(RETURN);
-await until('2 72');
+await until('2 74');
 type('late');
 key(RETURN);
 await until('1 late is not defined');

@@ -130,7 +130,10 @@ void own_compute(Layer *of, uint32_t by, uint32_t across, uint32_t down,
 void session_begin(wasmtime_context_t *in);
 void session_left(void);
 GuestMemory session_memory(void);
-int32_t *session_word(void);
+// how a stop is asked for: by a key that is held and repeats, by a key
+// that is pressed, or since the app is left
+typedef enum { STOP_HELD, STOP_PRESSED, STOP_LEFT } Stop;
+void session_raise(Stop how);
 void session_turn(void);
 void session_do(const char *answer);
 void session_stop(void);
@@ -145,7 +148,8 @@ bool session_sheet(Sheet *sheet);
 static inline void session_begin(wasmtime_context_t *in) { (void)in; }
 static inline void session_left(void) {}
 static inline GuestMemory session_memory(void) { return (GuestMemory){ 0 }; }
-static inline int32_t *session_word(void) { return NULL; }
+typedef enum { STOP_HELD, STOP_PRESSED, STOP_LEFT } Stop;
+static inline void session_raise(Stop how) { (void)how; }
 static inline void session_turn(void) {}
 static inline void session_do(const char *answer) { (void)answer; }
 static inline void session_stop(void) {}

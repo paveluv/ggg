@@ -15,7 +15,7 @@
 ;;; The table keeps its own copy of each name.
 
 (library (ggg atoms)
-  (layer 0)
+  (layer 0) (uninterruptible)
   (import (ggg heap) (ggg base) (ggg vec))
   (export atoms atoms-new atoms-free! atom! atom-find atom-str atoms-count))
 
@@ -44,8 +44,10 @@
   (vec-count (atoms.names t)))
 
 (func (atoms-free! [t (@ atoms)])
-  (for (atom 0 (atoms-count t))
-    (let ([s (atom-str t atom)])
+  ;; a name is no longer the table's as it is given back, so that none is
+  ;; given back twice if the stack runs out here
+  (while (atoms-count t)
+    (let ([s ((@ str) (i32.load (vec-pop! (atoms.names t))))])
       (mem-free (atoms.who t) (i32 s) (str-room (str-len s)))))
   (vec-drop! (atoms.names t))
   (mem-free (atoms.who t) (i32 (atoms.index t)) (shl (atoms.room t) 2))
@@ -55,37 +57,51 @@
   ((@ str) (vec-i32 (atoms.names t) atom)))
 
 ;; Returns the slot of the name in the n bytes at `bytes`, or the free
-;; one where it would go.
-(func (atoms-slot [t (@ atoms)] [bytes (@ u8)] [n i32]) -> (@ i32)
-  (let ([mask (- (atoms.room t) 1)]
+;; one where it would go, in an index of so many slots.
+(func (atoms-slot [t (@ atoms)] [index (@ i32)] [room i32]
+                  [bytes (@ u8)] [n i32])
+  -> (@ i32)
+  (let ([mask (- room 1)]
         [i (bit-and (bytes-hash bytes n) mask)])
     (forever
-      (let ([slot (+ (atoms.index t) i)]
+      (let ([slot (+ index i)]
             [held (^ slot)])
         (when (= held 0) (return slot))
         (when (str-is? (atom-str t (- held 1)) bytes n)
           (return slot)))
       (set! i (bit-and (+ i 1) mask)))))
 
-;; Moves the index to twice the slots.
+;; Moves the index to twice the slots. The new one is the table's once
+;; every name is in it: memory may be used up, or the stack run out,
+;; before that.
 (func (atoms-grow [t (@ atoms)])
-  (mem-free (atoms.who t) (i32 (atoms.index t)) (shl (atoms.room t) 2))
-  (set! (atoms.room t) (shl (atoms.room t) 1))
-  (set! (atoms.index t) (atoms-index-new (atoms.who t) (atoms.room t)))
-  (for (atom 0 (atoms-count t))
-    (set! (^ (atoms-slot t (str-span (atom-str t atom)))) (+ atom 1))))
+  (let ([room (shl (atoms.room t) 1)]
+        [index (atoms-index-new (atoms.who t) room)])
+    (for (atom 0 (atoms-count t))
+      (set! (^ (atoms-slot t index room (str-span (atom-str t atom))))
+            (+ atom 1)))
+    (mem-free (atoms.who t) (i32 (atoms.index t)) (shl (atoms.room t) 2))
+    (set! (atoms.room t) room)
+    (set! (atoms.index t) index)))
 
 (func (atom-find [t (@ atoms)] [bytes (@ u8)] [n i32]) -> i32
-  (- (^ (atoms-slot t bytes n)) 1))
+  (- (^ (atoms-slot t (atoms.index t) (atoms.room t) bytes n)) 1))
 
 (func (atom! [t (@ atoms)] [bytes (@ u8)] [n i32]) -> i32
-  (let ([slot (atoms-slot t bytes n)]
+  (let ([slot (atoms-slot t (atoms.index t) (atoms.room t) bytes n)]
         [atom (- (^ slot) 1)])
-    (when (>= atom 0) (return atom))
-    (set! atom (atoms-count t))
+    (if (>= atom 0) atom (atom-add! t slot bytes n))))
+
+;; Adds a name that the table hasn't, whose slot would be the one given.
+;; It is apart from atom! so that an engine writes that one out where it
+;; is called: most names are there already.
+(func (atom-add! [t (@ atoms)] [slot (@ i32)] [bytes (@ u8)] [n i32]) -> i32
+  (let ([atom (atoms-count t)])
+    ;; the index stays under half full. It is moved before a name is added,
+    ;; so that where it could not be, it does not fill up
+    (when (>u (shl (+ atom 1) 1) (atoms.room t))
+      (atoms-grow t)
+      (set! slot (atoms-slot t (atoms.index t) (atoms.room t) bytes n)))
     (vec-push-i32! (atoms.names t) (i32 (str-make (atoms.who t) bytes n)))
     (set! (^ slot) (+ atom 1))
-    ;; the index stays under half full
-    (when (>u (shl (+ atom 1) 1) (atoms.room t))
-      (atoms-grow t))
     atom))

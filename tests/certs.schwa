@@ -74,3 +74,7 @@
     (said t)))
 
 (expose "date" date)
+
+;; In a build with checks, looks at every block, in use or freed: for the
+;; end of the test.
+(expose "heap-check" heap-check!)

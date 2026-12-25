@@ -61,7 +61,7 @@ typedef struct {
   wasmtime_module_t *module;
   wasmtime_instance_t instance;
   char name[200];
-  char stopped[300];            // why it stopped, if it has
+  char stopped[WHY_MOST];       // why it stopped, if it has
   bool drew;                    // the frame being made was drawn
   char *offered;                // what a copy takes
 } App;
@@ -229,29 +229,66 @@ static void stop(const char *reason) {
 static bool calling;            // the app's thread is in a call of the app's
 static bool turning;            // or sees to what the app asked its session
 
-// Writes why a call of the app's stopped, in a line: what a trap says,
+// Writes after what is in `why` which of the module's functions a trap
+// was in, or the call of a function of the host's that failed, the
+// innermost first, by the names that the module has for them, a function
+// that called itself once: as many as there is room for, and twelve at
+// most, as Node says them.
+static void functions_of(const wasm_trap_t *trap,
+                         const wasmtime_error_t *error, char *why,
+                         size_t size) {
+#ifdef WASMTIME_MODULE_WITHIN
+  // there what a function of the host's refuses is a trap too
+  if (trap) native_trap_functions(trap, why, size);
+  (void)error;
+#else
+  wasm_frame_vec_t frames = { 0 };
+  const wasm_name_t *last = NULL;
+  int count = 0;
+  if (trap) wasm_trap_trace(trap, &frames);
+  else wasmtime_error_wasm_trace(error, &frames);
+  for (size_t k = 0; k < frames.size && count < 12; k++) {
+    const wasm_name_t *name = wasmtime_frame_func_name(frames.data[k]);
+    size_t used = strlen(why);
+    if (!name || (last && last->size == name->size
+                  && !memcmp(last->data, name->data, name->size))) continue;
+    if (used + name->size + 6 > size) break;
+    snprintf(why + used, size - used, "%s%.*s", count ? " < " : ", in ",
+             (int)name->size, name->data);
+    last = name;
+    count++;
+  }
+  wasm_frame_vec_delete(&frames);
+#endif
+}
+
+// Writes why a call of a module's stopped, in a line: what a trap says,
 // as a read outside the memory does, or what the host said where it
-// refused the app something. Wasmtime says where the call was first,
-// and then, after "Caused by:", why; what the module threw itself and
-// nothing in it caught has no more to say than its first line.
-static void why_stopped(wasm_trap_t *trap, wasmtime_error_t *error,
-                        char *why, size_t size) {
+// refused the app something, and the functions that it was in. A module
+// that checks itself stops in a function that is named for the mistake.
+// Wasmtime says where the call was first, and then, after "Caused by:",
+// why; what the module threw itself and nothing in it caught has no more
+// to say than its first line.
+void host_why(wasm_trap_t *trap, wasmtime_error_t *error, char *why,
+              size_t size) {
+  static const char by[] = "\nCaused by:\n";
   wasm_byte_vec_t said = { 0 };
   if (trap) wasm_trap_message(trap, &said);
   else wasmtime_error_message(error, &said);
-  // where the call was may be longer than there is room for, and why
-  // comes after it
-  char *all = strndup(said.data ? said.data : "", said.size);
-  wasm_byte_vec_delete(&said);
-  const char *cause = all ? strstr(all, "\nCaused by:\n") : NULL;
-  if (cause) {
-    cause += strlen("\nCaused by:\n");
-    while (*cause == ' ') cause++;
+  // the cause, or all that was said, to the end of its line
+  const char *from = said.data, *end = said.data + said.size;
+  for (const char *at = from; at + sizeof by - 1 <= end; at++) {
+    if (!memcmp(at, by, sizeof by - 1)) {
+      from = at + sizeof by - 1;
+      while (from < end && *from == ' ') from++;
+      break;
+    }
   }
-  snprintf(why, size, "%s", cause ? cause : all ? all : "");
-  free(all);
-  char *line = strchr(why, '\n');
-  if (line) *line = 0;
+  const char *to = from;
+  while (to < end && *to && *to != '\n') to++;
+  snprintf(why, size, "%.*s", (int)(to - from), from);
+  wasm_byte_vec_delete(&said);
+  functions_of(trap, error, why, size);
 }
 
 // Calls what the app exports by a name, if it does, with numbers that
@@ -299,8 +336,8 @@ static bool called(const char *name, int count, const double *numbers) {
   side = whose;
   calling = nested;
   if (error || trap) {
-    char why[300];
-    why_stopped(trap, error, why, sizeof why);
+    char why[WHY_MOST];
+    host_why(trap, error, why, sizeof why);
     stop(why);
     if (trap) wasm_trap_delete(trap);
     if (error) wasmtime_error_delete(error);
@@ -775,7 +812,8 @@ static void file_size(const wasmtime_val_t *a, wasmtime_val_t *r) {
   if (file && !fseek(file, 0, SEEK_END)) size = ftell(file);
   if (file) fclose(file);
   free(path);
-  GIVES_I32(size);
+  // 2 GB and more is no i32's size, and a file that is not read
+  GIVES_I32(size <= 0x7fffffff ? size : -1);
 }
 
 static void file_read(const wasmtime_val_t *a, wasmtime_val_t *r) {
@@ -893,7 +931,7 @@ typedef struct {
 } Starting;
 
 static SDL_Mutex *telling;
-static char thread_stopped[300];        // why a thread stopped, if one has
+static char thread_stopped[WHY_MOST];   // why a thread stopped, if one has
 
 #ifdef WASMTIME_FEATURE_THREADS
 static _Thread_local Starting *mine;    // what this thread was started as
@@ -902,7 +940,7 @@ static int threaded(void *with) {
   Starting *as = with;
   mine = as;
   Made made;
-  char why[300] = "";
+  char why[WHY_MOST] = "";
   if (host_made(as->module, THREAD_HOSTS, THREAD_HOSTS_COUNT, as->shared,
                 &made, "a thread")) {
     wasmtime_extern_t item;
@@ -917,8 +955,8 @@ static int threaded(void *with) {
       wasmtime_error_t *error = wasmtime_func_call(
         made.context, &item.of.func, args, 2, NULL, 0, &trap);
       if (error || trap) {
-        char cause[280];
-        why_stopped(trap, error, cause, sizeof cause);
+        char cause[WHY_MOST - 20];
+        host_why(trap, error, cause, sizeof cause);
         snprintf(why, sizeof why, "a thread of it: %s", cause);
       }
     }
@@ -1560,8 +1598,7 @@ static void leave(void) {
   if (apart_thread) {
     // what runs there is stopped, if it can be, and the thread ends
     apart_over = true;
-    int32_t *word = session_word();
-    if (word) __atomic_or_fetch(word, 1, __ATOMIC_SEQ_CST);
+    session_raise(STOP_LEFT);
     SDL_WaitThread(apart_thread, NULL);
     apart_thread = NULL;
   }
@@ -1968,13 +2005,12 @@ static int typed(SDL_Scancode place, SDL_Keycode key, SDL_Keymod with) {
   return code;
 }
 
-static void press(SDL_Scancode place, int code, int held) {
+static void press(SDL_Scancode place, int code, int held, bool again) {
   // what runs in a session can't be made to wait while its app sees to
   // the keys: so Escape and Control-G stop it from here, by the bit
   // that its code looks at
   if (apart && (code == 27 || (code == 103 && (held & 10)))) {
-    int32_t *word = session_word();
-    if (word) __atomic_or_fetch(word, 1, __ATOMIC_SEQ_CST);
+    session_raise(again ? STOP_HELD : STOP_PRESSED);
   }
   int k = 0;
   while (k < ndown && down[k].place != place) k++;
@@ -2113,7 +2149,7 @@ static void happened(const SDL_Event *e) {
           break;
         }
       }
-      press(e->key.scancode, code, mods(with));
+      press(e->key.scancode, code, mods(with), e->key.repeat);
       traced(e->key.repeat ? "again" : "down", code, e->key.timestamp, seen);
       // a copy or a cut takes what the app last offered; a paste is the
       // app's to put where it will
@@ -2724,7 +2760,7 @@ int main(int argc, char **argv) {
     }
     if (retitle) {
       retitle = false;
-      char title[520];
+      char title[WHY_MOST + 220];
       snprintf(title, sizeof title, "%s stopped: %s", app.name, app.stopped);
       SDL_SetWindowTitle(window, title);
     }

@@ -125,6 +125,7 @@ let tree = null;
 const fresh = {
   size: (...args) => tree.size(...args),
   read: (...args) => tree.read(...args),
+  list: (...args) => tree.list(...args),
 };
 
 let renew = null;

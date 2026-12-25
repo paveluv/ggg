@@ -148,7 +148,8 @@ await want('(^ primes)', '11');
 
 await want(`(func (worth [i i32]) -> i32
   (if (= i 3) (i32.load ((@ i32) -4)) i))`, /^redefined worth/);
-await want('(together)', /^it stopped: .*memory access out of bounds$/);
+await want('(together)', // of a thread it says the functions that it was in
+           /^it stopped: .*memory access out of bounds(, in worth < .*)?$/);
 await want('(func (worth [i i32]) -> i32 i)', /^redefined worth/);
 await want('(together)', '15');
 // one that never ends, in every thread; and then in all but the first,
@@ -238,7 +239,9 @@ await want(`(func (says [n i32])
 await want('(thread-start (function thread-body says) 1)', '');
 for (let k = 0; k < 100 && said.length < 3; k++) await sleep(10);
 if (said.join('\n') !== 'number 1\nnumber 2\nit stopped: a thread of it: '
-    + 'unreachable') fail(`the threads said ${JSON.stringify(said)}`);
+    + 'unreachable, in says < thread-run') {
+  fail(`the threads said ${JSON.stringify(said)}`);
+}
 await want('(together)', '15');
 // one that never looks is ended for the rest to go on
 await want(`(func (sleeps [at i32])

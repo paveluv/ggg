@@ -56,6 +56,13 @@
   [astray-bracket (@? u8)]
   [astray-line i32])
 
+;; How many forms are being read, each in the one before, and how many
+;; that may be. The compiler goes into a form by calling itself, and a
+;; host's stack holds only so many calls: a text is refused before it
+;; fills that. What a macro makes of it may still go deeper.
+(var deep i32 0)
+(const deep-most 1000)
+
 (func (reader-new [fs (@ forms)] [text (@ str)] [path (@ str)]) -> (@ reader)
   (let ([r (mem-new (forms-who fs) reader)])
     (set! (reader.fs r) fs)
@@ -374,6 +381,15 @@
 
 ;; Reads a form, which there must be.
 (func (read-any [r (@ reader)]) -> (@? form)
+  (inc! deep)
+  (when (> deep deep-most)
+    (reader-fail r "forms are more than 1000 deep in each other"))
+  (let ([form (read-here r)])
+    (dec! deep)
+    form))
+
+;; Reads a form of any kind, for read-any.
+(func inline (read-here [r (@ reader)]) -> (@? form)
   (reader-skip r)
   (let ([fs (reader.fs r)])
     (case (reader-byte r)
@@ -406,6 +422,7 @@
   (reader-skip r)
   (set! (reader.astray r) 0)
   (set! (reader.astray-bracket r) none)
+  (set! deep 0)
   (set! (reader.from r) (reader.at r))
   (let ([line (reader.line r)])
     (values (if (= (reader-byte r) -1) read-end (i32 (read-any r)))

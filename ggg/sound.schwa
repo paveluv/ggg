@@ -30,7 +30,8 @@
 ;;; the game's own frames fall.
 ;;;
 ;;; What the sound side must not do: wait. It has no heap (a heap has a
-;;; lock) and no frame memory; what it keeps is in buffers. And it has
+;;; lock), and it has no frames: what an instrument takes of the frame's
+;;; memory lasts until it returns. What is kept is in buffers. And it has
 ;;; no clock but the frames it has been asked for: it may be asked for
 ;;; one frame or a thousand, sooner than they are heard or with nobody
 ;;; to hear, and makes the same samples however they are asked for.
@@ -98,7 +99,9 @@
 ;; An instrument: writes the next `frames` samples of the voice at
 ;; `out`, a float each, every one of them, with silence after the
 ;; voice's end; and returns whether the voice goes on. `rate` is frames
-;; to a second. It reads the voice, and writes only its state.
+;; to a second. It reads the voice, and writes only its state. What it
+;; takes of the frame's memory is taken back after it, here: nothing else
+;; would on the sound side, and the sound would end as that ran out.
 (signature (instrument [v (@ voice)] [out (@ f32)] [frames i32]
                        [rate f32])
   -> i32)
@@ -327,6 +330,12 @@
 ;; A frame: what a device makes at once, to each side.
 (layout sound-frame [left f32] [right f32])
 
+(func (played! [v (@ voice)] [out (@ f32)] [frames i32] [rate f32]) -> i32
+  (let ([mark (frame-mark)]
+        [on (instrument (voice.by v) v out frames rate)])
+    (frame-back! mark)
+    on))
+
 ;; Writes the module's sound at `out`: its next `frames` frames, every
 ;; voice added. This is the module as one source; nothing here keeps
 ;; the sum within 1.
@@ -345,8 +354,7 @@
                     [wait (if (< age 0) (min n (- 0 age)) 0)])
                 (set! (voice.age v) (+ age wait))
                 (when (< wait n)
-                  (let ([on (instrument (voice.by v) v (+ mono wait)
-                                        (- n wait) rate)]
+                  (let ([on (played! v (+ mono wait) (- n wait) rate)]
                         [left (voice.left v)]
                         [right (voice.right v)])
                     (for (i wait n)
@@ -432,7 +440,7 @@
     (while (< done frames)
       (let ([n (min sound-chunk (- frames done))]
             [to (+ out done)])
-        (unless (instrument by v to n rate)
+        (unless (played! v to n rate)
           (set! done (+ done n))
           (memory.fill (+ out done) 0 (shl (- frames done) 2))
           (return))

@@ -47,7 +47,10 @@ snapshot is not named here, and it says what is owed by the rule. When
 2. For each change, bring its entry here up to date. A feature that has
    come to be everywhere is owed: write it into schwa (`meta/instrs.ss`,
    `meta/schwa.ss`, `meta/asm.ss`), test it (`tests/units.schwa`,
-   `tests/meta.ss`), and set it to `in` in the snapshot.
+   `tests/meta.ss`), and set it to `in` in the snapshot. If it is an
+   instruction that compares, or reads or sets a variable, see whether
+   what trims a function's code must know it (`schwa/trim.schwa`,
+   `meta/trim.ss`).
 3. A feature that stopped being only some engines' can leave
    `tests/portable.sh`, and the stack's own libraries may use it.
 

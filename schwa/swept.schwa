@@ -1,0 +1,14 @@
+;;; schwa/swept.schwa — has the heap give out an arena's memory by who can
+;;; sweep it (sweep.schwa).
+;;;
+;;; It is apart so that only a session's compiler has it: one that builds
+;;; a module and is done imports none of this. A hook of the heap's, which
+;;; is uninterruptible, gets its body from a library that is so too.
+
+(library (schwa swept)
+  (layer 0) (uninterruptible)
+  (import (ggg heap) (schwa sweep))
+  (export))
+
+(impl (arena-own [a (@ arena)] [n i32]) -> i32
+  (swept-alloc a n))

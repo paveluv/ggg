@@ -396,9 +396,9 @@ On the branch `places`, each step a commit that the suite passes.
     and a module of 114: a shape is asked, and a mistake said of it,
     before it is read. So it was a net for the compiler's own
     mistakes.
-  - **The net is kept, and costs no byte.** The looking is behind a
-    constant of the forms' library, `forms-checked`, which is 0.
-    With 1 the compiler is the bytes that it was before, to the last.
+  - **The net is kept, and costs no byte.** The looking is behind
+    `(built-for? checks)` (until 2026-12-23 a constant of the forms'
+    library, `forms-checked`).
     `tests/checked.mjs` builds that one and gives it what the suite
     gives the other: 54 programs, the 276 of `tests/mistakes.schwa`,
     and 240 files with a form mangled. A getter that is given another
@@ -886,7 +886,7 @@ On the branch `places`, each step a commit that the suite passes.
     helper, was 35 bytes more: 11 at each call of it. The helper is a
     macro now, and need not be: since 2026-12-05 a parameter borrows
     the variable that its operand reads, or the number that it is,
-    and such a call is the bytes of its body (SCHWA.md, section 11).
+    and such a call is the bytes of its body (schwa-manual/fast-cpu.md).
     That was work apart from this, and took a fifth off the
     compiler's module.
 
@@ -1851,7 +1851,7 @@ In rings, each whole before the next begins.
 
 **What a ring is.** Its part of both compilers; a part of
 `tests/mistakes.schwa` for every refusal it brings, said in the same
-words by both; the guides (`SCHWA.md`, `README.md`); the suite
+words by both; the guides (`schwa-manual/`, `README.md`); the suite
 passing; and its numbers. The compiler that Chez runs has a thing
 before the compiler in schwa is written with it, since Chez's builds
 that one first.

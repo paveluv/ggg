@@ -80,9 +80,9 @@
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa reader) (schwa wasm)
           (schwa encode) (schwa words) (schwa sweep) (schwa defs)
-          (schwa macro)
-          (schwa expand) (schwa build) (schwa link) (schwa float)
-          (schwa shade) (schwa fits))
+          (schwa swept) (schwa macro)
+          (schwa expand) (schwa build) (schwa suggest) (schwa link)
+          (schwa float) (schwa shade) (schwa fits))
   (export session-begin session-statement session-shading!
           session-child session-use session-end session-load session-in
           session-defs def-name def-kind-name def-says! def-made-of
@@ -417,6 +417,13 @@
                          " is not in this session: "
                          (str (sure (fn.unusable (sure-is fn d))))))))))
 
+;; Whether a function that is defined again may have the place of the one
+;; it replaces. It may not, if it is called otherwise and something took
+;; the old one's value, which may be kept somewhere: that is the old
+;; one's still. Those that call the old one by its name are built again.
+(func (takes-place? [new (@ fn)] [old (@ fn)]) -> i32
+  (or (= (fn.valued old) 0) (same-call? old new)))
+
 ;; Gives a function that is defined again the place of the one it
 ;; replaces.
 (func (take-place! [new (@ fn)] [old (@ fn)])
@@ -525,8 +532,9 @@
     (set! (filled-hook.same h) 0)
     h))
 
-;; The hook that a form declares as it was declared, which an impl has
-;; given a body since: it keeps that body. Or none.
+;; The hook that a form declares as it was declared, which an impl of
+;; another library or session has given a body since: it keeps that body.
+;; Or none.
 (func (same-hook [form (@? form)]) -> (@? fn)
   (when (and (headed? form w-hook) (form-cdr form)
              (= (form-kind (form-car (form-cdr form))) kind-pair)
@@ -539,6 +547,7 @@
         (when-some (u ((@? unit) (def.unit f)))
           (when-some (declared (unit.hook u))
             (when (and (fn.hooked f) (= (fn.hook f) 0)
+                       (!= (fn.body-lib f) session)
                        (form-equal? (unit.form declared) form)
                        (not (unit-stale? declared)))
               (return f)))))))
@@ -552,7 +561,7 @@
       (let ([used ((@ def) (bit-and (vec-i32 looked i) -4))])
         (when-some (l (def.lib used))
           (when (lib-live? l)
-            (if-some (now (open-now used))
+            (if-some (now ((@? def) (map-get (lib.defs l) (def.atom used) 0)))
               (then (when (> (def.changed now) (unit.order u)) (return 1)))
               (else (return 1))))))))
   0)
@@ -698,7 +707,8 @@
           (set! (def.unit d) (i32 u))
           ;; a function that is as it was keeps what its body used
           (unless (and (= d (session-def.old e)) (= (def.kind d) def-fn))
-            (set! (def.uses d) (i32 (words-copy looked)))))))
+            (set! (def.uses d) (i32 (words-copy looked))))
+          (hook-of! u (session-def.old e) d))))
     (when again
       ;; what the unit made before and makes no more
       (let ([defs (lib.defs (sure session))]
@@ -710,7 +720,7 @@
           (set! i (map-next defs (+ i 1))))
         (for (k 0 (vec-count gone))
           (lib-forget! (vec-i32 gone k)))))
-    (bodies-kept! before u)
+    (bodies-kept! before u (!= again none))
     ;; the hooks it filled, and the functions it made, the last first
     (for (i (- (vec-count (sure hooks-filled)) 1) (- hooks 1) -1)
       (let ([f ((@ fn) (filled-hook.fn (vec-at (sure hooks-filled) i)))])
@@ -738,21 +748,23 @@
           (when (and (!= new old) (built? new))
             (vec-push-i32! fns (i32 new))
             ;; a function of the session's is called through its place,
-            ;; and one that is defined again takes the place of the last:
-            ;; the old one has a place by now, if only for this, since
-            ;; what was built to call it calls there
-            ;; but one of a library that every session has is called
-            ;; directly, and has a place only if its value was taken
+            ;; and one that is defined again takes the place of the last,
+            ;; if it may: the old one has a place by now, if only for
+            ;; this, since what was built to call it calls there. But one
+            ;; of a library that every session has is called directly, and
+            ;; has a place only if its value was taken
             (cond
               [(or (called-late? (sure session)) (fn.hooked (sure-is fn new)))
                (when (called-late? (sure session))
                  (set! (fn.late (sure-is fn new)) 1))
                (cond
-                 [(is? fn old)
+                 [(and (is? fn old)
+                       (takes-place? (sure-is fn new) (sure-is fn old)))
                   (drop (fn-slot! (sure-is fn old)))
                   (take-place! (sure-is fn new) (sure-is fn old))]
                  [else (drop (fn-slot! (sure-is fn new)))])]
-              [(and (is? fn old) (fn.slot (sure-is fn old)))
+              [(and (is? fn old) (fn.slot (sure-is fn old))
+                    (takes-place? (sure-is fn new) (sure-is fn old)))
                (take-place! (sure-is fn new) (sure-is fn old))]
               [else (nop)])))))
     (let ([p (mem-new c-who defined)])
@@ -791,18 +803,27 @@
             (set! i (map-next defs (+ i 1)))))))
     out))
 
+;; Notes in a unit, if what it made is the body of a hook of its own
+;; library's, which unit declared the hook.
+(func (hook-of! [u (@ unit)] [old (@? def)] [new (@ def)])
+  (when (body-of-hook? old new)
+    (when-some (gave ((@? unit) (def.unit (sure old))))
+      (set! (unit.hook u)
+            (if (fn.hook (sure-is fn old)) gave (unit.hook gave))))))
+
 ;; Has each hook that the unit `u` declared otherwise than it was keep
-;; the body that another library or a session gave it: what the statement
-;; noted from `from` on is the unit's. The body is still of the unit
-;; that gave it; which gives it again, if the hook is to be called
-;; otherwise than it was.
-(func (bodies-kept! [from i32] [u (@ unit)])
+;; the body that another library or a session gave it, or if the unit is
+;; made again, any body: what the statement noted from `from` on is the
+;; unit's. The body is still of the unit that gave it; which gives it
+;; again, if the hook is to be called otherwise than it was.
+(func (bodies-kept! [from i32] [u (@ unit)] [again i32])
   (for (i from (vec-count (sure c-session-defs)))
     (let ([e (vec-at (sure c-session-defs) i)])
       (when-is (new fn (session-def.new e))
         (when-is (old fn (session-def.old e))
           (when (and (!= new old) (fn.hook new) (fn.hooked old)
-                     (= (fn.hook old) 0) (!= (fn.body-lib old) (fn.lib old)))
+                     (= (fn.hook old) 0)
+                     (or again (!= (fn.body-lib old) (fn.lib old))))
             (set! (fn.param-names new) (fn.param-names old))
             (set! (fn.body new) (fn.body old))
             (set! (fn.body-lib new) (fn.body-lib old))
@@ -825,7 +846,10 @@
             (for (k 0 (vec-count (sure lent-bodies)))
               (when (= (vec-i32 (sure lent-bodies) k) (i32 old))
                 (set! (vec-i32 (sure lent-bodies) k) (i32 new))))
-            (hook-filled! new)))))))
+            ;; but one whose body is of its own library or session is
+            ;; found by its name
+            (when (!= (fn.body-lib new) (fn.lib new))
+              (hook-filled! new))))))))
 
 ;; Builds what a unit defined, and returns its functions and the rest of
 ;; what it made that runs, a vector; but for what was defined again
@@ -1174,7 +1198,10 @@
             (= (field.store (sure-is field old))
                (field.store new))
             (= (field.type (sure-is field old))
-               (field.type new)))]
+               (field.type new))
+            ;; several of a thing, which are read by a place of one
+            (= (field.gives (sure-is field old))
+               (field.gives new)))]
       [(new layout-def)
        (and (= (layout-def.size (sure-is layout-def old))
                (layout-def.size new))
@@ -1317,7 +1344,9 @@
         [i (map-next defs 0)])
     (while (>= i 0)
       (let ([d ((@ def) (map-value-at defs i))])
-        (when (and (= (def.unit d) u) (stale? d)) (return d)))
+        (when (or (and (= (def.unit d) u) (stale? d))
+                  (declares-stale? u d))
+          (return d)))
       (set! i (map-next defs (+ i 1)))))
   (if-some (f (stale-given (sure fills) u))
     (then f)
@@ -1328,10 +1357,17 @@
 (func (stale-given [hooks (@ (vec i32))] [u i32]) -> (@? def)
   (for (i 0 (vec-count hooks))
     (let ([f ((@ fn) (vec-i32 hooks i))])
-      (when (or (and (= (def.unit f) u) (stale? f))
-                (= (i32 (stale-hook f)) u))
+      (when (or (and (= (def.unit f) u) (stale? f)) (declares-stale? u f))
         (return f))))
   none)
+
+;; Whether a unit declared a hook, which has a body from another, and is
+;; to declare it again.
+(func (declares-stale? [u i32] [d (@ def)]) -> i32
+  (if-is (f fn d)
+    (then (if-some (declared (stale-hook f)) (then (= (i32 declared) u))
+                   (else 0)))
+    (else 0)))
 
 ;; Returns the units that have something stale, the first built first:
 ;; the session's, and those of the sessions below it, and of the
@@ -1347,7 +1383,11 @@
             (let ([d ((@ def) (map-value-at defs i))])
               (when (and (def.unit d) (not (seen? units (def.unit d)))
                          (stale? d))
-                (vec-push-i32! units (def.unit d))))
+                (vec-push-i32! units (def.unit d)))
+              (when-is (f fn d)
+                (when-some (declared (stale-hook f))
+                  (unless (seen? units (i32 declared))
+                    (vec-push-i32! units (i32 declared))))))
             (set! i (map-next defs (+ i 1)))))))
     (stale-given-units! units (sure fills))
     (stale-given-units! units (sure lent-bodies))
@@ -2309,7 +2349,14 @@
                    (form-cons (sure c-forms) (form-car (form-cdr form)) rest 0)
                    0)))]
     [(defines? form) (define-statement! form none l)]
-    [else (run-statement! form)]))
+    [else
+     ;; a word that is not defined may have been meant to define
+     (let ([head (if (= (form-kind form) kind-pair) (form-car form) none)]
+           [wanted (bit-or wants-call wants-definer)])
+       (when (and (unknown? head) (str-len (meant head wanted none)))
+         (drop (form-in! (i32 form)))
+         (not-a "" head " is not defined" wanted none)))
+     (run-statement! form)]))
 
 ;; What a session builds it keeps, and the compiler tells a place in its
 ;; memory from other numbers by its sign: so it is done before 2 GB of
@@ -2318,10 +2365,6 @@
   (when (> (memory.size) 31000)
     (fail (string-of "the session has built so much that its compiler has "
                      "no more memory: begin it again"))))
-
-;; The compiler's memory is given out by who can sweep it.
-(impl (arena-own [a (@ arena)] [n i32]) -> i32
-  (swept-alloc a n))
 
 ;; Gives back what the compiler made and has no more use of, once enough
 ;; was made since the last time: here, as an answer begins, where no
@@ -2523,6 +2566,8 @@
 ;; answer, if it is a text.
 (func (answer-begins! [text (@? str)])
   (answer-empty!)
+  ;; a file may have been written since the last answer
+  (files-forget!)
   (tidy! text)
   (answered-now!))
 

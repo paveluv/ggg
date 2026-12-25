@@ -143,6 +143,10 @@ typedef struct wasm_trap_t wasm_trap_t;
 wasm_trap_t *wasmtime_trap_new(const char *message, size_t length);
 void wasm_trap_message(const wasm_trap_t *trap, wasm_byte_vec_t *said);
 void wasm_trap_delete(wasm_trap_t *trap);
+// Writes after what is in `why` the functions that a trap was in, as the
+// program's own table of symbols has them (host/c/frames.h), in one that
+// is built with checks; in another, nothing.
+void native_trap_functions(const wasm_trap_t *trap, char *why, size_t size);
 
 // ---- the module, a store, and what an instance is given and gives
 

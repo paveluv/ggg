@@ -152,7 +152,7 @@ export function keyboard(whose) {
     const was = down.get(place(e));
     if (was && was[1] !== key) was[0].keyUp(was[1], mods(e));
     down.set(place(e), [to, key]);
-    to.key(key, mods(e), e.timeStamp);
+    to.key(key, mods(e), e.timeStamp, e.repeat);
     e.preventDefault();
   });
   window.addEventListener('keyup', (e) => {

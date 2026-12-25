@@ -110,8 +110,8 @@ To make an app of your own, put its top file in `apps/`, build it with
 
 `./build NAME` looks only in `apps/` and `games/`. To compile any other
 file, such as a program or a test, run schwac yourself:
-`node tools/run.mjs out/schwac.wasm FILE out/NAME.wasm wgsl`. SCHWA.md
-is the guide to writing schwa.
+`node tools/run.mjs out/schwac.wasm FILE out/NAME.wasm wgsl`. The
+[schwa manual](schwa-manual/README.md) says how to write schwa.
 
 The compiler's module is not kept in the repository: Chez builds it
 wherever the tree is built. `./build schwac-native` also makes the
@@ -329,6 +329,19 @@ makes this one:
 node tools/run.mjs out/read-forms.wasm games/fireflies.schwa out/forms.txt
 ```
 
+A module can also be built to look at what it does with its memory. It
+then stops at a block that is freed twice, or written past its end, or
+used after it was freed, in a function that is named for the mistake:
+
+```bash
+FOR=wgsl+checks ./build fireflies            # an app
+./build program tests/get.schwa --checks     # a program
+```
+
+`./build test` runs most of its modules both ways. A build without
+`checks` has not a byte of it. [The manual](schwa-manual/memory.md) says
+what it finds, and what it doesn't see.
+
 A session builds a module a statement at a time, and runs what it
 builds:
 
@@ -508,9 +521,10 @@ shaders (`tools/measure.mjs`).
   terminal.
 - `build`: the build script. Its header lists every command.
 - `out/`: what `./build` writes. Git ignores it.
-- `SCHWA.md`: the guide to writing schwa, for agents and anyone else
-  who writes it, with what makes its code fast. It changes with the
-  language.
+- `schwa-manual/`: how to write schwa, for agents and anyone else who
+  writes it, and what makes its code fast. It has a file for each topic,
+  and `schwa-manual/README.md` says what each covers. It changes with
+  the language.
 - `WEBASSEMBLY.md` and `SHADERS.md`: the ledgers of what schwa has of
   WebAssembly, and of a GPU.
 - `WISHLIST.md`: what writing schwa has shown that it needs and doesn't
@@ -548,7 +562,7 @@ begins with a header, and the rest of the file is its definitions:
   parts are libraries in the folder of its name:
   `(games tailwind ground)` is `games/tailwind/ground.schwa`. To find
   the file, schwac looks in the folder it runs in, and then in each
-  folder that `--lib` names (SCHWA.md).
+  folder that `--lib` names (schwa-manual/tools.md).
 - A build starts from one top file and loads what it imports, each
   library once. So `./build tailwind` needs no list of files.
 - A name belongs to its library unless the header exports it. Two
@@ -754,7 +768,7 @@ which:
   says where the first one is.
 
 A module holds only the code that the functions it exposes to the host
-can reach. Fireflies is 34.6 KB. Of that, 12.7 KB is its shader, as
+can reach. Fireflies is 34.2 KB. Of that, 12.7 KB is its shader, as
 the compiler writes it in WGSL, and about 6 KB is the code of its
 sound. A frame costs it about 60 microseconds on the CPU, including the
 host's calls to the GPU.
@@ -762,7 +776,7 @@ host's calls to the GPU.
 ## Schwa
 
 A library is made of definitions: functions, globals, constants,
-layouts of memory, macros and a few more (SCHWA.md, section 3, lists
+layouts of memory, macros and a few more (schwa-manual/language.md lists
 them). A function's body is WAT in folded form:
 
 ```scheme
@@ -800,7 +814,7 @@ them). A function's body is WAT in folded form:
   names it as one that can't be. A number is not a place, and a place
   is not a number, without a cast: `((@ shot) a)`, `(i32 p)`.
   [PLACES.md](PLACES.md) is the design and says what is built of it,
-  and [SCHWA.md](SCHWA.md) has every form.
+  and [the manual](schwa-manual/places.md) has every form.
 - **Sum layouts.** `(layout fn (sub def) ...)` is a layout whose first
   fields are those of `def`.
   `(sum-layout (def d) (def.kind d) [def-fn fn] [def-global gvar])`
@@ -980,9 +994,13 @@ them). A function's body is WAT in folded form:
   any thread. The code then takes the word and passes the bits to the
   host's `"host" "attention"`. That returns 0 to go on, at once or
   after a wait, or anything else to stop the code there, as a trap.
-  The module is left as it was, and can be called again. To ggg's
-  hosts, bit 1 means stop. Two more bits are for a session: bit 4 is a
-  bell for its threads, and bit 8 says that the session is over.
+  The module can be called again. What the code had begun to change
+  stays as it was at that moment, perhaps half changed, unless it is
+  inside a library that says `(uninterruptible)` (below). To ggg's
+  hosts, bit 1 means stop, and the top bit means stop at once. Three
+  more bits are for a session: bit 4 is a bell for its threads, bit 8
+  says that the session is over, and bit 16 that a key which stops was
+  pressed.
 
   - The compiler puts the checks in (`schwa/expand.schwa`,
     `schwa/link.schwa`), so you write the code as any other. A
@@ -1007,8 +1025,34 @@ them). A function's body is WAT in folded form:
   - Under an engine with JSPI, the host's answer may be a promise. The
     code waits for it while the host does its own work, and then goes
     on (`tests/stops.mjs` does this under Node).
-  - What a check doesn't reach: a host function that doesn't return,
-    and one instruction that fills or copies a great deal of memory.
+  - What a check doesn't reach: a host function that doesn't return, one
+    instruction that fills or copies a great deal of memory, and a wait of
+    the module's own (`memory.atomic.wait32`) with no limit. The waits of
+    `ggg/lock` have one.
+  - A library that says `(uninterruptible)` in its header finishes what
+    its functions have begun before the code stops. The heap, locks,
+    frame memory, vectors, maps and tables of names say it. Without it, a
+    stop could leave the heap locked for good, or a map without some of
+    its keys. The price is that a stop waits for the function to finish:
+    2 ms while a map of 200,000 keys grows, 23 ms for one of 3 million,
+    and 0.3 s for a table of 4 million names.
+  - The checks in such a library read only the top byte of the word. A
+    host sets the top bit when it is asked to stop code that was asked
+    already and hasn't checked since. So a second Control-C stops the
+    code at once, even in a loop of the heap that has no end. What it was
+    changing may then be half changed. A key that is held down doesn't
+    count as pressed again, except at a terminal, which can't tell.
+  - Such a library may call only the host and other libraries that say
+    the word, and no function that is a value, since that code could be
+    stopped. A hook of it can get its body only from a library that says
+    the word. Both compilers refuse anything else, in every module.
+  - Macros and inline functions are written out in the code that uses
+    them, and are stopped or finished as that code is. So such a library
+    may use those of any library, and an inline function of its own may
+    have no loop.
+  - The stack can run out inside any call, and no check is involved. In
+    an interruptible module the heap stays whole then too, and can be
+    used again, unless the module is built with `checks`.
 - **References.** A reference points to what isn't in memory: a
   function (`funcref`), a host object that the module can't look
   inside (`externref`), or an exception that was caught (`exnref`).
@@ -1118,7 +1162,7 @@ them). A function's body is WAT in folded form:
   all of them are `v128`; the lanes are schwa's, and two kinds of
   lanes don't mix. The operators take vectors as they take numbers,
   and stand for the instruction of those lanes; so does `clamp` of
-  `ggg/math`. SCHWA.md, section 7, has the details.
+  `ggg/math`. `schwa-manual/vectors.md` has the details.
 
   ```scheme
   (func (sum-floats [p (@ f32x4)] [n i32]) -> f32   ; n is a multiple of 4
@@ -1169,7 +1213,7 @@ divides evenly and a float if not: `(/ 7 2)` is 3.5, an error where an
 `i32` is wanted, and `(i32 (/ 7 2))` is 3. An operator on constants of
 a type, such as `(+ (i32 2) (i32 3))`, or on vectors of constants, is
 evaluated at build time too, to what its instruction would give.
-SCHWA.md, section 5, says which operators, and the exceptions.
+`schwa-manual/language.md` says which operators, and the exceptions.
 
 `(consts 0 kind-box kind-segment kind-polygon)` names integers in a
 row, for kinds that only have to differ.
@@ -1234,7 +1278,7 @@ own. Any other argument is evaluated into a variable that the call
 makes. A `let` that only gives a variable another name, `[b a]`,
 borrows the same way. Borrowing cut a fifth off the compiler's own
 module, and two thirds off the time it takes to build itself.
-SCHWA.md, section 11, has the exact rules.
+`schwa-manual/fast-cpu.md` has the exact rules.
 
 Each call decides whether it is inlined. A function's `inline` is only
 the default, for calls that don't say:
@@ -1394,7 +1438,10 @@ it begins with `(interruptible)` and `(shared-memory pages)` among its
 libraries, as a module's top file says them, and every piece is built
 that way. While a statement runs, Control-G, Escape or Control-C
 raises the word that the session's code looks at. The statement stops
-and says "it was stopped", and the session keeps all it had.
+and says "it was stopped", and the session keeps all it had. Its heap,
+its vectors and its maps are whole, wherever the statement was. If the
+statement is in the middle of changing one, the stop waits for that, and
+a second key stops it at once.
 
 A session has threads, at the terminal, in a console in a browser and in
 a desktop's window. `(pool-start! 7)` and then `parallel-for` do there
@@ -1413,10 +1460,13 @@ new definition from then on:
 - The data of a session's piece is put in memory once, as a module's is,
   and not by every thread that starts. The word at 8 counts how much of
   it is there.
-- A statement that is stopped, or that traps, may leave a lock held, or
-  a pool working on a job that nobody waits for. The host has the
-  libraries put that right. `lock-broken-off` releases the lock that the
-  thread held, and `pool-broken-off` ends the pool's threads and starts
+- A statement that is stopped may leave a lock of the program's own held,
+  or a pool working on a job that nobody waits for. The heap finishes
+  what it is doing before a stop (`(uninterruptible)`, above), but a
+  trap, or a second stop, may leave its lock held too. The host has the
+  libraries put that right. `thread-broken-off` releases the locks that
+  the thread held (`lock-broken-off`, `heap-broken-off`) and gives back
+  its frame memory. `pool-broken-off` ends the pool's threads and starts
   as many again. A thread that doesn't check the word within a quarter
   of a second, as in a loop of the host's, is ended where it is.
 - A thread that traps stops the statement that waits for it. The
@@ -1471,7 +1521,9 @@ that the session's code checks. The session's host answers the check
 with a promise: the statement waits a turn, in which the app handles
 what was sent, and then goes on. So the keys and the screen stay live
 while a statement runs, and Escape reaches the app, which asks its host
-to stop the statement. This needs JavaScript Promise Integration
+to stop the statement. The screen waits only while a function of an
+`(uninterruptible)` library works, mostly for less than a millisecond. A
+second Escape ends one that hangs. This needs JavaScript Promise Integration
 (JSPI), which lets the engine suspend a call. Without it, the screen
 waits for the statement, and Escape still stops it. Two long statements can't
 run at once: a statement entered while another runs is built at once,
@@ -1485,10 +1537,12 @@ must answer the same, a piece to the byte and a mistake to the word
 (`tools/sessions.mjs`, `tests/pieces.schwa`). Only schwac says where a
 function can run, so those lines are left out of the comparison. The
 two differ when a statement changes more than a function's body. The
-Chez compiler then builds every function of the session again, and
-knows no more than that; `tests/depends.schwa` tests what schwac does
-instead. Under schwac, the session's test (`tests/session.schwa`, 137
-statements) runs about six times as fast as under the Chez compiler.
+Chez compiler then builds every function of the session again, and of
+the rest what names something that changed; `tests/depends.schwa` tests
+what schwac does instead. What must be right in both is in
+`tests/again.schwa`. Under schwac, the session's test
+(`tests/session.schwa`, 148 statements) runs more than five times as
+fast as under the Chez compiler.
 
 - A function of the session's own is called through its place in the
   table. Defined again, it is the one that everything calls from then
@@ -1530,7 +1584,10 @@ statements) runs about six times as fast as under the Chez compiler.
   again: a buffer of a layout with one field more, or a global whose
   first value is a constant that has changed. A function with a new body
   takes the old one's place, and nothing is built again but what holds
-  the function itself: a reference to it, or elements kept aside. A
+  the function itself: a reference to it, or elements kept aside. One
+  whose parameters or result are of other types gets a place of its
+  own: a value of the old function that was kept still calls the old
+  one. A
   field that a layout or a struct no longer has is taken out with it,
   and so is a name that a macro's use no longer makes.
 - The answer to a statement says what it did:
@@ -1995,7 +2052,8 @@ shows one check at a time, what to do and what you should then see.
   is broken off at its next look, as every session is interruptible, on
   a memory that its threads share. In a stopped window that is a
   statement: its bar says "no answer for 3 s", and the button stops it
-  until it is broken off.
+  until it is broken off. Pressed again before that, the button stops it
+  at once, even inside a library that is `(uninterruptible)`.
 - An app in a window has threads as it has in a page of its own: Galaxy
   is in the launcher, and a step of it on the machine's 48 threads
   takes 1.1 ms there and 1.0 to 1.1 alone. Stopped, its threads wait
@@ -2134,6 +2192,10 @@ also build itself, to the same bytes, and the tests check that it does.
     the libraries it imports;
   - `schwa/link.schwa`: the linker, which makes a module of what the
     host is given, or a piece of a few definitions for a session.
+  - `schwa/trim.schwa`: takes out of a function's code what it can do
+    without, as the linker comes to it: jumps, variables that are read
+    once, tests of tests;
+  - `schwa/suggest.schwa`: what was meant, where a name is not defined.
 - `schwa/shade.schwa`, `schwa/fits.schwa`, `schwa/wgsl.schwa`,
   `schwa/spirv.schwa` and `schwa/msl.schwa`: shaders, where a function
   can run, and the three shading languages (see "Shaders" below).
@@ -2157,9 +2219,9 @@ also build itself, to the same bytes, and the tests check that it does.
 It is a rewrite, part by part, of the Chez compiler. It builds itself:
 the module that it makes of its own sources is the one that the Chez
 compiler makes of them, to the byte, and that module, built by itself,
-builds itself the same again. Its sources are nearly 30,000 lines
-(about 31,500 with the libraries they import), and its module,
-`out/schwac.wasm`, is 341 KB. Under Node it builds itself in about a
+builds itself the same again. Its sources are about 31,400 lines
+(34,200 with the libraries they import), and its module,
+`out/schwac.wasm`, is 345 KB. Under Node it builds itself in about a
 tenth of a second, start to finish; the Chez compiler takes eight
 times as long.
 
@@ -2248,6 +2310,14 @@ one it said. It then writes no module, and its status is 1. The Chez
 compiler, and a session, stop at the first. schwac alone also checks
 the functions that a module did not take, once the module's bytes
 are made: a mistake in a function that nothing calls is said too.
+
+Where a name is not defined, both say which library exports it, or the
+nearest name that is there (`schwa/suggest.schwa`, `meta/suggest.ss`).
+And both take the same things out of a function's code once it is made
+(`schwa/trim.schwa`, `meta/trim.ss`). Each pair holds the same rules in
+the same order, so change both together: `tests/compile.sh` compares
+their bytes, `tests/mistakes.mjs` their words, and `tests/trimmed.mjs`
+holds what trimmed code returns to JavaScript.
 
 Each part is held to the Chez one it replaces (`tests/programs.sh`):
 
@@ -2400,8 +2470,10 @@ The aim is that whatever a GPU can do, a shader in schwa can say: every
 instruction on those numbers, the GPU's built-in functions and
 textures, every kind of memory it has, and every way it has of writing
 pixels to what is drawn on. [SHADERS.md](SHADERS.md) is the ledger of
-that, with what is still owed. [SCHWA.md](SCHWA.md), the guide to
-writing schwa, has a section on shaders.
+that, with what is still owed. The schwa manual says how to
+[write a shader](schwa-manual/shaders.md), how to
+[draw with it](schwa-manual/gpu.md), and what makes it
+[fast](schwa-manual/fast-gpu.md).
 
 - **A shader's data is in shader memories.** A GPU buffer is a
   shader memory, `(shader-memory name type)`, holding things of a
@@ -2917,11 +2989,11 @@ itself, or reads one from a WAV file (`ggg/wav.schwa`) or an MP3
 (`ggg/mp3.schwa`). The MP3 decoder is written in schwa: MPEG-1, 2 and
 2.5, layer III. It decodes some 2,000 times as fast as the sound
 plays, and every sample is within 1 of ffmpeg's (`tests/mp3.mjs`).
-The 98 seconds of narration of a picture book, an MP3 of 1.6 MB,
-decode in 50 milliseconds; the same sound as a WAV would be 8.7 MB to
-read. A clip can be limited to a range of its frames, so that one
-recording holds many lines and each is played by itself. SCHWA.md lists
-the functions.
+98 seconds of speech, an MP3 of 1.6 MB, decode in 50 milliseconds; the
+same sound as a WAV would be 8.7 MB to read. A clip can be limited to a
+range of its frames, so that one recording holds many lines and each is
+played by itself.
+`schwa-manual/sound.md` lists the functions.
 
 Making the frames is cheap. A block of 128 frames lasts 2,667
 microseconds. 32 voices take 24 to 35 of those in Node (45 to 56 with

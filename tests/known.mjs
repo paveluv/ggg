@@ -10,7 +10,9 @@
 // number is given to a function that is written out, and its body
 // never sets the parameter. So, first, every function that the module
 // exposes as NAME-by-hand says without that what NAME says with it,
-// and the two must be the same bytes.
+// and the two must be the same bytes. And the function never-called,
+// which is named only after a number that settles an and or an or, is
+// not in the module.
 //
 // Then what the compiler works out must be what the engine does. A
 // module is written of every operator of two, for each type of number
@@ -22,7 +24,11 @@
 // return the same. The first must be one constant and no more, unless
 // its instruction would trap or a NaN is in it, which the compiler
 // leaves to the engine; and then it must not be. Both compilers build
-// that module, to the same bytes.
+// that module, to the same bytes. In it as well is every operator of a
+// whole number and a float as they are written, with no type said: the
+// whole number is the float that it is beside, so 0 is 0.0 and not -0.0.
+// And so are two whole numbers of which one does not go into the other:
+// each is a float first, also past 2^53, where that is another number.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
@@ -91,10 +97,16 @@ for (const [name, body] of functions) {
   }
 }
 if (pairs === 0) fail(`${path} has no pair of functions to hold`);
+if (known.includes('never-called')) {
+  fail(`${path} has never-called, which nothing calls`);
+}
 const pairsOf = new WebAssembly.Instance(new WebAssembly.Module(known), {})
   .exports;
-if (pairsOf['summed-to-four']() !== 10) {
-  fail(`summed-to-four is ${pairsOf['summed-to-four']()}, and not 10`);
+for (const [name, wanted] of [['summed-to-four', 10],
+                              ['rounds-of-two', 1024]]) {
+  if (pairsOf[name]() !== wanted) {
+    fail(`${name} is ${pairsOf[name]()}, and not ${wanted}`);
+  }
 }
 try {
   pairsOf['by-nothing']();
@@ -226,6 +238,41 @@ for (const [shape, [type, count, operators]] of Object.entries(lanes)) {
   }
 }
 
+// Two numbers as they are written, which are floats where they are
+// worked out as the module runs.
+function beside(operator, x, y) {
+  const k = cases.length;
+  const result = compares.has(operator) ? 'i32' : 'f64';
+  text += `(func (known${k}) -> ${result}\n` +
+          `  (${operator} ${x} ${y}))\n` +
+          `(func (engine${k}) -> ${result}\n` +
+          `  (let ([x f64 ${x}] [y f64 ${y}])\n` +
+          `    (${operator} x y)))\n` +
+          `(expose "known${k}" known${k})\n` +
+          `(expose "engine${k}" engine${k})\n`;
+  cases.push({ type: 'f64', operator, a: x, b: y, untyped: true });
+}
+
+// a whole number and a float. Not 0 to be added, or 1 to multiply by:
+// each is left out, of whatever is beside it
+for (const operator of floats) {
+  for (const whole of [0, 1, -1, 3, 9007199254740993n]) {
+    for (const float of [0, -0, 1, -1, 0.5, -2.5, 1e300]) {
+      if (operator === '+' && whole === 0) continue;
+      for (const [a, b] of [[whole, float], [float, whole]]) {
+        if (a === whole) beside(operator, String(a), written('f64', b));
+        else beside(operator, written('f64', a), String(b));
+      }
+    }
+  }
+}
+
+// two whole numbers, divided
+for (const [a, b] of [
+  ['1', '3'], ['-7', '2'], ['4294967296', '9007199254740993'],
+  ['9007199254740993', '10'], ['9223372036854775807', '9007199254740993'],
+  ['-9007199254740995', '9007199254740997']]) beside('/', a, b);
+
 mkdirSync('out/known', { recursive: true });
 writeFileSync('out/known/folds.schwa', text);
 const ran = spawnSync('node', ['tools/run.mjs', compiler,
@@ -262,9 +309,10 @@ const same = (a, b) => Array.isArray(a)
 let worked = 0;
 let left = 0;
 for (let k = 0; k < cases.length; k++) {
-  const { type, operator, a, b, lanes } = cases[k];
-  const call = `(${operator} (${type} ${lanes ? a : written(type, a)}) ` +
-               `(${type} ${lanes ? b : written(type, b)}))`;
+  const { type, operator, a, b, lanes, untyped } = cases[k];
+  const call = untyped ? `(${operator} ${a} ${b})`
+    : `(${operator} (${type} ${lanes ? a : written(type, a)}) ` +
+      `(${type} ${lanes ? b : written(type, b)}))`;
   const outcome = (f) => {
     try { return { value: f() }; } catch (e) {
       if (e instanceof WebAssembly.RuntimeError) return { trap: true };
@@ -279,7 +327,7 @@ for (let k = 0; k < cases.length; k++) {
          `module is built, and ${engine.trap ? 'a trap' : engine.value} ` +
          `by the engine (known${k} and engine${k})`);
   }
-  if (lanes) continue;
+  if (lanes || untyped) continue;
   const nan = type[0] === 'f' &&
     [a, b, engine.value].some(v => Number.isNaN(v));
   const one = constant(foldBodies.get(`known${k}`));

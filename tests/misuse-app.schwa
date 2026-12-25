@@ -1,0 +1,79 @@
+;;; tests/misuse-app.schwa — an app that does something wrong with its
+;;; memory as it draws its third frame. Built with checks, each host with
+;;; a window is to say that it stopped, and in which functions: the first
+;;; is named for the mistake (ggg/heap.schwa). Its argument says which:
+;;;
+;;;   freed-twice   gives a block back twice; so does no argument
+;;;   deep          writes past a vector's room, and gives it back from
+;;;                 within functions of its own, which the host says too
+;;;   kept          writes past a block that it keeps, and never gives
+;;;                 back: the next frames find it
+;;;   late          logs a string of the frame before, which the host
+;;;                 can't: it is longer than memory
+;;;   heard         plays an instrument that gives a block back twice, on
+;;;                 the module's sound side, which has a thread of its own
+;;;                 in some hosts: the sound stops, and the app goes on.
+;;;                 A browser hears nothing until a key goes down, so
+;;;                 the note is begun again and again
+
+(module (tests misuse-app)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg host) (ggg args)
+          (ggg gfx) (ggg shell) (ggg sound)))
+
+(var frames i32 0)
+(var how (@ str) "freed-twice")
+(var table (@? i32) none)
+(var title (@? str) none)
+
+(layout level [foes (@ (vec i32))])
+
+(func (give-back-twice)
+  (let ([a (heap-alloc 40)])
+    (heap-free a 40)
+    (heap-free a 40)))
+
+(func (level-free! [l (@ level)])
+  (vec-free! (level.foes l))
+  (mem-free none (i32 l) (size-of level)))
+
+(func (next-level [l (@ level)])
+  (level-free! l))
+
+(func (past-the-foes)
+  (let ([l (mem-new none level)]
+        [foes (vec-of none i32)])
+    (set! (level.foes l) foes)
+    (vec-add! foes 1)
+    (set! (^ (+ (vec-at foes 0) 8)) 1)
+    (next-level l)))
+
+(func (fill-table [t (@ i32)])
+  (for (i 0 101)
+    (set! (^ (+ t i)) i)))
+
+(func (log-late [s (@ str)])
+  (host-log s))
+
+;; The numbers that a note is begun with: an instrument may have so many.
+(buffer note f32 (/ sound-numbers-bytes 4))
+
+(func (rings-twice [v (@ voice)] [out (@ f32)] [n i32] [rate f32]) -> i32
+  (give-back-twice)
+  1)
+
+(impl (app-init)
+  (when (arg-count) (set! how (arg none 0)))
+  (set! table (mem-new none i32 100)))
+
+(impl (app-draw [w f32] [h f32])
+  (fill-box 0.0 0.0 w h (rgb #x102030))
+  (inc! frames)
+  (when (and (str=? how "heard") (= (rem frames 10) 3))
+    (drop (sound-play (function instrument rings-twice) note 0.5 0.0 1.0)))
+  (when (= frames 2) (set! title (string-of "Level " (int frames))))
+  (when (= frames 3)
+    (cond
+      [(str=? how "freed-twice") (give-back-twice)]
+      [(str=? how "deep") (past-the-foes)]
+      [(str=? how "kept") (fill-table (sure table))]
+      [(str=? how "late") (log-late (sure title))])))

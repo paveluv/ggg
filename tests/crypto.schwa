@@ -48,6 +48,14 @@
 
 (expose "hkdf" hkdf-made)
 
+;; n bytes made of the key at `output`, written `key` bytes past where it
+;; is, and of an `info` that is `info` bytes past it.
+(func (hkdf-over [kind i32] [key i32] [info i32] [infon i32] [n i32])
+  (hkdf-expand kind output (hash-size kind) (+ output info) infon
+               (+ output key) n))
+
+(expose "hkdf-over" hkdf-over)
+
 (func (same [a (@ u8)] [b (@ u8)] [n i32]) -> i32
   (same-secret? a b n))
 
@@ -183,3 +191,7 @@
   (ecdsa? (curve-of which) key kn r rn s sn digest dn))
 
 (expose "ecdsa" ecdsa-checked)
+
+;; In a build with checks, looks at every block, in use or freed: for the
+;; end of the test.
+(expose "heap-check" heap-check!)

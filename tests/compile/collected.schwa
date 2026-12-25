@@ -299,6 +299,13 @@
 (func (applied-last [f (ref unary)] [x i32]) -> i32
   (return_call_ref unary f x))
 
+;; written out, it leaves itself alone
+(func inline (applied-within [f (ref unary)] [x i32]) -> i32
+  (return_call_ref unary f x))
+
+(func (applied-twice [f (ref unary)] [x i32]) -> i32
+  (+ (applied-within f x) (applied-within f (+ x 1))))
+
 (func (once [t (ref thunk)])
   (call_ref thunk t))
 

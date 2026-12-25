@@ -7,8 +7,13 @@
 // "trap:..." is a function that must trap. The host is Node's
 // (host/node/node.mjs): files and a log are real, and what would draw
 // does nothing.
+//
+// What a module exports as "heap-check" is called after each test that
+// passed: in a build with checks it looks at every block of the heap
+// (ggg/heap.schwa), and what it finds is that test's doing. Most of what
+// it finds it mends, and the tests that follow are looked at too.
 import { readFileSync } from 'node:fs';
-import { nodeInstance } from '../host/node/node.mjs';
+import { failure, nodeInstance } from '../host/node/node.mjs';
 
 const path = process.argv[2] ?? 'out/tests.wasm';
 const module = await WebAssembly.compile(readFileSync(path));
@@ -59,10 +64,17 @@ const exports = nodeInstance(module, [], undefined, {
     clock(ms) { clock = ms; },
   },
 });
-// What a check that failed says, and the numbers it compared.
+// What a check that failed says, and the numbers it compared. A module
+// that wrote over its own strings may return a place that has none: that
+// is said, and the tests after it are run.
 function said(at) {
   const memory = exports.memory.buffer;
-  const length = new Uint32Array(memory, at, 1)[0];
+  const room = memory.byteLength - 4 - at;
+  const length = room < 0 || at % 4 ? Infinity
+    : new Uint32Array(memory, at, 1)[0];
+  if (length > room) {
+    return `it returned ${at}, where the module has no string`;
+  }
   let text = new TextDecoder().decode(new Uint8Array(memory, at + 4, length));
   const type = exports['check:type']?.value ?? 0;
   if (type) {
@@ -76,6 +88,17 @@ function said(at) {
 }
 
 let failed = 0, ran = 0;
+let look = exports['heap-check'];
+
+// Looks until nothing is found, after a test that failed: what else it
+// did is no other test's. What is found time and again is not mended.
+function again() {
+  for (let k = 0; look && k < 100; k++) {
+    try { return look(); } catch { /* it is that test's */ }
+  }
+  look = undefined;
+}
+
 for (const [name, f] of Object.entries(exports)) {
   const trap = name.startsWith('trap:');
   if (!trap && !name.startsWith('test:')) continue;
@@ -88,16 +111,19 @@ for (const [name, f] of Object.entries(exports)) {
   try {
     result = f();
     if (trap) result = 'it returned, and should have trapped';
+    if (result === 0) look?.();
   } catch (e) {
     // a trap is a RuntimeError; what the module threw and nothing in it
-    // caught is an Exception, which is never what a test is for
+    // caught is an Exception, which is never what a test is for. A trap
+    // says which functions it was in: in a module that checks itself the
+    // first of them is named for the mistake
     result = trap && e instanceof WebAssembly.RuntimeError ? 0
-      : e instanceof WebAssembly.Exception ? 'it threw, and nothing caught it'
-      : String(e);
+      : failure(e)?.join('\n') ?? String(e);
   }
   console.log = log;
   if (result !== 0) {
     failed++;
+    again();
     console.log(`FAIL ${name.slice(5)}: ` +
                 (typeof result === 'number' ? said(result) : result));
   }

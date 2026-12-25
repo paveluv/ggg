@@ -308,15 +308,16 @@ uint32_t own_texture(Layer *of, const char *named, uint32_t w, uint32_t h,
          | (stored ? VK_IMAGE_USAGE_STORAGE_BIT : 0)),
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
-  VkMemoryRequirements needs;
-  if (vkCreateImage(vk_device, &as, NULL, &own->image) != VK_SUCCESS) {
-    own->image = VK_NULL_HANDLE;
-    gpu_fail("the GPU makes no texture of the format %s", named);
+  const char *why;
+  if (!vk_image(&as, &own->image, &own->memory, &why)) {
+    char asked[160];
+    snprintf(asked, sizeof asked,
+             "%s texture of the format %.32s, %u by %u, of %u layers, %u "
+             "levels and %u samples", why, named, own->w, own->h, own->deep,
+             own->levels, own->samples);
+    gpu_fail("the GPU %s", asked);
     return id;
   }
-  vkGetImageMemoryRequirements(vk_device, own->image, &needs);
-  vk_memory(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &own->memory);
-  vkBindImageMemory(vk_device, own->image, own->memory, 0);
   // fit for every use, from here on
   VkImageMemoryBarrier fit = {
     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,

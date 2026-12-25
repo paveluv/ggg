@@ -1,59 +1,48 @@
 // tests/checked.mjs - holds the compiler in schwa to a build of itself
-// that looks before it reads. The getters of its forms read a field of
-// whatever they are given, and ask nothing: (form-car x) of an x that
-// is no pair is whatever a pair has there (schwa/forms.schwa). In a
-// compiler built with forms-checked 1 each looks at the kind first,
-// and traps on another. This builds that compiler and gives it what
-// the suite gave the other (./build test runs this after
-// tests/programs.sh and tests/compile.sh):
+// that checks what it does: one built with the word `checks`. In that
+// one its memory is looked at (ggg/heap.schwa): a block that is read
+// before it is set or after it is given back, freed twice or with
+// another size, or written past its end. And the getters of its forms
+// look before they read: (form-car x) of an x that is no pair is
+// whatever a pair has there (schwa/forms.schwa), and traps in this
+// one. This builds that compiler and gives it what the suite gave the
+// other (./build test runs this after tests/programs.sh and
+// tests/compile.sh):
 //
 // - every file of tests/compile/, every program of the tree, and the
 //   compiler's own two programs: it must say what the other says, and
 //   write the same module, to the byte;
 // - the programs of tests/mistakes.schwa, a mistake in each or none
-//   (out/mistakes/, which tests/mistakes.mjs left): the same words;
+//   (out/mistakes/, which tests/mistakes.mjs left), and the files whose
+//   headers are mistaken (out/headers/, of tests/headers.mjs): the same
+//   words;
 // - and files of tests/compile/ with one form mangled in each, a part
 //   dropped or doubled, two that changed places, a name where a list
 //   was: of each it must say a mistake or write a module, and stop at
 //   none. They are the same ones each time, made of the files as they
 //   are.
 //
-// So no getter is given a form of another kind by anything here; and
-// one that is, when the compiler is changed, traps here and says
-// where.
+// So nothing here has the compiler do any of that; and where a change
+// to the compiler does, it traps here and says where.
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync,
-         copyFileSync, symlinkSync, existsSync } from 'node:fs';
+         existsSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
-import { resolve } from 'node:path';
 
 const fail = (text) => { console.log('FAIL ' + text); process.exit(1); };
 
-// -- the compiler that looks: its source with one word changed, beside
-// the libraries and schwa's own macros as they are
+// -- the compiler that checks what it does
 const dir = 'out/checked';
 rmSync(dir, { recursive: true, force: true });
-mkdirSync(dir + '/schwa', { recursive: true });
-for (const f of readdirSync('schwa')) {
-  copyFileSync('schwa/' + f, `${dir}/schwa/${f}`);
-}
-const forms = readFileSync('schwa/forms.schwa', 'utf8');
-const word = '(const forms-checked 0)';
-if (forms.split(word).length !== 2) {
-  fail(`schwa/forms.schwa doesn't say ${word} once`);
-}
-writeFileSync(`${dir}/schwa/forms.schwa`,
-              forms.replace(word, '(const forms-checked 1)'));
-symlinkSync(resolve('ggg'), dir + '/ggg');
-symlinkSync(resolve('meta'), dir + '/meta');
-const plain = resolve('out/schwac.wasm');
-const looks = resolve(dir + '/schwac.wasm');
+mkdirSync(dir, { recursive: true });
+const plain = 'out/schwac.wasm';
+const looks = `${dir}/schwac.wasm`;
 const made = spawnSync(process.execPath,
-                       [resolve('tools/run.mjs'), plain,
-                        'schwa/schwac.schwa', 'schwac.wasm'],
-                       { cwd: dir, encoding: 'utf8' });
+                       ['tools/run.mjs', plain, 'schwa/schwac.schwa', looks,
+                        'checks'],
+                       { encoding: 'utf8' });
 if (made.status !== 0) {
-  fail('the compiler that looks at its forms\' kinds is not built:\n' +
+  fail('the compiler that checks what it does is not built:\n' +
        (made.stdout + made.stderr).trim());
 }
 
@@ -95,25 +84,28 @@ await each(programs.map((file, k) => ({ file, k })), async ({ file, k }) => {
   const [p, l] = await Promise.all([
     run(plain, file, a, 'wgsl+spirv'), run(looks, file, b, 'wgsl+spirv')]);
   if (l.status === 70 && p.status !== 70) {
-    fail(`building ${file}, a getter of the compiler's forms is given ` +
-         `another kind than it reads:\n${l.said}`);
+    fail(`building ${file}, the compiler does what it may not:\n` +
+         l.said);
   }
   if (p.status !== l.status || p.said !== l.said || !same(a, b)) {
-    fail(`${file} is built otherwise by the compiler that looks at its ` +
-         `forms' kinds:\n${p.said}\n${l.said}`);
+    fail(`${file} is built otherwise by the compiler that checks what ` +
+         `it does:\n${p.said}\n${l.said}`);
   }
 });
 
 // -- the mistakes
 const count = Number(readFileSync('out/mistakes/count', 'utf8'));
-const parts = Array.from({ length: count }, (_, i) => i);
-await each(parts, async (i) => {
-  const file = `out/mistakes/m${i}.schwa`;
+const heads = Number(readFileSync('out/headers/count', 'utf8'));
+const parts = [
+  ...Array.from({ length: count }, (_, i) => `out/mistakes/m${i}.schwa`),
+  ...Array.from({ length: heads }, (_, i) => `out/headers/h${i}/top.schwa`),
+].map((file, i) => ({ file, i }));
+await each(parts, async ({ file, i }) => {
   const [p, l] = await Promise.all([
     run(plain, file, `${dir}/m-plain-${i}.wasm`),
     run(looks, file, `${dir}/m-looks-${i}.wasm`)]);
   if (p.status !== l.status || p.said !== l.said) {
-    fail(`of ${file} the compiler that looks at its forms' kinds says ` +
+    fail(`of ${file} the compiler that checks what it does says ` +
          `otherwise:\n${p.said}\n${l.said}`);
   }
 });
@@ -218,9 +210,8 @@ await each(mangled, async (file) => {
        `says no mistake, and stops:\n${l.said}`);
 });
 
-console.log(`a compiler whose forms' getters look at the kind before ` +
-            `they read says what the compiler says, which doesn't look: ` +
-            `of ${programs.length} programs, the same modules; of ` +
-            `${count} with a mistake or none, the same words; and of ` +
-            `${mangled.length} with a form mangled it stops at none, ` +
-            `${refused} of them refused`);
+console.log(`a compiler that checks its memory, and its forms' kinds, ` +
+            `says what the compiler says: of ${programs.length} ` +
+            `programs, the same modules; of ${parts.length} with a mistake ` +
+            `or none, the same words; and of ${mangled.length} with a form ` +
+            `mangled it stops at none, ${refused} of them refused`);

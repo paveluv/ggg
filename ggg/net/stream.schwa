@@ -25,7 +25,8 @@
 
 (library (ggg net stream)
   (layer 30)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg host))
+  (import (ggg heap) (ggg base) (ggg vec) (only (ggg text) text-start)
+          (ggg host))
   (export queue queue-init! queue-drop! queue-count queue-start queue-take!
           queue-add! queue-room! queue-added! queue-clear!
           stream stream-turn stream-ending stream-init! stream-free!
@@ -58,9 +59,10 @@
 (func inline (queue-count [q (@ queue)]) -> i32
   (- (vec.count (queue.bytes q)) (queue.at q)))
 
-;; Where they begin, until more are added.
-(func inline (queue-start [q (@ queue)]) -> (@ u8)
-  (+ (sure (vec.data (queue.bytes q))) (queue.at q)))
+;; Where they begin, until more are added; and of a queue that holds
+;; none, a place that nothing is at.
+(func (queue-start [q (@ queue)]) -> (@ u8)
+  (+ (text-start (queue.bytes q)) (queue.at q)))
 
 ;; Takes n of them from the front.
 (func (queue-take! [q (@ queue)] [n i32])

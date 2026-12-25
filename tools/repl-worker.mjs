@@ -14,7 +14,8 @@
 // The session is interruptible, on a memory that threads share: its
 // code looks at a word of the memory wherever it goes round, and the
 // terminal's thread, which is told where the word is, raises bit 1 of
-// it to have what runs stopped (ggg/host.schwa says the bits).
+// it to have what runs stopped, and the top bit too to have it stopped
+// at once (ggg/host.schwa says the bits).
 //
 // A session may have sessions below it (schwa/session.schwa), each
 // with a memory and a table of its own, and its own pieces' exports:

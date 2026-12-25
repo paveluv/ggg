@@ -161,6 +161,50 @@ module but for that section, 1 to 12 bytes in a hundred bigger.
 Any host's module is built so: with `FOR=spirv+names` for a host that
 takes SPIR-V.
 
+**To find what a module does wrong with its memory**, build it with
+checks, the same way:
+
+```bash
+FOR=wgsl+checks ./build fireflies
+```
+
+It then stops at a block that is freed twice, or with another size, or
+written past, and at what was freed or never set and is used
+(`ggg/heap.schwa` says each, and what is not seen). A block is looked
+at when it is given back, and as each frame begins some of those that
+are kept are looked at. It stops in a function that is named for the
+mistake, and every host with a window says the functions that an app
+stopped in, the innermost first and twelve at most, in its log and by
+the window or the page:
+
+```
+ggg: the app stopped: unreachable, in block-freed-twice < block-off!
+< block-end! < heap-free < give-back-twice < app-draw < shell-frame
+```
+
+A host says the functions as well where a call of its own could not be
+answered, as `host-log` of a string whose length is past memory's end.
+
+What an app does wrong as it is heard stops its sound and not the app,
+and is said so too: `ggg: its sound: unreachable, in ...`.
+
+Where a mistake is found as a frame begins, the functions are the
+libraries' and not those that made it. To find those, put
+`(heap-check!)` between the parts of the frame and run it again: the
+first call that stops comes after the part that did it. Then do the same
+within that part. In a build with no checks the calls do nothing.
+
+`FOR=checks` is the same as `FOR=wgsl+checks`, and `FOR=spirv+checks` is
+for a host that takes SPIR-V. `./build native` and `./build spirv` take
+`checks` from `FOR` whatever language it says, and `./build program FILE
+--checks` is for a program. A program has no frames, so a block that it
+never gives back is looked at only if it calls `(heap-check!)`, as at
+its end: `./build program` says so of one that does not. `./build demo`
+and `./build measure` take no checks. An app that `./build native` makes
+says a trap's functions only if it is built so, since the names' code is
+9 kilobytes of it. Such a module is slower and takes more memory, and is
+for tests: `./build test` builds most of its own both ways.
+
 ## Node, with no screen
 
 *Works. `host/node/`.*
@@ -263,7 +307,11 @@ what comes after the file says how:
 - `--strip`: without the names of its functions, which a trap says:
   56 kilobytes of the compiler's 763.
 - `--debug`: every function a frame of its own, none written out in
-  the one that calls it, so that a trap names each.
+  the one that calls it, and none merged with another whose body is
+  the same, so that a trap names each.
+- `--checks`: the module is built with `checks` (described above, in
+  the browser's part), and `--debug` with it, because the names say the
+  mistake. So it is refused with `--strip`.
 
 `CC` and `CFLAGS` say another C compiler and more flags. What a module
 needs is seen in its C. Vectors take simde's headers, found as
@@ -1185,6 +1233,11 @@ A host in JavaScript, where there is WebGPU, need not be written
 again: `js/ggg.js` does all of the below, and asks only for a place
 to run at. What a place is asked is said where `boot` is, in that
 file; `web/page.js` and `node-sdl/window.mjs` are the two there are.
+
+An address comes from a module as a number with a sign, so past 2 GB of
+memory it is less than 0 in JavaScript: write `at >>> 0` before it is an
+offset. Node's host of programs and `js/ggg-file.js` do. `js/ggg.js` does
+not yet, so an app with more than 2 GB of memory would fail there.
 
 - `ggg/host.schwa`: a log, the time, leaving for another app, the
   pointer shown, hidden or held for the app, what a copy takes,
