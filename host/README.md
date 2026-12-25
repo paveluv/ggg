@@ -327,9 +327,11 @@ has one.
 of which only what is used is memory, and finds the memory's bounds by
 pages that nobody may touch. Where a program may have fewer addresses
 than that and 256 MB more (`ulimit -v`, the system's RLIMIT_AS), it
-says so as it begins, and ends with 70. Built `--bounds`, it checks
-the bounds in its code and keeps only what it uses; of a memory that
-threads share, as much as that may grow to, since it may not move.
+says so as it begins, and ends with 70. (A Mac's limit counts the
+hundreds of GB that a process there begins with, the system's own: the
+program may have what the limit is above those.) Built `--bounds`, it
+checks the bounds in its code and keeps only what it uses; of a memory
+that threads share, as much as that may grow to, since it may not move.
 The tests run so under a limit of 800 MB, threads and all. That costs
 what the module reads and writes of memory: the compiler takes 1.7
 times as long to build itself (0.070 seconds to 0.042, the best of
@@ -347,7 +349,7 @@ leaves out. gcc writes many of a module's functions out in the ones
 that call them, and a trap names the one it was written in then:
 `--debug` names every one. A trap in a thread names that thread's
 functions, `in in-thread < thread`, and ends the program. (On a Mac
-the names are found by `dladdr`, which was not tried.)
+the names are found by `dladdr`.)
 
 **Which it is.** `out/schwac-native --version` says the commit that it
 was built at, as `git describe --always --dirty` says it, and `./build

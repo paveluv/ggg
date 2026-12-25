@@ -48,6 +48,9 @@
 #ifdef __linux__
 #include <sched.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 #include "folder.h"
 #include "frames.h"
@@ -531,6 +534,23 @@ u32 w2c_thread_cores(struct w2c_thread* thread) {
   return cores > 0 ? (u32)cores : 1;
 }
 
+#if WASM_RT_MEMCHECK_GUARD_PAGES
+/* How many bytes of addresses the program has already, of those that it
+ * may have: a Mac's has hundreds of GB as it begins, the system's own,
+ * and its limit counts them. Linux's are too few to count. */
+static rlim_t addresses_had(void) {
+#ifdef __APPLE__
+  struct mach_task_basic_info info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info,
+                &count) == KERN_SUCCESS) {
+    return info.virtual_size;
+  }
+#endif
+  return 0;
+}
+#endif
+
 /* wasm2c's memory, where its bounds are found by pages that nobody may
  * touch, is 8 GB of addresses kept for it, of which only what is used
  * is memory: where the program may have fewer addresses than that, it
@@ -539,13 +559,15 @@ static int room_for_memory(void) {
 #if WASM_RT_MEMCHECK_GUARD_PAGES
   struct rlimit most;
   const rlim_t needed = ((rlim_t)8 << 30) + ((rlim_t)256 << 20);
+  const rlim_t had = addresses_had();
   if (getrlimit(RLIMIT_AS, &most) == 0 && most.rlim_cur != RLIM_INFINITY &&
-      most.rlim_cur < needed) {
+      most.rlim_cur < had + needed) {
+    rlim_t left = most.rlim_cur > had ? most.rlim_cur - had : 0;
     fprintf(stderr, "%s: it may have %llu MB of addresses, and keeps 8 GB "
             "of them for its memory, whose bounds are found by pages that "
             "nobody may touch: ./build program --bounds makes one that "
             "checks them, and keeps only what it uses\n", called,
-            (unsigned long long)(most.rlim_cur >> 20));
+            (unsigned long long)(left >> 20));
     return 0;
   }
 #endif

@@ -254,6 +254,15 @@ tint_spirv() {
       grep -q "invalid value"
 }
 
+# Leaves what this shell runs from here on 800 MB of addresses. A Mac's
+# process has hundreds of GB of them as it begins, the system's own, and
+# a limit there is refused that is not above those: it is as much more.
+few_addresses() {
+  begun=0
+  if [ "$(uname)" = Darwin ]; then begun="$(ps -o vsz= -p $$)"; fi
+  ulimit -v $((begun + 819200))
+}
+
 scheme --script meta/build.ss tests/args.schwa
 status=0
 node tools/run.mjs out/args.wasm out/args.txt one "two words" || status=$?
@@ -603,7 +612,7 @@ $said"
   # says so; with its bounds checked, it runs, threads and all, and its
   # calls are counted
   ./build program tests/streams.schwa > /dev/null
-  said="$(ulimit -v 819200; out/streams-program cat < /dev/null 2>&1)" &&
+  said="$(few_addresses && out/streams-program cat < /dev/null 2>&1)" &&
     status=0 || status=$?
   if [ "$status" != 70 ] || ! echo "$said" | grep -q -- "--bounds"; then
     echo "FAIL a program with too few addresses: status $status: $said"
@@ -611,16 +620,16 @@ $said"
   fi
   ./build program tests/streams.schwa --bounds > /dev/null
   ./build program tests/rows.schwa --bounds > /dev/null
-  said="$(ulimit -v 819200; out/streams-program cat < /dev/null 2>&1;
-          out/rows-program)"
+  said="$(few_addresses && out/streams-program cat < /dev/null 2>&1 &&
+          out/rows-program)" || true
   if [ "$said" != "read 0 bytes
 $rows" ]; then
     echo "FAIL a program built --bounds, with 800 MB of addresses: $said"
     exit 1
   fi
   ./build program tests/traps.schwa --bounds --debug > /dev/null
-  (ulimit -v 819200; traps out/traps-program "$named" "$named" deeper) \
-    || exit 1
+  (few_addresses && traps out/traps-program "$named" "$named" deeper) ||
+    exit 1
   # static, by musl: threads, and the names of a trap
   if command -v musl-gcc > /dev/null; then
     ./build program tests/streams.schwa --static > /dev/null

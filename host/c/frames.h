@@ -222,16 +222,33 @@ static void frames_say(const Frames *f, const char *prefix, FILE *said) {
   free(file);
 }
 #else
+// Whether the C function `own` is an exported function's own: there is
+// one of its name without the _0, for others to call.
+static int frame_exported(const char *own) {
+  char called[300];
+  size_t n;
+  if (!strncmp(own, "wrap_", 5)) own += 5;
+  n = strcspn(own, ".");
+  if (n < 3 || n >= sizeof called || strncmp(own + n - 2, "_0", 2) != 0) {
+    return 0;
+  }
+  memcpy(called, own, n - 2);
+  called[n - 2] = 0;
+  return dlsym(RTLD_DEFAULT, called) != NULL;
+}
+
+// The same, by what the system says of an address.
 static void frames_say(const Frames *f, const char *prefix, FILE *said) {
   char last[256] = "", name[256];
   int count = 0;
   for (int k = 0; k < f->count && count < FRAMES_SAID; k++) {
     Dl_info info;
     if (!dladdr((void *)f->at[k], &info) || !info.dli_sname ||
-        !frame_named(info.dli_sname, prefix, name, sizeof name) ||
-        !strcmp(name, last)) {
+        !frame_named(info.dli_sname, prefix, name, sizeof name)) {
       continue;
     }
+    if (frame_exported(info.dli_sname)) name[strlen(name) - 2] = 0;
+    if (!strcmp(name, last)) continue;
     fprintf(said, "%s%s", count ? " < " : "  in ", name);
     strcpy(last, name);
     count++;
