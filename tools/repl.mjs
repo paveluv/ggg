@@ -51,8 +51,8 @@ const named = process.argv.slice(2).filter((a) => a.startsWith('('));
 const libraries = named.length ? named : ['(ggg base)', '(ggg math)'];
 const chez = process.argv.includes('--chez');
 const checked = libraries.some(s => /^\(\s*checked(?:\s|\))/.test(s));
-if (checked && (libraries.length !== 1 ||
-                !/^\(\s*checked\s*\)$/.test(libraries[0]))) {
+if (checked && (!/^\(\s*checked\s*\)$/.test(libraries[0]) ||
+    libraries.slice(1).some(s => !/^\(\s*profile(?:\s|\))/.test(s)))) {
   console.error('S4000: checked needs a single module without imports');
   process.exit(1);
 }

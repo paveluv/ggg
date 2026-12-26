@@ -2083,3 +2083,11 @@ line 4: bad: S6002: use with-frame for frame cleanup
 line 8: bad: S6001: competing access to a borrowed buffer
   in (vec-clear! a)
   in (begin (vec-clear! a) 7)
+> checked callbacks need an explicit upper bound
+line 4: S6003: missing effects for visit
+> a checked host declaration must include the host effect
+line 4: S6003: invalid effects for clock
+> an owner effect must name a vector parameter
+line 4: S6003: invalid effects for wrong
+> a caller cannot hide a throw behind a helper
+line 6: S6003: quiet exceeds its effects: quiet -> raise -> throw may throw

@@ -73,14 +73,19 @@ export function descriptions(read, locate) {
       const type = read(t);
       const name = read(n) ?? 'arg' + (params.length + 1);
       const mode = type === '(slice i32)' ? 'shared' :
-        type === '(mut (slice i32))' ? 'exclusive' : 'value';
-      const unit = mode !== 'value' ? 'elements' :
+        type === '(mut (slice i32))' ? 'exclusive' :
+        type === '(mut (vec i32))' ? 'owner' : 'value';
+      const unit = mode === 'owner' ? 'vector' :
+        mode !== 'value' ? 'elements' :
         type.startsWith('(@') ? 'address' : null;
       params.push({ name, type, mode, unit });
     },
     attribute(key, val) {
       const field = read(key), value = read(val);
       switch (field) {
+        case 'checkedEffects':
+          info.checkedEffects = value ? value.split(' ') : [];
+          break;
         case 'pattern': patterns.push(value); break;
         case 'operation': operations.push(value); break;
         case 'syntax':
@@ -133,6 +138,11 @@ export function descriptions(read, locate) {
     return {
       ...details,
       ...properties(resolved.kind, operations, only),
+      ...(info.checkedEffects ? {
+        effectsPartial: false,
+        effectsScope: 'Checked effects through calls and declared bounds. ' +
+          'Traps and termination are separate.',
+      } : {}),
       example: numeric ?? example?.source ?? resolved.source ?? null,
       exampleKind: numeric ? 'tested expression'
         : example ? 'checked user definition'

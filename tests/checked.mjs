@@ -210,6 +210,11 @@ await each(mangled, async (file) => {
        `says no mistake, and stops:\n${l.said}`);
 });
 
+// Check the effect graph with instrumented form and memory accesses.
+const effects = spawnSync(process.execPath, ['tests/effects.mjs', looks],
+                          { stdio: 'inherit' });
+if (effects.status !== 0) fail('effect checks failed');
+
 console.log(`a compiler that checks its memory, and its forms' kinds, ` +
             `says what the compiler says: of ${programs.length} ` +
             `programs, the same modules; of ${parts.length} with a mistake ` +

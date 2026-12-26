@@ -1,0 +1,12 @@
+(module (examples tone) (checked) (profile render audio))
+(buffer samples i32 256)
+
+(func (total [xs (slice i32)]) -> i32 (effects read)
+  (let ([sum 0])
+    (each (p xs) (inc! sum (^ p)))
+    sum))
+
+(func (render [n i32]) -> i32
+  (total (slice-prefix samples n)))
+
+(expose "render" render)

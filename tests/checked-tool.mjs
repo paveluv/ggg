@@ -89,6 +89,25 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  const [tone] = ask(0, 'describe', 'examples/tone.schwa', 'render');
+  assert.deepEqual(tone.checkedEffects, ['read']);
+  assert.equal(tone.effectsPartial, false);
+  assert.equal(tone.profile, 'audio');
+  assert.match(tone.failure, /trap/);
+  writeFileSync(file, `(module (${dir.replace('/', ' ')} input) (checked))
+(func (more [v (mut (vec i32))])
+  (effects alloc frame read write (resize v))
+  (vec-append-one! v 2))
+(func (f) -> i32 42)
+(expose "f" f)`);
+  const [more] = ask(0, 'describe', file, 'more');
+  assert.equal(more.params[0].type, '(mut (vec i32))');
+  assert.equal(more.params[0].mode, 'owner');
+  assert.deepEqual(more.checkedEffects,
+                   ['alloc', 'frame', 'read', 'write', 'resize']);
+  assert.match(more.signature, /\(resize v\)/);
+  assert.deepEqual(ask(0, 'describe', file, 'f')[0].checkedEffects, []);
+
   const collision = `(module (${dir.replace('/', ' ')} input) (checked))
 (macro (vec-clear! a) (nop))
 (func (f) -> i32 42)
@@ -174,7 +193,7 @@ try {
   writeFileSync(file, `(module (${dir.replace('/', ' ')} input) (checked))
 (handle texture i32)
 (alias icon texture)
-(signature (visitor [t texture]) -> i32)
+(signature (visitor [t texture]) -> i32 (effects))
 (func (read [t icon]) -> i32 (unwrap texture t))
 (const cb (function visitor read))
 (func (run [n i32]) -> i32 (visitor cb (wrap texture n)))

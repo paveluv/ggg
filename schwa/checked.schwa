@@ -5,7 +5,8 @@
 (library (schwa checked)
   (layer 20)
   (import (ggg base) (ggg heap) (schwa observe) (schwa words)
-          (schwa forms) (schwa fail) (schwa defs) (schwa macro))
+          (schwa forms) (schwa fail) (schwa defs) (schwa macro)
+          (schwa effects))
   (export checked-definition! checked-body checked-expression checked-number
           check-public! slice-form construction new-fields! init-field!))
 
@@ -69,6 +70,10 @@
   (observing (see-rule "S4000") (see-rejected (i32 form)))
   (fail-at c-path line message))
 
+(func (checked-type? [kind i32] [t (@? form)]) -> i32
+  (if (= kind w-host-func) (scalar? t)
+      (or (simple-type? t) (record-type? t))))
+
 (func (checked-definition! [form (@? form)] [line i32])
   ;; A declaration must mean the same thing to an ordinary call, a
   ;; tail call and describe. Locals have their own namespace.
@@ -78,7 +83,7 @@
       (when (form-id? name)
         (let ([w (form-atom name)])
           (when (or (and (>= w w-checked) (<= w w-each-view))
-                    (and (>= w w-with-frame) (<= w w-vec-clear!))
+                    (and (>= w w-with-frame) (<= w w-effects))
                     (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
             (refuse name line
                     (string-of "S4000: reserved checked operation "
@@ -98,7 +103,8 @@
      (let ([fields (after form)])
        (while fields
          (let ([f (first fields)])
-           (when (and (>= (form-length f) 2) (slice-form (second f)))
+           (when (and (>= (form-length f) 2)
+                      (or (slice-form (second f)) (owner-form? (second f))))
              (refuse f line "S4000: a view cannot be stored"))
            (when (and (= (form-length f) 3)
                       (!= (form-kind (third f)) kind-int))
@@ -132,26 +138,33 @@
            (outside form))
          (set! ps (rest ps))))
      (return)]
-    [(w-func w-signature)
+    [(w-func w-signature w-host-func w-hook w-impl)
      (when (and (rest form) (= (form-kind (second form)) kind-pair))
-       (let ([params (rest (second form))] [tail (after form)])
+       (let ([params (rest (second form))] [tail (after form)]
+             [kind (form-atom (first form))])
          (while params
            (let ([p (first params)])
              (unless (and (= (form-length p) 2)
-                          (or (simple-type? (second p))
-                              (record-type? (second p))
-                              (and (= (form-atom (first form)) w-func)
-                                   (slice-form (second p)))))
+                          (or (checked-type? kind (second p))
+                              (and (= kind w-func)
+                                   (or (slice-form (second p))
+                                       (owner-form? (second p))))))
                (refuse form line
                         "S4000: expected a checked value type")))
            (set! params (rest params)))
          (when (and tail (= (first tail) (sym w-->)))
            (unless (and (rest tail)
-                        (or (simple-type? (second tail))
-                            (record-type? (second tail))))
+                        (checked-type? kind (second tail)))
              (refuse form line
                       "S4000: expected a checked value type"))
            (set! tail (after tail)))
+         (when (and tail (at-head (first tail) w-effects))
+           (when (and (= kind w-impl) (form-id? (first (second form))))
+             (fail-at c-path line
+               (string-of "S6003: invalid effects for "
+                          (str (form-name (sure c-forms)
+                                          (first (second form)))))))
+           (set! tail (rest tail)))
          (unless (and tail (at-head (first tail) w-any)) (return))))]
     [(w-expose)
      (when (and (= (form-length form) 3) (form-id? (third form)))
@@ -245,13 +258,21 @@
   (unless (scoped? p)
     (access-path! vars (evidence.owner p) (evidence.rights p) p x)))
 
-;; A slice-taking function can only reach buffers through its
-;; parameters. Other calls have no verified contract under a loan.
-(func (loaned? [vars (@? local)] [parameter i32]) -> i32
+;; Retain active global loans at call sites. All other storage is
+;; private or passed explicitly. A host call requires no live loans.
+(func (loans! [e (@ invocation)] [vars (@? local)])
+  (while-some (b vars (local.outer b))
+    (when (local.region b) (lend! e -1 0))
+    (when-some (p (local.proof b))
+      (unless (evidence.record p)
+        (lend! e (if (and (not (owner? p)) (>= (evidence.capacity p) 0))
+                     (def.atom ((@ def) (evidence.owner p))) -1)
+               (= (evidence.rights p) 2))))))
+
+(func (loaned? [vars (@? local)]) -> i32
   (while-some (b vars (local.outer b))
     (when-some (p (local.proof b))
-      (unless (scoped? p)
-        (when (or (not parameter) (= (evidence.capacity p) -1)) (return 1)))))
+      (unless (scoped? p) (return 1))))
   0)
 
 (func (private [name (@ str)]) -> (@ form-id)
@@ -307,6 +328,8 @@
     (when (and (= mode 2) (!= (evidence.rights v) 2))
       (when (evidence.rights v)
         (conflict x "a shared view cannot be borrowed for writing"))
+      (when (>= (evidence.capacity p) 0)
+        (effect! fx-write (def.atom ((@ def) (evidence.owner p))) w-mut))
       (access! vars p x))
     p))
 
@@ -622,6 +645,7 @@
         (oops "S4000: checked access needs a proven element"))
       (let ([p (sure proof)] [i (sure (evidence.index p))]
             [miss (= i (sym w-none))])
+        (effect! (if store fx-write fx-read) -1 (if store w-set! w-^))
         (when (and store (!= (evidence.rights p) 2))
           (conflict x "a shared element is read-only"))
         (when (and miss (not store)) (return (row (sym w-i32) (number 0))))
@@ -726,12 +750,14 @@
   ;; allocation changes its marker from 1 (fresh) to 2 (used).
   (let ([scope (remember vars (first (second x)) none)])
     (set! (local.region scope) 1)
-    (let ([forms (body (after x) scope 0)])
+    (let ([before (risk)] [forms (body (after x) scope 0)])
       (when (= (local.region scope) 1) (return (pair (sym w-begin) forms)))
       (let ([mark (private "mark")]
             [restore (row (runtime "region-restore!") mark)])
         (row (sym w-let) (row (row mark (row (runtime "region-mark"))))
-             (pair (sym w-frame-scope) (pair restore forms)))))))
+             (pair (if (= (risk) before)
+                       (private "frame-scope") (sym w-frame-scope))
+                   (pair restore forms)))))))
 
 (func (cost [vars (@? local)] [x (@? form)] [code (@ form)]) -> (@ form)
   (if (and vars (local.asserted vars)) (note vars w-call x code none 0)
@@ -784,6 +810,15 @@
       (lifetime x))
     (evidence.base (sure p))))
 
+;; Only a vector parameter can be named outside this activation.
+;; A private header cannot escape even when passed down recursively.
+(func (formal [v (@ form)]) -> i32
+  (let ([f (sure cur-fn)])
+    (for (i 0 (fn.params f))
+      (when (= (^ (+ ((@ (@ form)) (fn.param-names f)) i)) v)
+        (return (+ i 1))))
+    -1))
+
 ;; Called only after checking access through the owner. An exclusive
 ;; loan forbids vec-count, even through a shared child.
 (func (whole-view [vars (@? local)] [v (@ form)]) -> (@? evidence)
@@ -833,6 +868,11 @@
                   [else "vector-clear!"])]
           [code (if p (row (sym w-i32) (extent (sure p)))
                     (pair (runtime name) (pair v (body (after x) vars 0))))])
+      (unless (= op w-vec-clear!) (effect! fx-read -1 op))
+      (unless read
+        (effect! fx-write -1 op)
+        (effect! (if grow fx-resize fx-reset) (formal v) op))
+      (when grow (effect! fx-alloc 0 op) (effect! fx-frame 0 op))
       (if (or read (= op w-vec-clear!)) code (cost vars x code)))))
 
 ;; The M5 row walker supplies the same checked fields, including
@@ -911,41 +951,56 @@
 ;; Its snapshots and guards execute there, before later arguments.
 ;; Temporary loans stay live through the rest of this call only.
 (func (arguments [f (@ fn)] [x (@? form)] [vars (@? local)]) -> (@? form)
-  (let ([types ((@ i32) (fn.param-types f))]
+  (let ([e (invoke! f x)] [types ((@ i32) (fn.param-types f))]
         [args (rest x)] [list (pair none none)] [last list]
         [at 0])
     ;; Ordinary calls keep the scalar checker's arity diagnostics.
-    (while (and (< at (fn.params f)) (not (slice-mode (^ (+ types at)))))
+    (while (and (< at (fn.params f)) (not (slice-mode (^ (+ types at))))
+                (not (owner-param? (^ (+ types at)))))
       (inc! at))
     (when (= at (fn.params f))
-      (when (loaned? vars 0)
-        (conflict x "call without a slice contract under a loan"))
+      (loans! e vars)
       (return (body args vars 0)))
     (set! at 0)
     (while args
       (when (>= at (fn.params f)) (outside x))
       (let ([a (first args)] [mode (slice-mode (^ (+ types at)))]
             [code (@? form) none])
-        (if mode
+        (cond
+          [(owner-param? (^ (+ types at)))
+           (let ([v (vector-operand a vars 2 1 x)]
+                 [loan (root (i32 v) v v -3 2)])
+             (supply! e (fn.params f) at (formal v))
+             (set! code v)
+             (set! vars (remember vars (private "loan") loan)))]
+          [mode
             (let ([v (borrow a vars mode)]
                   [base (address v (evidence.offset v))])
               (set! code (capture v (row (sym w-values) base
                                          (extent v))))
               (set! vars (remember vars (private "loan") v))
-              (inc! at))
-            (set! code (scalar a vars)))
+              (inc! at))]
+          [else (set! code (scalar a vars))])
         (let ([p (form-cons (sure c-forms) code none (form-line args))])
           (form-set-cdr! last p)
           (set! last p)))
       (inc! at)
       (set! args (rest args)))
     (unless (= at (fn.params f)) (outside x))
+    (loans! e vars)
     (rest list)))
 
 (func (operation [x (@? form)] [vars (@? local)])
   -> ((@? form) (@? evidence))
   (unless (form-id? (first x)) (outside x))
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
+    (case op
+      [(w-with-frame) (effect! fx-frame 0 op)]
+      [(w-frame-zeroed w-new w-vec-of)
+       (effect! fx-frame 0 op) (effect! fx-write -1 op)]
+      [(w-with-view w-with-view! w-is? w-case-is) (effect! fx-read -1 op)]
+      [(w-throw w-rethrow) (effect! fx-throw 0 op)]
+      [else (nop)])
     (case op
       [(w-offset-of w-function) (values x none)]
       [(w-with-frame) (values (region x vars) none)]
@@ -968,11 +1023,13 @@
          (let ([d (definition (first args))])
            (unless (and (is? fn d) (= (def.lib (sure d)) (base-lib)))
              (outside x))
-           (when (loaned? vars 0) (lifetime x))
+           (when (loaned? vars) (lifetime x))
+           (loans! (invoke! (sure d) x) vars)
            (let ([f (sure-is fn d)])
              (for (i 0 (fn.params f))
-               (when (slice-mode (^ (+ ((@ i32) (fn.param-types f)) i)))
-                 (lifetime x))))))
+               (let ([t (^ (+ ((@ i32) (fn.param-types f)) i))])
+                 (when (or (slice-mode t) (owner-param? t))
+                   (lifetime x)))))))
        (let ([scope (if (= op w-loop) (remember vars none none) vars)]
              [code (pair head (pair (first args) (body (rest args) scope 0)))])
          (cond
@@ -1024,7 +1081,9 @@
        (let ([d (if (own-word? op) none (definition head))])
          ;; Sealed inputs go through the ordinary typed prefix check.
          ;; Other fields still require a nonempty, exact named root.
-         (when-is (f field d) (return (read-field f x vars)))
+         (when-is (f field d)
+           (effect! fx-read -1 op)
+           (return (read-field f x vars)))
          (when-is (m macro-def d)
            (macro-in! m)
            (let ([expanded (macro-expand m x)])
@@ -1045,8 +1104,7 @@
                      (and (or (is? fn d) (is? sig d))
                           (= (def.lib (sure d)) (base-lib))))
            (outside x))
-         (when (and (is? sig d) (loaned? vars 0))
-           (conflict x "callback under a loan"))
+         (when-is (s sig d) (loans! (invoke! s x) vars))
          (let ([code (pair head
                            (if-is (f fn d) (then (arguments f x vars))
                                   (else (body args vars 0))))])
@@ -1078,8 +1136,7 @@
        (unless (and (= (konst.born (sure-is konst d)) konst-buffer)
                     (= (konst.type (sure-is konst d)) (at-of 0 w-i32 4 0 0)))
          (outside x))
-       (when (loaned? vars 1)
-         (conflict x "a slice function must receive buffers as arguments"))
+       (effect! fx-read (def.atom (sure d)) (def.atom (sure d)))
        (let ([k (sure-is konst d)] [n (shr-u (konst.size k) 2)]
              [v (root (i32 k) (definition-id k) (number n) n 0)])
          (access! vars v x)
@@ -1095,20 +1152,26 @@
     [else (outside x)]))
 
 (func (checked-body [f (@ fn)] [forms (@? form)]) -> (@? form)
+  (start-effects! f)
   (let ([vars (@? local) none] [i 0])
     (while (< i (fn.params f))
       (let ([names ((@ (@ form)) (fn.param-names f))]
             [name (^ (+ names i))]
-            [mode (slice-mode (^ (+ ((@ i32) (fn.param-types f)) i)))])
-        (if mode
-            (begin
-              (inc! i)
-              (set! vars (remember vars (sym (form-atom name))
-                                   (root (i32 name) name (^ (+ names i))
-                                         -1 mode))))
-            (set! vars (remember vars name none))))
+            [t (^ (+ ((@ i32) (fn.param-types f)) i))] [mode (slice-mode t)])
+        (cond
+          [(owner-param? t)
+           (let ([p (root (i32 name) name name 0 3)])
+             (set! (evidence.view p) 0)
+             (set! vars (remember vars (sym (form-atom name)) p)))]
+          [mode
+           (inc! i)
+           (set! vars (remember vars (sym (form-atom name))
+                                (root (i32 name) name (^ (+ names i))
+                                      -1 mode)))]
+          [else (set! vars (remember vars name none))]))
       (inc! i))
     (body forms vars 0)))
 
 (func (checked-expression [form (@? form)]) -> (@? form)
+  (start-effects! (sure cur-fn))
   (scalar form none))

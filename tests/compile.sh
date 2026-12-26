@@ -371,5 +371,7 @@ node tests/loans-session.mjs
 node tests/regions.mjs
 node tests/regions-session.mjs
 node tests/vectors.mjs
+node tests/effects.mjs
+node tests/effects-session.mjs
 node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs

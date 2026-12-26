@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 const input = `
 (handle texture i32)
 (handle sampler i32)
-(signature (visit [x i32]) -> i32)
-(signature (other [x i32]) -> i32)
+(signature (visit [x i32]) -> i32 (effects))
+(signature (other [x i32]) -> i32 (effects))
 (func (step [x i32]) -> i32 (+ x 1))
 (const cb (function visit step))
 (const id (wrap texture 5))
@@ -23,12 +23,12 @@ const input = `
 (run)
 (const id (wrap sampler 5))
 (run)
-(signature (visit [x texture]) -> i32)
+(signature (visit [x texture]) -> i32 (effects))
 (run)
 (func (step [x texture]) -> i32 99)
 (run)
 (handle texture i32)
-(signature (visit [x i32]) -> i32)
+(signature (visit [x i32]) -> i32 (effects))
 (run)
 cb
 id

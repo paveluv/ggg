@@ -553,6 +553,21 @@
       (for (i 0 8) (check (= (^ (+ base i)) i))))
     (region-restore! mark)))
 
+;; The same single-pointer ABI as a checked mutable vector parameter.
+;; Retain a word of one owner while a second owner grows and moves.
+(func (grow-other! [v (@ vector-header)] [n i32])
+  (for (i 0 n) (vector-append! v i)))
+
+(test two-frame-owners
+  (let ([mark (region-mark)] [v (vector-make)] [other (vector-make)])
+    (vector-append! v 37)
+    (let ([p (vector-base v)])
+      (grow-other! other 65)
+      (check (= (vector-length v) 1))
+      (check (= (vector-base v) p))
+      (check (= (+ (^ p) (vector-pop! other)) 101)))
+    (region-restore! mark)))
+
 ;; What is added may be the vector's own, which moves as it grows, and
 ;; may be worked out by what adds to it.
 (test vectors-that-move

@@ -27,12 +27,22 @@
         [(and (pair-of? t 'mut) (slice? (cadr t))) 'exclusive]
         [else #f]))
 
-(define (slice-param? p) (memq (cdr p) '(shared exclusive)))
+;; Mutable vectors are borrowed by a direct helper, never published.
+;; Pass one stable header in the private runtime's address type.
+(define (view-mode t)
+  (if (equal? t '(mut (vec i32))) 'owner (slice-mode t)))
+
+(define (slice-param? p) (memq (cdr p) '(shared exclusive owner)))
 
 (define (slice-abi params)
   (let expand ([ps params])
     (cond
       [(null? ps) '()]
+      [(eq? (cdar ps) 'owner)
+       (let* ([lib (hashtable-ref *libs* '(meta checked-runtime) #f)]
+              [t (at-type (lib-ref lib 'vector-header) #f)])
+         (cons (cons (gensym (symbol->string (caar ps))) t)
+               (expand (cdr ps))))]
       [(slice-param? (car ps))
        (let unique ([count (sym (caar ps) ".count")])
          (if (assq count params)
@@ -54,7 +64,7 @@
     (let* ([head (cadr form)] [name (if (pair? head) (car head) head)])
       (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                          slice-at slice-at? each each-view ^ if-some is?
-                         case-is wrap unwrap with-frame frame-zeroed new
+                         case-is wrap unwrap effects with-frame frame-zeroed new
                          vec-of with-view with-view! vec-count vec-reserve!
                          vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
         (schwa-error "S4000: reserved checked operation ~a" name))))
@@ -68,7 +78,7 @@
                   (for-all
                    (lambda (field)
                      (when (and (pair? field) (pair? (cdr field))
-                                (slice-mode (cadr field)))
+                                (view-mode (cadr field)))
                        (schwa-error "S4000: a view cannot be stored"))
                      (or (not (and (list? field) (= (length field) 3)))
                          (and (integer? (caddr field))
@@ -101,20 +111,29 @@
                                   (memq (cadr p) '(i32 i64 f32 f64))))
                            (cdadr form)))
        (schwa-error "S4000: operation outside the checked subset"))]
-    [(func signature)
+    [(func signature hook impl host-func)
      (unless (and (pair? (cdr form)) (pair? (cadr form))) (outside))
      (want-head form)
-     (let ([tail (cddr form)])
-       (unless (and (null? (anys-of tail))
+     (let* ([tail (cddr form)]
+            [body (if (and (pair? tail) (eq? (car tail) '->)
+                           (pair? (cdr tail)))
+                      (cddr tail)
+                      tail)]
+            [type? (if (eq? (car form) 'host-func)
+                       (lambda (x) (memq x '(i32 i64 f32 f64)))
+                       checked-type?)])
+       (unless (and (not (and (pair? body) (clause? (car body) 'effects)
+                              (pair? (cdr body)) (clause? (cadr body) 'any)))
+                    (null? (anys-of tail))
                     (for-all (lambda (p)
                                (and (list? p) (= (length p) 2)
-                                    (or (checked-type? (cadr p))
+                                    (or (type? (cadr p))
                                         (and (eq? (car form) 'func)
-                                             (slice-mode (cadr p))))))
+                                             (view-mode (cadr p))))))
                              (cdadr form))
                     (or (null? tail) (not (eq? (car tail) '->))
                         (and (pair? (cdr tail))
-                             (checked-type? (cadr tail)))))
+                             (type? (cadr tail)))))
          (schwa-error "S4000: expected a checked value type")))]
     [(expose)
      (unless (and (= (length form) 3) (string? (cadr form))
@@ -170,6 +189,7 @@
          [other (and b (assq b *facts*))]
          [guard? (not (memq mode '(<u >=u)))])
     (cond
+      [(eq? mode 'frame) (ex-frame-scope code vars hint #f)]
       [(eq? mode 'loop)
        (for-each (lambda (name) (forget-index! (assq name vars))) id)
        (ex code vars hint)]
@@ -199,6 +219,13 @@
   (define home (base-lib))
   (define slices (and *cur-fn* (fn-views *cur-fn*)))
   (define asserted? #f)
+  ;; A mark needs an exceptional path if the body can call code
+  ;; outside the private runtime or contains an explicit throw.
+  (define hazards 0)
+  (define (hazard!) (set! hazards (+ hazards 1)))
+  (define formals '())
+  (define (formal v)
+    (let ([p (assq v formals)]) (and p (cdr p))))
   (define (note mode x code id key)
     (make-checked-note mode x code id key asserted?))
   (define (cost mode x code)
@@ -238,6 +265,18 @@
   (define (owner p)
     (let ([r (proof-root p)])
       (if (vector-source? r) (vector-source-owner r) r)))
+  (define (loan-stack vars)
+    (fold-left
+     (lambda (xs b)
+       (let ([p (cdr b)])
+         (cond
+           [(proof? p)
+            (let ([k (owner p)])
+              (cons (cons (and (konst? k) (konst-name k)) (proof-mode p))
+                    xs))]
+           [(memq p '(region allocated)) (cons '(#f . frame) xs)]
+           [else xs])))
+     '() vars))
   (define (access! root mode vars stop)
     (let scan ([rest vars])
       (unless (null? rest)
@@ -260,7 +299,11 @@
                          (proof-key v) (or mode (inherited v)))])
       (when (eq? mode 'exclusive)
         (case (proof-mode v)
-          [(root) (access p vars)]
+          [(root)
+           (let ([k (owner v)])
+             (when (konst? k)
+               (effect! 'write (konst-name k) 'mut)))
+           (access p vars)]
           [(exclusive) (void)]
           [else (conflict "a shared view cannot be borrowed for writing")]))
       p))
@@ -470,6 +513,7 @@
         (schwa-error "S4000: checked access needs a proven element"))
       (when (and store (not (eq? (proof-mode p) 'exclusive)))
         (conflict "a shared element is read-only"))
+      (effect! (if store 'write 'read) #f (if store 'set! '^))
       (let* ([i (proof-index p)]
              [miss? (eq? i 'none)]
              [offset (and (not miss?) (plus (proof-offset p) i))]
@@ -483,31 +527,35 @@
   ;; single capture, exactly where this operand is evaluated. Only the
   ;; compile-time loan survives while checking subsequent arguments.
   (define (call x vars f)
-    (define (operands ps args vars)
+    (define (operands ps args vars i mapping)
       (cond
-        [(null? ps) '()]
+        [(null? ps) (effect-call! f mapping (loan-stack vars)) '()]
+        [(eq? (cdar ps) 'owner)
+         (let* ([v (vector-operand (car args) vars 'exclusive #t)]
+                [loan (make-proof v #f 0 #f #f #f '() v 'exclusive)])
+           (cons v
+                 (operands (cdr ps) (cdr args) (cons (cons #f loan) vars)
+                           (+ i 1) (cons (cons i (formal v)) mapping))))]
         [(slice-param? (car ps))
          (let* ([v (view (car args) vars)]
                 [p (borrow v (cdar ps) vars)]
                 [pair `(values ,(at p (proof-offset p)) ,(extent p))])
            (cons (car (capture v (list pair)))
-                 (operands (cdr ps) (cdr args) (cons (cons #f p) vars))))]
+                 (operands (cdr ps) (cdr args) (cons (cons #f p) vars)
+                           (+ i 1) mapping)))]
         [else
          (let ([arg (scalar (car args) vars)])
-           (cons arg (operands (cdr ps) (cdr args) vars)))]))
+           (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]))
+    (hazard!)
     (let ([ps (and (fn? f) (fn-views f))])
       (cost 'call x
             (cons (car x)
                   (cond
                     [ps
                      (unless (= (length (cdr x)) (length ps)) (outside))
-                     (operands ps (cdr x) vars)]
+                     (operands ps (cdr x) vars 0 '())]
                     [else
-                     (when (loaned? vars)
-                       (if (sigdef? f)
-                           (conflict "callback under a loan")
-                           (conflict
-                            "call without a slice contract under a loan")))
+                     (effect-call! f '() (loan-stack vars))
                      (body (cdr x) vars)])))))
   ;; Keep scalar bindings flat. Views and elements live only here, in a
   ;; lexical environment keyed by the same identifiers as the expander.
@@ -596,13 +644,17 @@
                  (= (length (cadr x)) 1) (id? (caadr x)))
       (outside))
     ;; Only allocations naming this binder can change its mark.
-    (let* ([r (cons (caadr x) 'region)]
+    (effect! 'frame #f 'with-frame)
+    (let* ([r (cons (caadr x) 'region)] [before hazards]
            [forms (body (cddr x) (cons r vars))])
       (if (eq? (cdr r) 'region)
           (cons 'begin forms)
-          (let ([mark (private 'mark)])
+          (let* ([mark (private 'mark)]
+                 [restore (list (runtime 'region-restore!) mark)]
+                 [scope (cons* 'frame-scope restore forms)])
             `(let ([,mark (,(runtime 'region-mark))])
-               (frame-scope (,(runtime 'region-restore!) ,mark) ,@forms))))))
+               ,(if (= before hazards) (note 'frame x scope #f #f)
+                    scope))))))
   (define (zeroed x vars)
     (unless (and (= (length x) 4) (named? (caddr x) 'i32)) (outside))
     (check-region! (cadr x) vars)
@@ -667,6 +719,14 @@
              [p (and read? (whole-view vars v))]
              [code (if p `(i32 ,(extent p))
                        (cons* (runtime name) v (body (cddr x) vars)))])
+        (let ([op (id-name (car x))])
+          (unless (eq? name 'vector-clear!) (effect! 'read #f op))
+          (unless read?
+            (effect! 'write #f op)
+            (effect! (if grows? 'resize 'reset) (formal v) op))
+          (when grows?
+            (effect! 'alloc #f op)
+            (effect! 'frame #f op)))
         (if (or read? (eq? name 'vector-clear!)) code (cost 'call x code)))))
   (define (scoped layout place steps)
     (make-proof place #f 0 #f #f #f steps place layout))
@@ -781,6 +841,11 @@
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
+        [(frame-zeroed vec-of new)
+         (effect! 'frame #f head) (effect! 'write #f head)]
+        [(with-view with-view! case-is is?) (effect! 'read #f head)]
+        [(throw rethrow) (hazard!) (effect! 'throw #f head)])
+      (case head
         [(offset-of function) x]
         [(with-frame) (region x vars)]
         [(frame-zeroed) (zeroed x vars)]
@@ -802,6 +867,8 @@
             (let ([f (lookup (cadr x))])
               (unless (and (fn? f) (eq? (fn-lib f) home)) (outside))
               (when (or (fn-views f) (loaned? vars)) (lifetime))
+              (hazard!)
+              (effect-call! f '() (loan-stack vars))
               (cost 'call x (cons* head (cadr x) (body (cddr x) vars))))]
            [else
             (when (and (eq? head 'br) (> (length x) 3)) (outside))
@@ -858,7 +925,9 @@
          (let ([d (lookup (car x))])
            (cond
              [(hashtable-ref *field-places* d #f)
-              => (lambda (slot) (read-field x vars d slot))]
+              => (lambda (slot)
+                   (effect! 'read #f head)
+                   (read-field x vars d slot))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
              [(and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home))
@@ -895,9 +964,7 @@
                        (place-of (hashtable-ref *konst-types* d #f))))
                  (private (konst-name d))]
                 [(eq? (hashtable-ref *konst-types* d #f) (at-type 'i32 #f))
-                 (when slices
-                   (conflict
-                    "a slice function must receive buffers as arguments"))
+                 (effect! 'read (konst-name d) (konst-name d))
                  (let ([n (quotient bytes 4)])
                    (access (make-proof d n n #f #f #f '() d 'root) vars))]
                 [else (outside)]))]
@@ -907,16 +974,21 @@
                                    (cons x *cur-forms*))])
          (operation x vars))]
       [else (outside)]))
-  ;; A slice-taking function sees only the roots its caller proved
-  ;; compatible. No reference to an ambient buffer may alias them.
-  (define (bindings-of ps abi)
+  ;; A caller proves the supplied roots compatible with one another
+  ;; and with every ambient access reachable from this function.
+  (define (bindings-of ps abi i)
     (cond
       [(null? ps) '()]
+      [(eq? (cdar ps) 'owner)
+       (let ([v (make-proof (caar abi) #f 0 #f #f #f '() #f 'vector)])
+         (set! formals (cons (cons (caar abi) i) formals))
+         (cons (cons (caar ps) v) (bindings-of (cdr ps) (cdr abi) (+ i 1))))]
       [(slice-param? (car ps))
        (let* ([root (caar abi)] [count (caadr abi)]
               [v (make-proof root count #x1fffffff #f #f #f '()
                              root (cdar ps))])
-         (cons (cons (caar ps) v) (bindings-of (cdr ps) (cddr abi))))]
+         (cons (cons (caar ps) v) (bindings-of (cdr ps) (cddr abi) (+ i 1))))]
       [else
-       (cons (cons (caar ps) 'scalar) (bindings-of (cdr ps) (cdr abi)))]))
-  (body forms (bindings-of (or slices params) params)))
+       (cons (cons (caar ps) 'scalar)
+             (bindings-of (cdr ps) (cdr abi) (+ i 1)))]))
+  (body forms (bindings-of (or slices params) params 0)))

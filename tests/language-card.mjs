@@ -169,7 +169,10 @@ ${examples(checkedDescription, ['case-is', 'is?'])}
 
 Only a handle's defining library can wrap or unwrap it. Equality needs
 the same declaration. In a \`(checked)\` module, keep the signature with
-each callback. Call it through that signature. Keep both types internal.
+each callback. Give every signature, hook and host function a reviewed
+\`(effects ...)\` bound. \`(effects)\` allows no effects. Declare at least
+\`host\` for a host function. A checked header can require
+\`(profile render audio)\`. A broken effect contract gives \`S6003\`.
 
 \`\`\`scheme
 ${checkedDescription('function').exampleContext}
@@ -237,6 +240,8 @@ A vector stores initialized words. End its view before changing
 the length or reserving space, even through another name. A second
 vector in the frame can grow while the first is borrowed. A shared
 whole-vector view can use the owner's count to prove an index.
+An internal helper can take \`[v (mut (vec i32))]\` to grow a vector
+whose frame is on top. Pass distinct owners.
 
 \`\`\`scheme
 ${examples(checkedDescription, ['vec-of', 'vec-append-one!', 'with-view',

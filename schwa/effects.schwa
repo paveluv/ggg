@@ -1,0 +1,408 @@
+;;; schwa/effects.schwa — checked CPU effects. Only the direct causes,
+;;; call sites and table assignments are persistent evidence. Resolve
+;;; edges again on every transaction, including edits with the same ABI.
+
+(library (schwa effects)
+  (layer 20)
+  (import (ggg base) (ggg heap) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+          (schwa defs) (schwa forms) (schwa words) (schwa fail)
+          (schwa instrs) (schwa wasm) (schwa observe))
+  (export effect-names read-effects verify-effects!
+          owner-form? owner-type owner-param?
+          start-effects! effect! invocation invoke! lend! supply! risk
+          table-entry! audit!
+          fx-alloc fx-frame fx-throw fx-read fx-write fx-resize fx-reset))
+
+(macro (first x) (form-car x))
+(macro (rest x) (form-cdr x))
+(macro (second x) (first (rest x)))
+(macro (word k) (atom-str (sure c-atoms) k))
+
+(func (owner-form? [x (@? form)]) -> i32
+  (and (= (form-length x) 2) (= (first x) (form-symbol (sure c-forms) w-mut))
+       (= (form-length (second x)) 2)
+       (= (first (second x)) (form-symbol (sure c-forms) w-vec))
+       (= (second (second x)) (form-symbol (sure c-forms) w-i32))))
+
+(func (owner-type) -> i32
+  (at-of (i32 (sure (lib-ref c-runtime (name-atom "vector-header"))))
+         0 0 0 0))
+
+(func (owner-param? [t i32]) -> i32
+  (and (counts? t) (nth-layout t) c-runtime
+       (= (def.lib ((@ def) (nth-layout t))) c-runtime)))
+
+(func (read-effects [name (@? form)] [tail (@? form)] [line i32] [need i32])
+  -> ((@? form) (@? form))
+  (when (and tail (= (form-kind (first tail)) kind-pair)
+             (= (first (first tail)) (form-symbol (sure c-forms) w-effects)))
+    (when (or (not (form-list? (first tail)))
+              (and (rest tail) (= (form-kind (second tail)) kind-pair)
+                   (= (first (second tail))
+                      (form-symbol (sure c-forms) w-effects))))
+      (fail-at c-path line
+               (string-of "S6003: invalid effects for "
+                          (str (form-name (sure c-forms) name)))))
+    (return (values (first tail) (rest tail))))
+  (when need
+    (observing (see-rule "S6003") (see-rejected (i32 name)))
+    (fail-at c-path line
+             (string-of "S6003: missing effects for "
+                        (str (form-name (sure c-forms) name)))))
+  (values none tail))
+
+(consts 0 fx-host fx-wait fx-lock fx-alloc fx-frame fx-throw
+        fx-read fx-write fx-resize fx-reset fx-release fx-escape fx-end)
+(data names i32 "host" "wait" "lock" "alloc" "frame" "throw"
+      "read" "write" "resize" "reset" "release" "escape")
+(macro (spelling k) ((@ str) (^ (+ names k))))
+
+;; An owner is a global atom for memory, a one-based ABI argument
+;; number for structural operations, -1 for private storage, or 0
+;; for the entire class. Follow one immutable predecessor for each
+;; distinct fact. Even a recursive path must end at a direct cause.
+(layout cause [kind i32] [owner i32] [via i32] [why (@? cause)]
+        [next (@? cause)])
+(layout invocation [name i32] [site (@? form)] [loans (@? cause)]
+        [actual (@? i32)] [next (@? invocation)]
+        [caller i32] [again (@? invocation)])
+(layout entry [kind i32] [target i32] [next (@? entry)])
+(layout flow [seed (@? cause)] [out (@? invocation)] [table (@? entry)]
+        [risk i32] [mask i32]
+        [all (@? cause)] [in (@? invocation)] [waiting i32])
+
+(func (start-effects! [f (@ fn)])
+  (let ([p (mem-new c-who flow)])
+    (memory.fill p 0 (size-of flow))
+    (set! (fn.effects f) (i32 p))))
+
+(macro (graph f) ((@ flow) (fn.effects f)))
+(macro (current) (graph (sure cur-fn)))
+
+(func (find [facts (@? cause)] [kind i32] [owner i32]) -> i32
+  (while-some (p facts (cause.next p))
+    (when (and (= (cause.kind p) kind) (= (cause.owner p) owner))
+      (return 1)))
+  0)
+
+(func (add [facts (@? cause)] [kind i32] [owner i32] [via i32]
+           [why (@? cause)]) -> (@ cause)
+  (let ([p (mem-new c-who cause)])
+    (set! (cause.kind p) kind)
+    (set! (cause.owner p) owner)
+    (set! (cause.via p) via)
+    (set! (cause.why p) why)
+    (set! (cause.next p) facts)
+    p))
+
+;; Count possible exceptions at source, before lowering frame exits.
+;; A call may change its body in a session without changing its type.
+(func (risk) -> i32 (flow.risk (current)))
+
+(func (effect! [kind i32] [owner i32] [via i32])
+  (let ([g (current)])
+    (when (= kind fx-throw) (inc! (flow.risk g)))
+    (set! (flow.mask g) (bit-or (flow.mask g) (shl 1 kind)))
+    (unless (find (flow.seed g) kind owner)
+      (set! (flow.seed g) (add (flow.seed g) kind owner via none)))))
+
+(func (invoke! [d (@ def)] [x (@? form)]) -> (@ invocation)
+  (let ([g (current)] [e (mem-new c-who invocation)])
+    (inc! (flow.risk g))
+    (set! (invocation.name e) (def.atom d))
+    (set! (invocation.site e) x)
+    (set! (invocation.loans e) none)
+    (set! (invocation.actual e) none)
+    (set! (invocation.next e) (flow.out g))
+    (set! (flow.out g) e)
+    e))
+
+;; Active lexical loans constrain ambient effects only. Explicit
+;; parameters have already been borrowed, from left to right.
+(func (lend! [e (@ invocation)] [owner i32] [exclusive i32])
+  (set! (invocation.loans e)
+        (add (invocation.loans e) exclusive owner 0 none)))
+
+(func (supply! [e (@ invocation)] [n i32] [at i32] [actual i32])
+  (unless (invocation.actual e)
+    (set! (invocation.actual e) (mem-new c-who i32 n))
+    (memory.fill (sure (invocation.actual e)) 0 (shl n 2)))
+  (set! (^ (+ (sure (invocation.actual e)) at)) actual))
+
+;; Called by ex-function after nominal and ABI checks, including
+;; deferred constants and fields of static rows.
+(func (table-entry! [s (@ def)] [f (@ def)])
+  (let ([t (mem-new c-who entry)])
+    (set! (entry.kind t) (def.atom s))
+    (set! (entry.target t) (def.atom f))
+    (if-is (k konst valued)
+      (then
+        (set! (entry.next t) ((@? entry) (konst.contracts k)))
+        (set! (konst.contracts k) (i32 t)))
+      (else
+        (unless (and cur-fn (fn.effects (sure cur-fn)))
+          (oops "S6003: untracked callback"))
+        (set! (entry.next t) (flow.table (current)))
+        (set! (flow.table (current)) t)))))
+
+(func (invalid [d (@ def)]) -> never
+  (observing (see-rule "S6003"))
+  (fail-at (def-path d) (def.line d)
+           (string-of "S6003: invalid effects for " (str (word (def.atom d))))))
+
+(func (claims [d (@ def)]) -> (@? cause)
+  (let ([bound (if-is (s sig d) (then (sig.bound s))
+                      (else (fn.bound (sure-is fn d))))]
+        [list (@? cause) none])
+    (unless bound (return none))
+    (let ([items (rest bound)])
+      (while items
+        (let ([item (first items)]
+              [pair (= (form-kind item) kind-pair)]
+              [name (if pair (first item) item)]
+              [owner 0] [k 0])
+          (unless (form-id? name) (invalid d))
+          (while (and (< k fx-end)
+                      (!= (form-atom name) (name-atom (spelling k))))
+            (inc! k))
+          (when (= k fx-end) (invalid d))
+          (when pair
+            (unless (and (>= k fx-resize) (form-list? item)
+                         (= (form-length item) 2)
+                         (form-id? (second item)) (is? fn d))
+              (invalid d))
+            (let ([f (sure-is fn d)])
+              (for (i 0 (fn.params f))
+                (when (and (owner-param? (^ (+ ((@ i32) (fn.param-types f))
+                                               i)))
+                           (= (form-atom (second item))
+                              (form-atom (^ (+ ((@ (@ form)) (fn.param-names f))
+                                               i)))))
+                  (set! owner (+ i 1)))))
+            (unless owner (invalid d)))
+          (when (find list k owner) (invalid d))
+          (set! list (add list k owner 0 none)))
+        (set! items (rest items))))
+    (when (and (is? fn d) (fn.module (sure-is fn d))
+               (not (find list fx-host 0)))
+      (invalid d))
+    list))
+
+(func (callee [l (@ lib)] [name i32]) -> (@ def)
+  (let ([d (lib-ref l name)])
+    (unless (and (or (is? fn d) (is? sig d)) (= (def.lib (sure d)) l))
+      (fail "S6003: unknown call effects"))
+    (sure d)))
+
+;; A signature or hook stands for its entire reviewed upper bound.
+;; A local direct call uses the inferred facts, even with a bound.
+(func (summary [d (@ def)]) -> (@? cause)
+  (if-is (f fn d)
+    (then
+      (when (or (fn.hooked f) (fn.module f)) (return (claims f)))
+      (flow.all (graph f)))
+    (else (claims d))))
+
+;; Only the inspection backend requests the list of possible classes.
+;; Owner selectors remain on the source contract in the signature.
+(func (effect-names [d (@ def)]) -> (@ str)
+  (let ([out (text-of c-who)] [bits 0])
+    (while-some (p (summary d) (cause.next p))
+      (set! bits (bit-or bits (shl 1 (cause.kind p)))))
+    (for (k 0 fx-end)
+      (when (bit-and bits (shl 1 k))
+        (when (text-size out) (text-byte! out 32))
+        (text-str! out (spelling k))))
+    (text->str c-who out)))
+
+(func (queue! [q (@ (vec i32))] [g (@ flow)])
+  (unless (flow.waiting g)
+    (vec-push-i32! q (i32 g))
+    (set! (flow.waiting g) 1)))
+
+(func (transfer! [q (@ (vec i32))] [e (@ invocation)] [facts (@? cause)])
+  (let ([g ((@ flow) (invocation.caller e))])
+    (while-some (p facts (cause.next p))
+      (let ([k (cause.kind p)] [owner (cause.owner p)])
+        (when (and (>= k fx-resize) (> owner 0))
+          (unless (invocation.actual e) (fail "S6003: unknown owner"))
+          (set! owner (^ (+ (sure (invocation.actual e)) (- owner 1))))
+          (unless owner (fail "S6003: unknown owner")))
+        (unless (find (flow.all g) k owner)
+          (set! (flow.all g) (add (flow.all g) k owner (invocation.name e) p))
+          (queue! q g))))))
+
+;; Set up reverse edges. Revisit only callers of a growing summary.
+;; Cyclic groups reach a least fixed point without recursive descent.
+(func (solve! [l (@ lib)] [fs (@ (vec i32))])
+  (let ([q (vec-of c-who i32)])
+    (for (i 0 (vec-count fs))
+      (let ([f ((@ fn) (vec-i32 fs i))])
+        (unless (fn.effects f)
+          (unless (or (fn.module f) (fn.hooked f))
+            (fail "S6003: unknown function effects"))
+          (start-effects! f))
+        (let ([g (graph f)])
+          (set! (flow.all g) (flow.seed g))
+          (set! (flow.in g) none)
+          (set! (flow.waiting g) 0)
+          (when (fn.module f) (set! (flow.all g) (claims f)))
+          (when (flow.all g) (queue! q g)))))
+    (for (i 0 (vec-count fs))
+      (let ([g (graph ((@ fn) (vec-i32 fs i)))])
+        (while-some (e (flow.out g) (invocation.next e))
+          (let ([d (callee l (invocation.name e))])
+            (set! (invocation.caller e) (i32 g))
+            (if (or (is? sig d) (fn.hooked (sure-is fn d)))
+                (transfer! q e (claims d))
+                (let ([to (graph (sure-is fn d))])
+                  (set! (invocation.again e) (flow.in to))
+                  (set! (flow.in to) e)))))))
+    (let ([i 0])
+      (while (< i (vec-count q))
+        (expression-work!)
+        (let ([g ((@ flow) (vec-i32 q i))])
+          (set! (flow.waiting g) 0)
+          (while-some (e (flow.in g) (invocation.again e))
+            (transfer! q e (flow.all g))))
+        (inc! i)))))
+
+(func (exceeds [f (@ fn)] [facts (@? cause)] [allowed (@? cause)]
+               [what (@ str)] [audio i32])
+  (let ([bad (@? cause) none] [limit (if audio fx-read fx-end)])
+    (while-some (p facts (cause.next p))
+      (let ([k (cause.kind p)])
+        (when (and (< k limit) (not (find allowed k 0))
+                   (not (find allowed k (cause.owner p))))
+          (set! bad p)
+          (set! limit k))))
+    (when bad
+      (let ([out (text-of c-who)] [name (word (def.atom f))])
+        (text-str! out (string-of "S6003: " (str name) " exceeds " (str what)
+                                 ": " (str name)))
+        (while-some (p bad (cause.why p))
+          (when (cause.via p)
+            (text-str! out " -> ") (text-str! out (word (cause.via p)))))
+        (text-str! out " may ") (text-str! out (spelling limit))
+        (observing (see-rule "S6003"))
+        (fail-at (def-path f) (def.line f) (text->str c-who out))))))
+
+(func (verify-table! [l (@ lib)] [list (@? entry)])
+  (while-some (t list (entry.next t))
+    (let ([s (callee l (entry.kind t))] [f (callee l (entry.target t))])
+      (unless (and (is? sig s) (is? fn f))
+        (fail "S6003: unknown callback effects"))
+      (exceeds (sure-is fn f) (summary f) (claims s)
+               (string-of "effects of " (str (word (def.atom s)))) 0))))
+
+(func (verify-loans! [l (@ lib)] [f (@ fn)])
+  (while-some (e (flow.out (graph f)) (invocation.next e))
+    (when (invocation.loans e)
+      (while-some (p (summary (callee l (invocation.name e))) (cause.next p))
+        (while-some (a (invocation.loans e) (cause.next a))
+          (when (or (= (cause.kind p) fx-host)
+                    (and (> (cause.owner a) 0)
+                         (or (= (cause.kind p) fx-write)
+                             (and (= (cause.kind p) fx-read) (cause.kind a)))
+                         (or (= (cause.owner p) 0)
+                             (= (cause.owner p) (cause.owner a)))))
+            (observing (see-rule "S6001")
+                       (see-rejected (i32 (invocation.site e))))
+            (fail-at (def-path f) (def.line f)
+                     "S6001: call conflicts with a borrowed buffer")))))))
+
+(func (verify-effects! [l (@ lib)] [extra (@? fn)] [incremental i32])
+  (unless (lib.checked l) (return))
+  (let ([fs (vec-of c-who i32)]
+        [defs (lib.defs l)] [i (map-next defs 0)])
+    (while (>= i 0)
+      (let ([d ((@ def) (map-value-at defs i))])
+        (when (is? fn d) (vec-push-i32! fs (i32 d)))
+        (when (is? sig d) (drop (claims d))))
+      (set! i (map-next defs (+ i 1))))
+    (when-some (ds (lib.defaults l))
+      (for (j 0 (vec-count ds)) (vec-push-i32! fs (vec-i32 ds j))))
+    (when extra (vec-push-i32! fs (i32 extra)))
+    (solve! l fs)
+    (for (j 0 (vec-count fs))
+      (let ([f ((@ fn) (vec-i32 fs j))])
+        (when (fn.bound f)
+          (exceeds f (flow.all (graph f)) (claims f) "its effects" 0))))
+    (set! i (map-next defs 0))
+    (while (>= i 0)
+      (when-is (k konst ((@ def) (map-value-at defs i)))
+        (verify-table! l ((@? entry) (konst.contracts k))))
+      (set! i (map-next defs (+ i 1))))
+    (for (j 0 (vec-count fs))
+      (verify-table! l (flow.table (graph ((@ fn) (vec-i32 fs j))))))
+    (let ([profiles (lib.profiles l)])
+      (while profiles
+        (let ([name (second (first profiles))]
+              [d (lib-ref l (form-atom name))])
+          (cond
+            [(and (is? fn d) (= (def.lib (sure d)) l))
+             (exceeds (sure-is fn d) (summary (sure d)) none
+                      "the audio profile" 1)]
+            [(or d (not incremental))
+             (fail-at (lib.path l) 1
+                      (string-of "S6003: unknown profile entry "
+                                 (str (form-name (sure c-forms) name))))]))
+        (set! profiles (rest profiles))))
+    (for (j 0 (vec-count fs))
+      (verify-loans! l ((@ fn) (vec-i32 fs j))))))
+
+;; As in fits, inspect instruction trees before linking rewrites the
+;; definition operands. Lowering can erase checks and calls. It must
+;; never invent a call edge or an unaccounted memory operation.
+(func (called? [g (@ flow)] [d (@ def)]) -> i32
+  (when (= (def.lib d) c-runtime)
+    ;; These are the only non-inlined runtime entry points.
+    (let ([id (def.atom d)] [bits (flow.mask g)])
+      (return
+        (if (one-of id (name-atom "vector-reserve!")
+                    (name-atom "vector-try-reserve!"))
+            (and (bit-and bits (shl 1 fx-resize))
+                 (bit-and bits (shl 1 fx-alloc)))
+            (and (one-of id (name-atom "region-words")
+                         (name-atom "region-object") (name-atom "vector-make"))
+                 (bit-and bits (shl 1 fx-frame))
+                 (bit-and bits (shl 1 fx-write)))))))
+  (while-some (e (flow.out g) (invocation.next e))
+    (when (= (invocation.name e) (def.atom d)) (return 1)))
+  0)
+
+(func (audit! [code (@? instr)])
+  (let ([g (current)] [bits (flow.mask g)])
+    (while-some (i code (instr.next i))
+      (when (instr.args i) (audit! (instr.args i)))
+      (let ([op (instr.op i)]
+            [ok (cond
+                  [(one-of op op-call op-return_call op-call_indirect
+                           op-return_call_indirect)
+                   (called? g ((@ def) (i32 (instr.a i))))]
+                  [(= op op-throw) (bit-and bits (shl 1 fx-throw))]
+                  [(= op op-throw_ref)
+                   (or (bit-and bits (shl 1 fx-throw))
+                       (and (flow.out g) (bit-and bits (shl 1 fx-frame))))]
+                  [(one-of op op-global.get op-global.set)
+                   (and (= (def.lib ((@ def) (i32 (instr.a i)))) c-runtime)
+                        (bit-and bits (shl 1 fx-frame)))]
+                  [(= (instr-shape op) shape-memarg)
+                   (and (<= op op-i64.store32)
+                        (bit-and bits (shl 1 (if (< op op-i32.store)
+                                                 fx-read fx-write))))]
+                  [else
+                   (or (and (<= op op-local.tee)
+                            (not (one-of op op-call_ref op-return_call_ref)))
+                       (and (>= op op-i32.const) (<= op op-i64.extend32_s))
+                       (and (>= op op-i32.trunc_sat_f32_s)
+                            (<= op op-i64.trunc_sat_f64_u)))])])
+        (unless ok
+          (oops (string-of "S6003: unaccounted instruction "
+                           (str (instr-name op)))))
+        (case (instr-shape op)
+          [(shape-block shape-try) (audit! (instr.body i))]
+          [(shape-if)
+           (audit! (instr.body i))
+           (audit! ((@? instr) (instr.other i)))]
+          [else (nop)])))))

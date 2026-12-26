@@ -190,7 +190,7 @@ add('each', [binding, place, ['count', 'value', 'elements'], body],
 // Keep the ordinary three-part walk and raw read examples separate.
 const checked = {
   checked: true, exampleContext: '(buffer words i32 4)',
-  constraints: 'Closed checked CPU module with unshared Wasm32 memory.',
+  constraints: 'Checked CPU module with unshared Wasm32 memory.',
 };
 const view = ['view', 'value', 'elements'];
 const elements = name => [name, 'value', 'elements', 'i32'];
@@ -234,8 +234,8 @@ add('new', ['region', 'layout', ['fields ...', 'body']],
   });
 const vectors = {
   ...checked, exampleContext: '', hostContract,
-  constraints: 'Use a local i32 vector owner or alias. Growth needs its ' +
-    'allocating region on top. No structural changes under a view.',
+  constraints: 'Use an i32 vector owner, alias or parameter. Growth needs ' +
+    'the allocating region on top. No structural changes under a view.',
   invalidation: 'A new view needs fresh bounds proofs.',
   failure: 'S6001 for competing access. S6002 for a lifetime violation.',
 };
@@ -392,7 +392,7 @@ add('case-is', [place, clauses],
 const nominal = {
   ...checked,
   exampleContext: `(handle texture i32)
-(signature (visitor [t texture]) -> i32)
+(signature (visitor [t texture]) -> i32 (effects))
 (func (read-id [t texture]) -> i32 (unwrap texture t))`,
 };
 const owner = {
@@ -406,7 +406,7 @@ add('unwrap', [['type', 'name'], 'handle'],
   'Read the i32 representation of a handle of this type.',
   '(unwrap texture (wrap texture 9))', 9, { ...owner, returns: 'i32' });
 add('function', [['signature', 'name'], ['function', 'name']],
-  'Check the target and obtain a callback of the named signature.',
+  'Check the target type and effects. Get a callback of this signature.',
   '(visitor (function visitor read-id) (wrap texture 42))', 42,
   { ...nominal, returns: 'callback of that signature' });
 

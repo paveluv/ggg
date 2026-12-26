@@ -5,7 +5,7 @@
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa forms) (schwa defs) (schwa words) (schwa session)
-          (schwa wasm) (schwa instrs))
+          (schwa wasm) (schwa instrs) (schwa effects))
   (export describe!))
 
 (host-func (description! [name (@ str)] [kind (@ str)] [lib (@ str)]
@@ -81,6 +81,14 @@
     (def-says! signature d)
     (description! (def-name d) kind (lib-label (def.lib d))
                   (def-path d) (def.line d) form (text->str c-who signature))
+    (when (and (or (is? fn d) (is? sig d)) (def.lib d)
+               (lib.checked (sure (def.lib d))))
+      (attribute! "checkedEffects" (effect-names d))
+      (let ([ps (lib.profiles (sure (def.lib d)))])
+        (while ps
+          (when (= (def.atom d) (form-atom (form-car (form-cdr (form-car ps)))))
+            (attribute! "profile" "audio"))
+          (set! ps (form-cdr ps)))))
     (case-is d
       [(f fn)
        (parameters! (fn.params f) (fn.param-names f) (fn.param-types f))

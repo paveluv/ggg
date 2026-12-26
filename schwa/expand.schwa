@@ -35,7 +35,7 @@
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
           (schwa words) (schwa sweep) (schwa defs) (schwa macro)
-          (schwa checked))
+          (schwa checked) (schwa effects))
   (export meant kinds binding may-set? no-type not-a
           wants-word wants-definer wants-variable wants-hook wants-value
           wants-type wants-thing wants-definition wants-given wants-any
@@ -6040,7 +6040,11 @@
       (set! (label.vars l) vars)
       (set! labels l)
       (let ([x (form-cons fs (form-car form) (list2 tried clause 0) 0)]
-            [n (ex-try x vars hint)])
+            [id (form-car form)]
+            [n (if (and (= (form-kind id) kind-ident) (not (form-expn id))
+                        (lib.checked (sure (base-lib))))
+                   (ex-body (form-cdr rest) vars hint)
+                   (ex-try x vars hint))])
         (set! labels (label.next l))
         (when (= (node.type n) t-never) (return n))
         (let ([(a b) (stmt-row (ex restore vars 0) "frame-scope")]
@@ -8370,11 +8374,11 @@
     ;; number, for a shader that is handed it
     (unless (fn.alone (sure-is fn f)) (ref! (sure f)))
     (let ([t (signature-type (sure-is sig s))])
-      ;; All checked bodies have the closed CPU effect bound. No
-      ;; imported implementation may enter the private table.
+      ;; Every checked table assignment must satisfy its declared bound.
       (when (and (nominal? t) (!= (def.lib (sure f)) (def.lib (sure s))))
         (observing (see-rule "S5004"))
         (oops "S5004: callback outside the checked module"))
+      (when (nominal? t) (table-entry! (sure s) (sure f)))
       (when erasing (return (node-of t (instr-with op-i32.const 1))))
       (value-taken! (sure-is fn f))
       (node-of t (instr-with op-i32.const (i64 (fn-slot! (sure-is fn f))))))))
@@ -10242,7 +10246,8 @@
                             "its body can come to an end"))]
           [else
            (let ([(first last) (tail-row body result "the function")])
-             (set! (fn.code f) (i32 first)))]))
+             (set! (fn.code f) (i32 first)))])
+        (when safe (audit! ((@? instr) (fn.code f)))))
       (set! (fn.attended f) 0)
       (when interruptible (attend-row! ((@? instr) (fn.code f))))
       (lazy-ok! lazy)

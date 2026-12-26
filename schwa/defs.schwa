@@ -779,6 +779,9 @@
           (text->str c-who out))]
        [(slice-mode t)
         (if (= (slice-mode t) 2) "(mut (slice i32))" "(slice i32)")]
+       [(and c-runtime (counts? t) (nth-layout t)
+             (= (def.lib ((@ def) (nth-layout t))) c-runtime))
+        "(mut (vec i32))"]
        [(counts? t)
         (string-of (cond
                      [(at-maybe? t) "(@? "]
@@ -1039,6 +1042,8 @@
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
   [checked i32]                         ; closed, scalar CPU boundary
+  [profiles (@? form)]                  ; checked entry requirements
+  [defaults (@? (vec i32))]             ; overridden checked hook bodies
   [uninterruptible i32]                 ; it finishes before a stop
   [apart i32]                           ; a library that it was last found
                                         ; not to import (suggest.schwa)
@@ -1085,6 +1090,8 @@
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
     (set! (lib.checked l) 0)
+    (set! (lib.profiles l) none)
+    (set! (lib.defaults l) none)
     (set! (lib.uninterruptible l) 0)
     (set! (lib.pieced l) 0)
     (set! (lib.apart l) 0)
@@ -1240,6 +1247,8 @@
   [result i32]
   [body i32]
   [body-lib (@? lib)]
+  [bound (@? form)]                     ; declared effects, if any
+  [effects i32]                         ; checked source graph
   [hook i32]                            ; declared, and not filled yet
   [empty i32]                           ; it has no body: a hook with no
                                         ; default, until it is filled
@@ -1334,6 +1343,7 @@
 (consts 0 konst-ready konst-buffer konst-data konst-form konst-busy)
 
 (def-record konst
+  [contracts i32]                       ; checked table entries
   [state i32]
   [what i32]
   [value i64]
@@ -1974,7 +1984,8 @@
 ;; values. Its name is a type, and (name f operand ...) calls a
 ;; function of the kind by its value. `index` is its type's number in
 ;; the module, once a call through it is linked.
-(def-record sig [params i32] [param-types i32] [result i32])
+(def-record sig [params i32] [param-types i32] [result i32]
+            [bound (@? form)])
 
 (func inline (nominal-of [d (@ def)]) -> i32
   (bit-or (i32 d) 3))

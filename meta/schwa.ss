@@ -933,7 +933,7 @@
           (mutable internals)   ; the libraries it sees the inside of
           (mutable ready?)      ; loaded, exports and all
           module?               ; a module's top file, and no library
-          checked?              ; a closed scalar module with bounded reads
+          checked?              ; profile clauses, or #f outside checked code
           uninterruptible?))    ; it finishes before a stop
 
 (define *lib* #f)                       ; the library being loaded
@@ -955,7 +955,7 @@
 (define-record-type fn
   (fields name
           (mutable params)      ; ((name . type) ...), ABI order
-          views                 ; source parameters if there are slices
+          views                 ; parameters before slice and owner lowering
           result                ; a type, or #f
           (mutable body)        ; forms; #f for an import or an unfilled hook
           lib                   ; the library that defines it
@@ -2042,6 +2042,7 @@
      (case t
        [(shared) "(slice i32)"]
        [(exclusive) "(mut (slice i32))"]
+       [(owner) "(mut (vec i32))"]
        [(str) "a string"]
        [(lit) "a number"]
        [(void) "no value"]
@@ -3903,6 +3904,7 @@
 ;; signature `kind`. f is worked out first, as it is written first. As a
 ;; tail call, the call takes the place of the function it is in.
 (define (ex-call-through sig operands vars tail?)
+  (when *scanning* (audit-indirect! sig))
   (let ([who (sigdef-name sig)]
         [types (map cdr (sigdef-params sig))]
         [result (sigdef-result sig)])
@@ -4644,6 +4646,9 @@
                        (equal? (lib-name lib) '(ggg base))))))))
 
 (define-special (frame-scope form vars hint)
+  (ex-frame-scope form vars hint #t))
+
+(define (ex-frame-scope form vars hint protect?)
   (unless (and (pair? (cdr form)) (pair? (cddr form))
                (list? (cadr form)) (= (length (cadr form)) 2)
                (id? (cadadr form)) (frame-restore? (caadr form)))
@@ -4651,7 +4656,9 @@
   (let* ([restore (cadr form)]
          [l (make-label restore #f #f #f #f vars #f)]
          [body (fluid-let ([*labels* (cons l *labels*)])
-                 (ex-try (cddr form) `((catch_all ,restore)) vars hint #t))])
+                 (if protect?
+                     (ex-try (cddr form) `((catch_all ,restore)) vars hint #t)
+                     (ex-body (cddr form) vars hint)))])
     (if (eq? (node-type body) 'never)
         body
         (let ([after (stmt-forms (ex restore vars #f) 'frame-scope)])
@@ -6895,7 +6902,7 @@
       (not-a "" (caddr form) " is not a function" '(function) '()))
     (not-for-any! f "its value is not taken")
     (when (and (nominal? (signature-type sig))
-               (or (not (eq? (sigdef-lib sig) (fn-lib f))) (fn-import f)))
+               (not (eq? (sigdef-lib sig) (fn-lib f))))
       (schwa-error "S5004: callback outside the checked module"))
     (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
                  (equal? (fn-result f) (sigdef-result sig)))
@@ -6909,6 +6916,7 @@
                      (fn-name f) (sigdef-name sig)
                      (says (or (fn-views f) (fn-params f)) (fn-result f))
                      (says (sigdef-params sig) (sigdef-result sig)))))
+    (effect-entry! sig f)
     (ref! f)
     (hashtable-set! *valued* f #t)
     (make-node `(i32.const ,(fn-slot! f)) (signature-type sig))))
@@ -7570,7 +7578,9 @@
          [definer (and head (hashtable-ref *definers* head #f))]
          [m (and head (not definer) (lookup head))])
     (cond
-      [definer (definer form)]
+      [definer (if (and *lib* (lib-checked? *lib*))
+                   (checked-define! form definer)
+                   (definer form))]
       [(eq? head 'begin) (for-each define-form! (cdr form))]
       [(eq? head 'inline)
        (schwa-error "~a: a function is defined inline with (func inline \
@@ -7603,7 +7613,7 @@
                                       p))
                        (cons (car p)
                              (or (and *lib* (lib-checked? *lib*)
-                                      (slice-mode (cadr p)))
+                                      (view-mode (cadr p)))
                                  (resolve-type (cadr p)))))
                      params)])
     ;; a name is one parameter's: of two, which would it be
@@ -9672,7 +9682,9 @@
         (fn-wat-set! f '())
         (fn-locals-set! f '())
         (fn-refs-set! f '()))
-      (expand-fn-of! f)))
+      (if (and (fn-lib f) (lib-checked? (fn-lib f)))
+          (checked-expand! f)
+          (expand-fn-of! f))))
 
 (define (expand-fn-of! f)
   (fluid-let ([*cur-fn* f]
@@ -9885,13 +9897,14 @@
       (when (and top (lib-checked? top))
         (for-each
          (lambda (f)
-           (unless (hashtable-ref reached f #f)
+           (unless (or (hashtable-ref reached f #f) (not (fn-body f)))
              ;; Isolate layout changes, but enforce no-checks in
              ;; the function body. Only erased arms suppress costs.
              (probe (lambda ()
                       (fluid-let ([*observed* #f]) (expand-fn! f))))))
          (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
-               (filter fn? (vector->list (hashtable-values (lib-defs top))))))))
+               (filter fn? (vector->list (hashtable-values (lib-defs top))))))
+        (effect-check! top #f #f)))
     (let ([tested (has-tests?)])
       (set! *exports*
             (remp (lambda (e)

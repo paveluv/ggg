@@ -325,7 +325,7 @@ function diagnostics() {
 (func (last [a (slice i32)] [b (mut (slice i32))]) (nop))
 (func (post [a (mut (slice i32))] [n i32]) (nop))
 (func (ambient) -> i32 (^ (slice-at words 0)))
-(signature (cb) -> i32)
+(signature (cb) -> i32 (effects read))
 (macro (clear-words) (clear! words))
 `;
   let refused = 0;
@@ -337,7 +337,7 @@ function diagnostics() {
   }
 
   for (const decl of [
-    '(macro (vec-clear! v) (nop))',
+    '(macro (vec-clear! v) (nop))', '(func (effects) (nop))',
     '(macro slice-at [(slice-at xs i) i])',
     '(func (vec-count [n i32]) -> i32 n)',
     '(signature (with-view! [x i32]))', '(buffer frame-zeroed i32 3)',
@@ -382,7 +382,7 @@ function diagnostics() {
     '(let ([w (mut (slice i32)) words]) (slice-len words))',
     '(let ([w (mut (slice i32)) words]) (total words))',
     '(let ([w (mut (slice i32)) words]) (clear-words) 0)',
-    '(let ([r (slice i32) words]) (ambient))',
+    '(let ([w (mut (slice i32)) words]) (ambient))',
     '(let ([w (mut (slice i32)) words]) (cb (function cb ambient)))',
   ]) reject('', expr, /S6001/);
 
@@ -396,7 +396,7 @@ function diagnostics() {
             '(bad words n) 0', /S6001/);
 
   for (const expr of [
-    '(drop (slice-len other))', '(drop (ambient))',
+    '(drop (^ (slice-at words 0)))', '(drop (ambient))',
     '(drop (cb (function cb ambient)))',
     '(two xs xs)', '(copy xs xs)',
     '(let ([r (slice i32) xs]) (clear! xs))',
@@ -435,7 +435,8 @@ function diagnostics() {
   ]) reject('', expr, /S4000/);
   // Equal Wasm types cannot make a view function a callback.
   // Report the one source operand even in a signature error.
-  reject('(signature (raw [base i32] [n i32])) (const f (function raw clear!))',
+  reject(`(signature (raw [base i32] [n i32]) (effects))
+          (const f (function raw clear!))`,
          '0', /takes \(\(mut \(slice i32\)\)\) and returns nothing/);
   // Cost contracts apply in unused definitions as well.
   reject(`(func (unused [xs (mut (slice i32))] [i i32])

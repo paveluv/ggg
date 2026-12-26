@@ -36,8 +36,8 @@ function cost() {
   console.log('frame caller matches WAT,', run.length, 'bytes');
 }
 
-// An unused checked frame erases completely. M6D can remove just the
-// handler from the zeroed case when its effects rule out exceptions.
+// An unused checked frame erases completely. A zeroed allocation
+// can trap but never throws, so it needs only a normal restore.
 // The throwing visitor above still needs its handler.
 function frameCosts() {
   function measure(body, ceiling) {
@@ -53,8 +53,8 @@ function frameCosts() {
   const direct = measure('n', 4);
   assert.deepEqual(measure('(with-frame (r) n)', 4), direct);
   const body = '(with-frame (r) (slice-len (frame-zeroed r i32 n)))';
-  const zeroed = measure(body, 38);
-  assert.deepEqual(measure(`(with-frame (outer) ${body})`, 38), zeroed);
+  const zeroed = measure(body, 19);
+  assert.deepEqual(measure(`(with-frame (outer) ${body})`, 19), zeroed);
   assert.throws(() => instantiate(zeroed).run(16385), /unreachable/);
   console.log('unused frames erased, zeroed frame body',
               bodies(zeroed).at(-1).length, 'bytes');
@@ -63,7 +63,7 @@ function frameCosts() {
 function allocation() {
   const bytes = build(layout + total + `
 (handle image i32)
-(signature (op [n i32]) -> i32)
+(signature (op [n i32]) -> i32 (effects))
 (layout item [call op] [x image] [n i64] [f f64])
 (layout cell [at (@ item)])
 (func (double [n i32]) -> i32 (+ n n))
@@ -297,7 +297,7 @@ function trace() {
 function diagnostics() {
   const fixtures = layout + total + `
 (tag (lost [n i32]))
-(signature (cb [n i32]) -> i32)
+(signature (cb [n i32]) -> i32 (effects))
 (func (id [n i32]) -> i32 n)
 (const target (function cb id))
 (layout node [child link])
@@ -339,7 +339,13 @@ function diagnostics() {
 
   reject('(slice-len (frame-zeroed r i32 n))', /S6002/);
   reject(`(let ([p ${point}]) n)`, /S6002/);
-  reject(frame(`(let ([a ${xs}]) (cb target 0))`), /S6001/);
+  // A pure callback can run under a frame loan. A callback that
+  // may read a global cannot run while that global is exclusive.
+  reject(frame(`(let ([a ${xs}] [w (mut (slice i32)) words])
+                  (query (function query fetch) 0))`), /S6001/, `
+(buffer words i32 1)
+(signature (query [i i32]) -> i32 (effects read))
+(func (fetch [i i32]) -> i32 (^ (slice-at words i)))`);
   for (const expr of [
     `(return ${xs})`, `(return (slice-at ${xs} 0))`,
     `(throw lost (slice-at ${xs} 0))`,

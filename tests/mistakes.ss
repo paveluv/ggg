@@ -49,6 +49,7 @@
          (list-sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
                     (filter fn? (vector->list
                                  (hashtable-values (lib-defs lib))))))
+        (when (lib-checked? lib) (effect-check! lib #f #f))
         "taken"))))
 
 (call-with-output-file "out/mistakes-chez.txt"

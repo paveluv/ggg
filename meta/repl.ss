@@ -486,6 +486,7 @@
        (and old
             (not (and (fn? old) (fn? new) (not (inline? old))
                       (not (inline? new)) (not (written-out? old))
+                      (equal? (fn-import old) (fn-import new))
                       (equal? (signature-of old) (signature-of new)))))))
    *session-defs*))
 
@@ -528,7 +529,8 @@
 (define (define-statement! form)
   (let ([table-fns *table-fns*] [sources *sources*] [unchanged '()]
         [valued (hashtable-copy *valued* #t)])
-    (fluid-let ([*session-defs* '()] [*hooks-filled* '()])
+    (fluid-let ([*session-defs* '()] [*hooks-filled* '()]
+                [*effect-defaults* '()])
       (guard (c [#t (undo! table-fns sources valued) (raise c)])
         (let* ([own (fold-left
                      (lambda (made part)
@@ -563,6 +565,7 @@
                       (when (fn? d) (still-builds (fn-name d)
                                                   (build-fns! (list d)))))
                     again)
+          (when (lib-checked? session) (effect-check! session #t #f))
           (answer-piece! session-label (append own again))
           ;; the names that are new, and those that had a definition;
           ;; then the hooks that were given a body, which had none of
@@ -653,6 +656,7 @@
       (schwa-error "a vector can't be handed to the host: take a lane of \
                     it, or keep it in memory"))
     (expand-fn! f)
+    (when (lib-checked? session) (effect-check! session #t f))
     (check-usable! f)
     (answer-piece! session-label (list f))
     (answer! "run\t"

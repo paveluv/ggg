@@ -364,8 +364,10 @@
 ;; which has none; and refuses clauses that are mistaken.
 (define (header-layer name module? clauses)
   (when (exists (lambda (c) (clause? c 'checked)) clauses)
-    (unless (and module? (equal? clauses '((checked))))
-      (schwa-error "S4000: checked needs a single module without imports")))
+    (unless (and module? (equal? (car clauses) '(checked))
+                 (for-all (lambda (c) (clause? c 'profile)) (cdr clauses)))
+      (schwa-error "S4000: checked needs a single module without imports"))
+    (for-each validate-profile! (cdr clauses)))
   (let ([layer #f] [exports? #f])
     (for-each
      (lambda (c)
@@ -381,7 +383,9 @@
            (cdr c))]
          [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
          [(clause? c 'import) (void)]
-         [(clause? c 'checked) (void)]
+         [(or (clause? c 'checked)
+              (and (clause? c 'profile) (equal? (car clauses) '(checked))))
+          (void)]
          [(and (equal? c '(uninterruptible)) (not module?)) (void)]
          [(and (pair? c) (hashtable-ref *definers* (car c) #f))
           (let ([line (inner-line (list c))])
@@ -461,7 +465,9 @@
          [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
                         (make-eq-hashtable) (make-eq-hashtable) '() #f
-                        module? (equal? clauses '((checked)))
+                        module? (and (pair? clauses)
+                                     (equal? (car clauses) '(checked))
+                                     (cdr clauses))
                         (and (member '(uninterruptible) clauses) #t))])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)
@@ -490,7 +496,7 @@
                       (let needs? ([v (form-datum x)])
                         (if (pair? v)
                             (or (needs? (car v)) (needs? (cdr v)))
-                            (memq v '(with-frame macro)))))
+                            (memq v '(with-frame macro vec)))))
              (load-library! '(meta checked-runtime)))
            (load-form! lib x))
          (cdr forms))

@@ -36,7 +36,7 @@
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
-          (schwa defs)
+          (schwa defs) (schwa effects)
           (schwa macro) (schwa checked) (schwa expand) (schwa link)
           (schwa shade))
   (export build-roots! build-file check-file! check-rest! compiler-begin!
@@ -152,8 +152,14 @@
           (let ([x (form-car (form-cdr one))]
                 [mode (if (lib.checked (sure c-lib)) (slice-form x) 0)])
             (i32.store ((@ i32) (+ types (shl i 2)))
-                       (if mode (begin (inc! extra) (slice-base mode))
-                           (type-named x line)))))
+                       (cond
+                         [mode (inc! extra) (slice-base mode)]
+                         [(and (lib.checked (sure c-lib)) (owner-form? x))
+                          (set! (^ (+ ((@ (@ form)) names) i))
+                                (form-ident (sure c-forms)
+                                            (form-atom (form-car one)) 0))
+                          (owner-type)]
+                         [else (type-named x line)]))))
         (set! p (form-cdr p)))
       (when extra
         (set! (values params names types)
@@ -212,6 +218,10 @@
                                   "nothing that the function is given "
                                   "says what it is")))))
         (set! (fn.anys f) (i32 anys)))
+      (when (lib.checked (sure c-lib))
+        (let ([(bound tail) (read-effects name rest line 0)])
+          (set! (fn.bound f) bound)
+          (set! (fn.body f) (i32 tail))))
       (set! (fn.inline f) making-inline)
       (lib-define! (form-atom name) f line))))
 
@@ -289,12 +299,22 @@
                           ", which is uninterruptible, and "
                           (str (lib-label c-lib)) " isn't")))
     (use! (i32 old))
+    ;; Check the default too, even if impl replaces it before any
+    ;; call. An earlier session transaction already checked its body.
+    (let ([h (sure-is fn old)] [l (sure c-lib)])
+      (when (and (lib.checked l) (fn.hook h) (fn.body h) (not (fn.effects h)))
+        (unless (lib.defaults l) (set! (lib.defaults l) (vec-of c-who i32)))
+        (let ([f (fn-new atom (def.line h) params (fn.param-names h)
+                         types result (fn.body h))])
+          (set! (fn.bound f) (fn.bound h))
+          (vec-push-i32! (sure (lib.defaults l)) (i32 f)))))
     (cond
       ;; a hook of the session's own is defined again, as any name of
       ;; the session's is, and is a hook still
       [(and c-session-defs (= (fn.lib (sure-is fn old)) (sure c-lib)))
        (let ([f (fn-new atom line params names types result (i32 rest))])
          (set! (fn.hooked f) 1)
+         (set! (fn.bound f) (fn.bound (sure-is fn old)))
          (implementing! 1)
          (lib-define! atom f line)
          (implementing! 0))]
@@ -366,6 +386,11 @@
 (func (define-hook! [form (@? form)] [line i32])
   (let ([(name params names types result rest) (read-head form line)]
         [f (fn-new (form-atom name) line params names types result (i32 rest))])
+    (when (lib.checked (sure c-lib))
+      (let ([(bound tail) (read-effects name rest line 1)])
+        (set! (fn.bound f) bound)
+        (set! rest tail)
+        (set! (fn.body f) (i32 rest))))
     (set! (fn.hook f) 1)
     (set! (fn.hooked f) 1)
     (set! (fn.empty f) (= rest none))
@@ -374,12 +399,16 @@
 ;; (host-func (name [parameter type] ...) -> type "module" "field") names
 ;; a function that the host provides.
 (func (define-host-func! [form (@? form)] [line i32])
-  (let ([(name params names types result rest) (read-head form line)])
+  (let ([(name params names types result rest) (read-head form line)]
+        [bound (@? form) none])
+    (when (lib.checked (sure c-lib))
+      (set! (values bound rest) (read-effects name rest line 1)))
     (unless (and (= (form-length rest) 2)
                  (= (form-kind (form-car rest)) kind-string)
                  (= (form-kind (form-car (form-cdr rest))) kind-string))
       (fail-at c-path line "a host-func ends with \"module\" \"field\""))
     (let ([f (fn-new (form-atom name) line params names types result 0)])
+      (set! (fn.bound f) bound)
       (set! (fn.module f) (form-str (form-car rest)))
       (set! (fn.field f) (form-str (form-car (form-cdr rest))))
       (lib-define! (form-atom name) f line))))
@@ -1277,12 +1306,14 @@
 ;; function. In checked code the declared name stays part of the
 ;; type until the call is lowered to a private table index.
 (func (define-signature! [form (@? form)] [line i32])
-  (let ([(name params names types result rest) (read-head form line)])
-    (when rest
-      (fail-at c-path line "a signature has no body"))
-    (lib-define! (form-atom name)
-                 (sig-new (form-atom name) line params types result)
-                 line)))
+  (let ([(name params names types result rest) (read-head form line)]
+        [s (sig-new (form-atom name) line params types result)])
+    (when (lib.checked (sure c-lib))
+      (let ([(bound tail) (read-effects name rest line 1)])
+        (set! (sig.bound s) bound)
+        (set! rest tail)))
+    (when rest (fail-at c-path line "a signature has no body"))
+    (lib-define! (form-atom name) s line)))
 
 ;; Returns a constant with no name yet, of a form that is known as the
 ;; module is built. One that waits for memory to be placed, as a
@@ -1290,7 +1321,9 @@
 (func (konst-of [atom i32] [value (@? form)] [line i32]) -> (@ def)
   (let ([k (konst-new atom line konst-ready)])
     (try
+      (when (lib.checked (sure c-lib)) (valued! k))
       (let ([(n type) (const-typed value)])
+        (when (lib.checked (sure c-lib)) (valued! none))
         (set! (konst.type k) type)
         (set! (konst.held k) (node.held n))
         (set! (konst.value k) (node.value n))
@@ -1668,7 +1701,9 @@
       (let ([rows (form-cdr (form-cdr (form-cdr form)))])
         (when (or (lib.checked (sure c-lib)) (sealed-tag l) (not rows)
                   (headed? (form-car rows) w-row))
+          (when (lib.checked (sure c-lib)) (valued! k))
           (define-rows! k l form line)
+          (when (lib.checked (sure c-lib)) (valued! none))
           (lib-define! atom k line)
           (return))))
     ;; data that holds a string's address waits for memory, and is
@@ -2699,11 +2734,24 @@
   (let ([rest clauses])
     (while rest
       (when (clause? (form-car rest) w-checked)
-        (unless (and module (= clauses rest) (not (form-cdr rest))
+        (unless (and module (= clauses rest)
                      (not (form-cdr (form-car rest))))
           (observing (see-rule "S4000"))
           (fail-at c-path line
                    "S4000: checked needs a single module without imports"))
+        (let ([tail (form-cdr rest)])
+          (while tail
+            (let ([p (form-car tail)])
+              (unless (clause? p w-profile)
+                (fail-at c-path line
+                  "S4000: checked needs a single module without imports"))
+              (unless (and (form-list? p) (= (form-length p) 3)
+                           (form-id? (form-car (form-cdr p)))
+                           (= (form-car (form-cdr (form-cdr p)))
+                              (form-symbol (sure c-forms) w-audio)))
+                (fail-at c-path line
+                         "S6003: expected (profile function audio)")))
+            (set! tail (form-cdr tail))))
         (return 1))
       (set! rest (form-cdr rest))))
   0)
@@ -2716,6 +2764,7 @@
 (func (header-layer! [l (@ lib)] [clauses (@? form)] [line i32])
   (when (checked-header? clauses (lib.module l) line)
     (set! (lib.checked l) 1)
+    (set! (lib.profiles l) (form-cdr clauses))
     (observing (see-checked))
     (return))
   (let ([said 0]
@@ -3307,7 +3356,7 @@
   (while (= (form-kind x) kind-pair)
     (when (needs-runtime? (form-car x)) (return 1))
     (set! x (form-cdr x)))
-  (and (form-id? x) (one-of (form-atom x) w-with-frame w-macro)))
+  (and (form-id? x) (one-of (form-atom x) w-with-frame w-macro w-vec)))
 
 ;;; ---------------------------------------------------------------- mistakes
 ;;; A build that is asked to may go on after a mistake, and say more
@@ -3578,6 +3627,9 @@
             [defs (lib.defs l)] [i (map-next defs 0)])
         ;; Never lay out an unused runtime arena in a full address space.
         (when (= l c-runtime) (continue))
+        (when-some (ds (lib.defaults l))
+          (for (j 0 (vec-count ds))
+            (vec-push-i32! rest (vec-i32 ds j))))
         (while (>= i 0)
           (let ([d ((@ def) (map-value-at defs i))])
             (when (and (= (def.kind d) def-fn) (fn.body (sure-is fn d))
@@ -3608,6 +3660,9 @@
             (frame-back! mark)))))
     (checking-rest! 0)
     (when (vec-count (sure said)) (throw stopped))
+    (for (k 0 (vec-count (sure c-libs)))
+      (let ([l ((@ lib) (vec-i32 (sure c-libs) k))])
+        (when (lib.checked l) (verify-effects! l none 0))))
     (vec-count rest)))
 
 ;; Checks the functions that are not yet, in a build that has kept a
@@ -3653,6 +3708,7 @@
         (fail "S4000: a checked session has no child"))
       (when (checked-header? imports (not above) 0)
         (set! (lib.checked l) 1)
+        (set! (lib.profiles l) (form-cdr imports))
         ;; A later statement can open a frame. Give private helpers
         ;; a shared piece now, without importing any names.
         (runtime! (load-meta "checked-runtime"))

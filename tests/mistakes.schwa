@@ -3262,3 +3262,17 @@
     (let ([v (vec-of r i32)] [a v])
       (with-view! (xs v)
         (set! (^ (slice-at xs 0)) (begin (vec-clear! a) 7))))))
+;;; checked callbacks need an explicit upper bound
+(checked)
+(signature (visit [n i32]) -> i32)
+;;; a checked host declaration must include the host effect
+(checked)
+(host-func (clock) -> i32 (effects wait) "env" "clock")
+;;; an owner effect must name a vector parameter
+(checked)
+(func (wrong [n i32]) (effects (resize n)) (nop))
+;;; a caller cannot hide a throw behind a helper
+(checked)
+(tag (stop))
+(func (raise) (throw stop))
+(func (quiet) (effects) (raise))

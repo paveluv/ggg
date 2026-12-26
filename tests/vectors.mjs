@@ -233,9 +233,8 @@ function failure() {
 function diagnostics() {
   const defs = helpers + `
 (macro (add! x) (vec-append-one! x 7))
-(func (helper) -> i32
-  (with-frame (s)
-    (let ([v (vec-of s i32)]) (vec-append-one! v 1) (vec-count v))))
+(func (helper [x (mut (vec i32))]) -> i32
+  (vec-append-one! x 1) (vec-count x))
 `;
   let rejected = 0;
   function reject(expr, why) {
@@ -260,7 +259,7 @@ function diagnostics() {
     '(with-view (xs v) (let ([p (slice-at xs 0)]) (add! a) (^ p)))',
     '(with-view (xs a) (let ([xs 0] [v 1]) (add! b) xs))',
     '(with-view (xs a) (if 0 (then (vec-clear! v))) 0)',
-    '(with-view (xs v) (helper))',
+    '(with-view (xs v) (helper b))',
     '(with-view (xs v) (clear! xs) 0)',
     '(with-view (xs a) (with-view! (ys b) 0))',
     '(with-view! (xs a) (with-view (ys v) 0))',

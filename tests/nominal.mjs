@@ -7,7 +7,7 @@ import {
 
 function parity() {
   const schwa = build(`(handle texture i32)
-(signature (visitor [x texture]) -> texture)
+(signature (visitor [x texture]) -> texture (effects))
 (func (twice [x texture]) -> texture
   (wrap texture (+ (unwrap texture x) (unwrap texture x))))
 (layout options [call-me visitor])
@@ -34,8 +34,8 @@ function parity() {
 const handles = `(handle texture i32)
 (handle sampler i32)
 `;
-const callbacks = `(signature (visit [x i32]) -> i32)
-(signature (other [x i32]) -> i32)
+const callbacks = `(signature (visit [x i32]) -> i32 (effects))
+(signature (other [x i32]) -> i32 (effects))
 (func (inc [x i32]) -> i32 (+ 1 x))
 (func (twice [x i32]) -> i32 (+ x x))
 `;
@@ -74,7 +74,7 @@ function identities() {
 (layout number (sub expr) [n i32])
 (sum-layout (expr e) (sealed expr.kind) [1 number])
 (data literal number (row [n 42]))
-(signature (visitor [node (@ expr)]) -> i32)
+(signature (visitor [node (@ expr)]) -> i32 (effects read))
 (func (visit-expr [node (@ expr)]) -> i32
   (case-is node [(v number) (number.n v)]))
 (func (apply [f visitor] [e (@ expr)]) -> i32 (visitor f e))
@@ -178,7 +178,7 @@ function diagnostics() {
          /it is \(function kind name\)/);
   reject(ready + `(func (lie) -> visit (function other inc))
 ` + run('(visit (lie) x)'), badFn);
-  reject(ready + `(signature (draw [t texture]) -> i32)
+  reject(ready + `(signature (draw [t texture]) -> i32 (effects))
 (func (wrong [s sampler]) -> i32 1)
 ` + run('(draw (function draw wrong) (wrap texture x))'),
          /not of the kind draw|S5004/);
