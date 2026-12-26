@@ -67,7 +67,9 @@ export function schwaSession(libraries, path = 'out/repl.wasm', shading,
   if (shading) repl.shading(shading);
   // Writes a text where the compiler has room for it, has it do `what`
   // with the text, and returns the lines of its answer.
+  let refused;
   function ask(what, text) {
+    if (refused) return [refused];
     const bytes = new TextEncoder().encode(text);
     const room = repl.room(bytes.length);     // which may grow its memory
     new Uint8Array(repl.memory.buffer, room, bytes.length).set(bytes);
@@ -80,16 +82,19 @@ export function schwaSession(libraries, path = 'out/repl.wasm', shading,
       .decode(new Uint8Array(repl.memory.buffer, at + 4, length))
       .split('\n').filter((line) => line !== '');
   }
+  const begun = ask('begin', libraries.join(' '));
+  // A rejected header leaves no session to receive a later request.
+  refused = begun.find(line => line.startsWith('error\t'));
   return {
-    begun: Promise.resolve(ask('begin', libraries.join(' '))),
+    begun: Promise.resolve(begun),
     statement: async (text) => ask('statement', text),
     // a session below the one that statements are for, with the
     // libraries of a text; statements are for it then
     child: async (text) => ask('child', text),
     // statements are for session n
-    use: async (n) => lines(repl.use(n)),
+    use: async (n) => refused ? [refused] : lines(repl.use(n)),
     // session n ends, and those below it
-    endSession: async (n) => lines(repl.end(n)),
+    endSession: async (n) => refused ? [refused] : lines(repl.end(n)),
     // the file that a text names, loaded by the session that statements
     // are for as its own
     load: async (text) => ask('load', text),

@@ -583,7 +583,10 @@
                 [*facts* '()] [*exits* '()]
                 [*rethrow* #f] [*refs* '()] [*code-lib* #f]
                 [*inlining* '()] [*inline-exit* #f])
-      (let* ([n (ex form '() #f)] [t (node-type n)])
+      (let* ([form (if (lib-checked? session)
+                       (car (checked-body (list form) '()))
+                       form)]
+             [n (ex form '() #f)] [t (node-type n)])
         (cond [(eq? t 'lit) (default-type (lit-value n))]
               [(eq? t 'str) 'i32]
               [else t])))))
@@ -715,6 +718,8 @@
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))
+       (when (lib-checked? session)
+         (schwa-error "S4000: checked needs a single module without imports"))
        (import-all! (cdr form))
        (answer! "say\timported "
                 (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]
@@ -725,7 +730,7 @@
        ;; a word that is not defined may have been meant to define
        (let ([head (and (pair? form) (car form))]
              [wanted (cons 'definer wants-call)])
-         (when (and (unknown? head)
+         (when (and (not (lib-checked? session)) (unknown? head)
                     (not (string=? (meant head wanted '()) "")))
            (fluid-let ([*cur-forms* (list form)])
              (not-a "" head " is not defined" wanted '()))))
@@ -777,9 +782,13 @@
                              (map (lambda (s)
                                     (read-source (string->utf8 s) #f))
                                   (command-line-arguments))))])
-    (set! session
-          (load-library-forms! '(repl) "the session"
-                               `((module (repl) (import ,@imports)))))
+    (let ([checked? (exists (lambda (c) (clause? c 'checked)) imports)])
+      (set! session
+            (load-library-forms!
+             '(repl) "the session"
+             (list (if checked?
+                       `(module (repl) ,@imports)
+                       `(module (repl) (import ,@imports)))))))
     (set! *loaded* (remq session *loaded*))
     (piece-libraries!)
     (send-answers!)))

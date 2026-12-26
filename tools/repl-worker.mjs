@@ -11,7 +11,8 @@
 // here may start threads (ggg/thread.schwa), each a worker, which
 // host/node-sdl/browser.mjs makes as a browser does.
 //
-// The session is interruptible, on a memory that threads share: its
+// A checked session uses unshared memory and has no interrupt word.
+// The ordinary session is interruptible on shared memory. Its
 // code looks at a word of the memory wherever it goes round, and the
 // terminal's thread, which is told where the word is, raises bit 1 of
 // it to have what runs stopped, and the top bit too to have it stopped
@@ -34,7 +35,7 @@ import { nodeImports } from '../host/node/node.mjs';
 import { session } from '../host/js/ggg-session.js';
 import { chezSession, schwaSession } from './session.mjs';
 
-const { libraries, chez } = workerData;
+const { libraries, chez, checked } = workerData;
 const say = (line) => parentPort.postMessage({ say: line });
 
 // A session as this host has it: its own host; the word that is raised
@@ -86,10 +87,11 @@ function cancelled() {
   return true;
 }
 
+const options = checked
+  ? libraries : ['(interruptible)', '(shared-memory 16384)', ...libraries];
 const compiler = chez
   ? chezSession(libraries)
-  : schwaSession(['(interruptible)', '(shared-memory 16384)', ...libraries],
-                 undefined, undefined, cancelled);
+  : schwaSession(options, undefined, undefined, cancelled);
 
 let count = 0;                          // how many pieces there were
 

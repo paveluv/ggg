@@ -363,6 +363,9 @@
 ;; Returns the layer that a header's clauses say, or #f of a module's,
 ;; which has none; and refuses clauses that are mistaken.
 (define (header-layer name module? clauses)
+  (when (exists (lambda (c) (clause? c 'checked)) clauses)
+    (unless (and module? (equal? clauses '((checked))))
+      (schwa-error "S4000: checked needs a single module without imports")))
   (let ([layer #f] [exports? #f])
     (for-each
      (lambda (c)
@@ -378,6 +381,7 @@
            (cdr c))]
          [(clause? c 'export) (when (pair? (cdr c)) (set! exports? #t))]
          [(clause? c 'import) (void)]
+         [(clause? c 'checked) (void)]
          [(and (equal? c '(uninterruptible)) (not module?)) (void)]
          [(and (pair? c) (hashtable-ref *definers* (car c) #f))
           (let ([line (inner-line (list c))])
@@ -457,7 +461,8 @@
          [module? (eq? (car header) 'module)]
          [lib (make-lib name path #f (make-eq-hashtable)
                         (make-eq-hashtable) (make-eq-hashtable) '() #f
-                        module? (and (member '(uninterruptible) clauses) #t))])
+                        module? (equal? clauses '((checked)))
+                        (and (member '(uninterruptible) clauses) #t))])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)
       (apply append

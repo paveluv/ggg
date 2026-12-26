@@ -81,6 +81,7 @@
    own-memory-given own-memory-given!
    ;; memory that is laid out
    static-top static-pages static-alloc! static-data! intern-string!
+   session-pages within-pages!
    static-zeros! static-limit! strings-free! memory-ended!
    laid-over laid-over! olds-used olds-used!
    libs-end! lib-ended! lib-new words-out!
@@ -878,12 +879,24 @@
 ;;; module holds first names it, so what is loaded and not used takes no
 ;;; memory. Address 0 stays unused, to mean none.
 
-;; It is an i64, since what is laid out may be past what 32 bits can
-;; say: whoever makes a module of it looks at how many pages it is.
+;; Widen before aligning an address, adding a size or rounding to pages.
+;; The end of every object must fit a Wasm32 address too.
 (var static-top i64 16)
 
 (func (static-pages) -> i32
   (i32 (shr-u (+ static-top 65535) 16)))
+
+;; How many pages the session's memory has for what the compiler lays
+;; out; the heap's pages come after them.
+(const session-pages 256)
+
+;; Refuses what was laid out, if it is more than a session has room
+;; for.
+(func (within-pages!)
+  (when (> (static-pages) session-pages)
+    (fail (string-of "the session lays out " (int (static-pages))
+                     " pages of memory, and has " (int session-pages)
+                     " for that"))))
 
 ;; Whether memory may be placed now: while a function is expanded, and
 ;; not while definitions are read.
@@ -911,16 +924,21 @@
 ;; Reserves `size` bytes of zeros at a multiple of `align`, and returns
 ;; their address.
 (func (static-alloc! [size i32] [align i32]) -> i32
-  (let ([at (* (i64 align) (/u (+ static-top (i64 (- align 1))) (i64 align)))])
+  (let ([a (i64 align)]
+        [at (* a (/u (+ static-top (- a 1)) a))]
+        [end (+ at (i64-u size))])
     (when (> static-limit 0)
       ;; what comes after one that had no room is refused with it
-      (when (and (> (+ at (i64 size)) static-limit)
+      (when (and (> end static-limit)
                  (<= static-top static-limit))
         (when-some (r (range-again! size align))
           (return (range.at r))))
       (when (> at static-top)
         (range-add! (sure pads) (i32 static-top) (i32 (- at static-top)) 0)))
-    (set! static-top (+ at (i64 size)))
+    (set! static-top end)
+    (when (> end #xffffffff)
+      (when (> static-limit 0) (within-pages!))
+      (oops "the static layout exceeds the Wasm32 address range"))
     (i32 at)))
 
 ;; Reserves memory for a buffer. What was something else's before has to
@@ -1003,6 +1021,7 @@
                                         ; are neither's
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
+  [checked i32]                         ; closed, scalar CPU boundary
   [uninterruptible i32]                 ; it finishes before a stop
   [apart i32]                           ; a library that it was last found
                                         ; not to import (suggest.schwa)
@@ -1044,6 +1063,7 @@
     (set! (lib.both l) (map-of c-who i32))
     (set! (lib.ready l) 0)
     (set! (lib.module l) module)
+    (set! (lib.checked l) 0)
     (set! (lib.uninterruptible l) 0)
     (set! (lib.pieced l) 0)
     (set! (lib.apart l) 0)

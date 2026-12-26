@@ -21,10 +21,9 @@
           (schwa defs) (schwa macro) (schwa expand) (schwa shade)
           (schwa fits) (schwa trim))
   (export link-roots! link-over! link piece late? runs? sort-by-seq! calls?
-          within-pages!
           piece-apart! piece-owed? pieces-begin! pieces-back!
           pieces-new! piece-number! def-needed! pieces-forgotten!
-          sent-forgotten! session-pages))
+          sent-forgotten!))
 
 ;;; ---------------------------------------------------------------- linking
 
@@ -1551,10 +1550,6 @@
 ;;; table: when it is defined again, the new one takes the place, and
 ;;; whoever calls it, in whatever piece, calls the new one from then on.
 
-;; How many pages the session's memory has for what the compiler lays
-;; out; the heap's pages come after them.
-(const session-pages 256)
-
 (var piece-serial i32 0)                ; which piece is being made
 (var named (@? (vec i32)) none)         ; what it names, in the order it
                                         ; is come to
@@ -1938,14 +1933,6 @@
 ;; has.
 (func (reached! [d (@ def)])
   (vec-push-i32! (reached-of (def.kind d)) (i32 d)))
-
-;; Refuses what was laid out, if it is more than a session has room
-;; for.
-(func (within-pages!)
-  (when (> (static-pages) session-pages)
-    (fail (string-of "the session lays out " (int (static-pages))
-                     " pages of memory, and has " (int session-pages)
-                     " for that"))))
 
 ;; Returns the piece of the library called `label` that defines `own`,
 ;; `count` definitions whose functions are expanded: a module, in which

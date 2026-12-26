@@ -1,6 +1,7 @@
 // Consume metadata from (schwa describe) during this particular build.
 // Never run application code to manufacture an example or infer effects.
-import { description, numericExample } from './language-card.mjs';
+import { description, numericExample, checkedDescription }
+  from './language-card.mjs';
 
 const externalWrite = op =>
   /\.store|\.rmw|^(global\.set|struct\.set|data\.drop|elem\.drop)/.test(op) ||
@@ -98,10 +99,12 @@ export function descriptions(read, locate) {
     },
   };
 
-  function result(name) {
+  function result(name, checked) {
     const { builtin, only, ...fields } = info;
-    const card = !definition || definition.library === '(meta prelude)'
-      ? description(name) : undefined;
+    const language = !definition || definition.library === '(meta prelude)';
+    const special = language && checkedDescription(name);
+    const card = checked && special ? special : language && description(name);
+    if (special && !card) return null;
     if (!definition && !card && !builtin && !operations.length) return null;
     const kind = builtin ?? (operations.length ? 'instruction' : 'form');
     const resolved = definition ?? { kind, name, library: 'schwa' };
@@ -116,6 +119,13 @@ export function descriptions(read, locate) {
       params, ...(patterns.length ? { patterns } : {}),
       uses, usesPartial: true, usesScope: 'Root module lookups only.',
     };
+    if (card?.checked) {
+      // A raw prelude pattern is irrelevant to the checked each form.
+      const kind = name === 'checked' ? 'header' : 'form';
+      return { ...card, definition: { kind, name, library: 'schwa' },
+        uses, usesPartial: true, usesScope: details.usesScope,
+        exampleKind: 'tested expression' };
+    }
     if (card) return { ...details, ...card, exampleKind: 'tested expression' };
     return {
       ...details,

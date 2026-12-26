@@ -50,11 +50,17 @@ import { read } from './session.mjs';
 const named = process.argv.slice(2).filter((a) => a.startsWith('('));
 const libraries = named.length ? named : ['(ggg base)', '(ggg math)'];
 const chez = process.argv.includes('--chez');
+const checked = libraries.some(s => /^\(\s*checked(?:\s|\))/.test(s));
+if (checked && (libraries.length !== 1 ||
+                !/^\(\s*checked\s*\)$/.test(libraries[0]))) {
+  console.error('S4000: checked needs a single module without imports');
+  process.exit(1);
+}
 
 // -- the session
 
 const session = new Worker(new URL('./repl-worker.mjs', import.meta.url),
-                           { workerData: { libraries, chez } });
+                           { workerData: { libraries, chez, checked } });
 let word;                               // what is raised to stop it
 let answered;                           // set while it is at work
 let at = 0;                             // the session typed for
@@ -128,8 +134,7 @@ function interrupt() {
         console.log('it has not stopped yet: ctrl-C again stops it at '
                     + 'once, unless it waits for the host');
       }, 1000).unref();
-    } else console.log('what runs can\'t be stopped: it was built by the '
-                     + 'compiler that Chez runs, and looks at no word');
+    } else console.log('This session has no interrupt word.');
   } else if (terminal) {
     text = '';
     process.stdout.write('\n');
@@ -149,7 +154,8 @@ process.stdin.on('keypress', (_, key) => {
 });
 
 if (terminal) {
-  const keys = chez ? '' : 'ctrl-G or Escape stops expansion or execution, ';
+  const keys = chez || checked ? '' :
+    'ctrl-G or Escape stops expansion or execution, ';
   console.log(`a session with ${libraries.join(' ')}; ${keys}ctrl-D ends it`);
   prompt();
 }

@@ -909,6 +909,7 @@
           (mutable internals)   ; the libraries it sees the inside of
           (mutable ready?)      ; loaded, exports and all
           module?               ; a module's top file, and no library
+          checked?              ; a closed scalar module with bounded reads
           uninterruptible?))    ; it finishes before a stop
 
 (define *lib* #f)                       ; the library being loaded
@@ -1503,15 +1504,29 @@
 ;;; unused, so that it can mean "none".
 
 (define *static-top* 16)
+(define session-pages #f)              ; set by piece.ss for a session
 (define *segments* '())                 ; ((address . bytevector) ...)
 
 (define (align-up n a) (* a (quotient (+ n a -1) a)))
 
 ;; Reserves size bytes of zeros, and returns their address.
 (define (static-alloc! size align)
-  (let ([at (align-up *static-top* align)])
-    (set! *static-top* (+ at size))
+  (let* ([at (align-up *static-top* align)]
+         [end (+ at size)])
+    ;; Sessions keep exact sizes up to their own, tighter page check.
+    (when (and (not session-pages) (> end #xffffffff))
+      (schwa-error "the static layout exceeds the Wasm32 address range"))
+    (set! *static-top* end)
     at))
+
+;; Lazy placements belong to the declaration, even if a use in another
+;; function first asks for the address.
+(define-syntax at-declaration
+  (syntax-rules ()
+    [(_ where expr)
+     (fluid-let ([*cur-fn* #f] [*cur-where* where]
+                 [*cur-forms* '()] [*own-forms* #f])
+       expr)]))
 
 ;; Places bv's bytes in memory, and returns their address.
 (define (static-data! bv align)
@@ -7360,6 +7375,7 @@
 ;; template writes, as if they were written there: their words mean what
 ;; they do in the library that uses the macro.
 (define (define-form! form)
+  (when (and *lib* (lib-checked? *lib*)) (checked-definition! form))
   (let* ([head (and (pair? form) (list? form) (symbol? (car form))
                     (car form))]
          [definer (and head (hashtable-ref *definers* head #f))]
@@ -8090,6 +8106,18 @@
   (def! (cadr form)
         (make-talias (cadr form) (resolve-type (caddr form)) *lib*)))
 
+;; Validate the count before the product, as in the Wasm32 compiler.
+(define (extent what each n)
+  (unless (and (exact? n) (integer? n))
+    (schwa-error "how many ~a holds is a whole number" what))
+  (unless (> each 0)
+    (schwa-error "~a needs a positive element size" what))
+  (unless (<= 0 n (quotient #x7fffffff each))
+    (schwa-error "~a holds none or more, and no more than memory has \
+                  room for: this is ~a"
+                 what (signed n 64)))
+  (* n each))
+
 ;; (buffer name type count) reserves zeroed memory at a fixed address,
 ;; for so many things of a type: (buffer shots shot 128). Its name is
 ;; the place of the first of them.
@@ -8098,23 +8126,17 @@
     (schwa-error "it is (buffer name type count)"))
   (let* ([type (place-thing (caddr form) #f)]
          [each (place-size type)]
-         [n (const-value-now (cadddr form) "how many a buffer holds")])
-    (unless (and (exact? n) (integer? n))
-      (schwa-error "how many a buffer holds is a whole number"))
-    ;; one of fewer than none would lie over what is before it
-    (unless (and (>= n 0) (<= (* n each) #x7fffffff))
-      (schwa-error "a buffer holds none or more, and no more than \
-                    memory has room for: this is ~a"
-                   n))
-    (let ([k (make-konst (cadr form) #f *lib*)])
+         [n (const-value-now (cadddr form) "how many a buffer holds")]
+         [size (extent "a buffer" each n)])
+    (let ([k (make-konst (cadr form) #f *lib*)] [where *cur-where*])
       (konst-value-set!
        k (lambda ()
-           (let* ([at (static-alloc! (* n each) 16)]
-                  [range (held-note! at (* n each) type (cadr form))])
+           (let* ([at (at-declaration where (static-alloc! size 16))]
+                  [range (held-note! at size type (cadr form))])
              (hashtable-set! *konst-held* k range)
              at)))
       (hashtable-set! *konst-types* k type)
-      (hashtable-set! *data-sizes* k (* n each))
+      (hashtable-set! *data-sizes* k size)
       (def! (cadr form) k))))
 
 ;; Refuses a number in data that is no whole number, or is past what its
@@ -8515,15 +8537,16 @@
          [type (data-place (caddr form))]
          [k (make-konst (cadr form) #f *lib*)]
          ;; data that says what it holds is noted where it is placed
-         [noted (lambda (at bv)
-                  (when type
-                    (let ([range (held-note! at (bytevector-length bv)
-                                             type (cadr form))])
-                      (hashtable-set! *konst-held* k range)))
-                  at)])
+         [noted (lambda (bv)
+                  (let ([at (at-declaration where (static-data! bv 16))])
+                    (when type
+                      (let ([range (held-note! at (bytevector-length bv)
+                                               type (cadr form))])
+                        (hashtable-set! *konst-held* k range)))
+                    at))])
     (konst-value-set!
      k (if bv
-           (lambda () (noted (static-data! bv 16) bv))
+           (lambda () (noted bv))
            (lambda ()
              (let ([bv (fluid-let ([*lib* lib]
                                    [*cur-fn* #f]
@@ -8533,7 +8556,7 @@
                                    [*own-forms* #f]
                                    [*local-names* #f])
                          (data-bytes form #t))])
-               (noted (static-data! bv 16) bv)))))
+               (noted bv)))))
     (def! (cadr form) k)
     (hashtable-set! *data-sizes* k
                     (* (data-unit (caddr form)) (length (cdddr form))))
@@ -8962,6 +8985,8 @@
     (if (null? fields)
         (begin
           (layout-def-names-set! self (reverse names))
+          (when (> (align-up at most) #x7fffffff)
+            (schwa-error "a record is too large after alignment"))
           (layout-def-size-set! self (align-up at most))
           (layout-def-align-set! self most)
           (def! name self))
@@ -9007,13 +9032,8 @@
                 (schwa-error "~a is not defined yet, and a field of \
                               several needs its size"
                              (layout-def-name of)))
-              (unless (and (exact? n) (integer? n))
-                (schwa-error "how many a field holds is a whole number"))
-              (unless (and (>= n 0) (<= (* n (place-size t)) #x7fffffff))
-                (schwa-error "a field holds none or more, and no more than \
-                              memory has room for: this is ~a"
-                             n))
-              (let ([at (align-up at to)])
+              (let ([at (align-up at to)]
+                    [size (extent "a field" (place-size t) n)])
                 (field! who self at t
                         (lambda (who self)
                           (make-op who
@@ -9022,7 +9042,7 @@
                                                  (part-gives p self t)))
                                    #f *lib*)))
                 (several! self n)
-                (loop (cdr fields) (+ at (* n (place-size t))) (max most to)
+                (loop (cdr fields) (+ at size) (max most to)
                       (cons who names))))]
            [place
             ;; a place is kept as the i32 that it is
@@ -9283,7 +9303,10 @@
                           (cons* (car p) wat-name (cdr p))))
                       (fn-params f))]
            [result (fn-result f)]
-           [body (ex-body (fn-body f) vars (and (valued? result) result))])
+           [forms (if (and (fn-lib f) (lib-checked? (fn-lib f)))
+                      (checked-body (fn-body f) (fn-params f))
+                      (fn-body f))]
+           [body (ex-body forms vars (and (valued? result) result))])
       (fn-wat-set!
        f
        (cond
@@ -9455,6 +9478,16 @@
         (when (< taken (length fns))
           (reach! (list-ref fns taken))
           (loop (+ taken 1)))))
+    ;; All definitions in a checked module must obey its contract,
+    ;; including unused ones. Their layouts must not reach the module.
+    (let ([top (def-lib (cdar *exports*))])
+      (when (and top (lib-checked? top))
+        (for-each
+         (lambda (f)
+           (unless (hashtable-ref reached f #f)
+             (probe (lambda () (expand-fn! f)))))
+         (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
+               (filter fn? (vector->list (hashtable-values (lib-defs top))))))))
     (let ([tested (has-tests?)])
       (set! *exports*
             (remp (lambda (e)

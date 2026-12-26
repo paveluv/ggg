@@ -39,7 +39,7 @@
           (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
   (export macro-expand form-plain use-site-id ident-lib ident-macro not-taken!
-          pattern-vars!))
+          pattern-vars! definition-id))
 
 ;;; ---------------------------------------------------------------- uses
 
@@ -75,6 +75,14 @@
 
 (func (macro-name [e (@ expn)]) -> (@ str)
   (atom-str (sure c-atoms) (expn.macro e)))
+
+;; A compiler-generated use of this exact definition. It must still
+;; refer to the same buffer under a local shadow of its name.
+(func (definition-id [d (@ def)]) -> (@ form-id)
+  (let ([e (mem-new c-who expn)])
+    (memory.fill e 0 (size-of expn))
+    (set! (expn.lib e) (def.lib d))
+    (form-ident (sure c-forms) (def.atom d) (i32 e))))
 
 ;; Returns the identifier that a name is in a use of a macro: one for
 ;; each name, so that two are the same if they are one address.

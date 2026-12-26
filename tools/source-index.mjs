@@ -42,6 +42,11 @@ export function indexSources(read, bytes, query) {
         selected = item;
       }
     },
+    // Rewritten checked forms keep the occurrence of the original list.
+    lowered(original, id) {
+      const item = forms.get(original);
+      if (id && item) forms.set(id, item);
+    },
     bad(reader, at) {
       const doc = readers.get(reader);
       if (!doc) return;

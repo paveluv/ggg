@@ -1,9 +1,12 @@
 // Shared by describe and the executable language card. Examples are
 // bodies of () -> i32 functions. Targets name tested builds. Effects
 // describe the form itself, in addition to those of its operands.
-const forms = new Map();
-export const descriptions = () => [...forms.values()];
+const forms = new Map(), checkedForms = new Map();
+export const descriptions = () => [...forms.values(), ...checkedForms.values()];
 export const description = name => forms.get(name);
+export const checkedDescription = name => checkedForms.get(name);
+export const hostContract = 'The host may fill declared i32 buffers between ' +
+  'calls. It must avoid memory access and reentry during a call.';
 
 function add(name, args, evaluation, example, expected, details = {}) {
   const params = args.map(arg => {
@@ -12,7 +15,7 @@ function add(name, args, evaluation, example, expected, details = {}) {
     return { name, mode, unit, ...(type && { type }) };
   });
   const parts = [name, ...params.map(p => p.name)];
-  forms.set(name, {
+  (details.checked ? checkedForms : forms).set(name, {
     name, signature: '(' + parts.join(' ') + ')', params, evaluation,
     mutations: 'None directly.', invalidation: 'None directly.',
     failure: 'Invalid operand types or arity fail at build time.',
@@ -182,6 +185,36 @@ add('each', [binding, place, ['count', 'value', 'elements'], body],
   '(let ([n 0]) (each (p cells 2) (inc! n (^ p))) n)', 18,
   { ...access, signature: '(each (name place count) body ...)',
     exampleContext: cells });
+// Checked modules use an element proof and a captured view length.
+// Keep the ordinary three-part walk and raw read examples separate.
+const checked = {
+  checked: true, exampleContext: '(buffer words i32 4)',
+  constraints: 'Closed checked CPU module with unshared Wasm32 memory.',
+};
+const view = ['view', 'value', 'elements'];
+add('checked', [], 'Select the checked subset for the module.',
+  '(slice-len words)', 4, {
+    ...checked, hostContract, failure: 'S4000 for an unsupported operation.',
+  });
+add('slice-prefix', [view, ['n', 'value', 'elements', 'i32']],
+  'Evaluate the view and then n once. Capture the first n elements.',
+  '(slice-len (slice-prefix words 2))', 2, {
+    ...checked, returns: 'read-only view',
+    failure: 'An out-of-range length traps. A known violation gives S4001.',
+  });
+add('slice-len', [view], 'Evaluate once and return the captured element count.',
+  '(slice-len words)', 4, { ...checked, returns: 'i32', unit: 'elements' });
+add('each', [binding, view, body],
+  'Evaluate the view once. Bind each element read-only in index order.',
+  '(let ([n 0]) (each (p (slice-prefix words 2)) (inc! n)) n)', 2,
+  { ...checked, signature: '(each (name view) body ...)' });
+add('^', [['element', 'value', 'address', '(@ i32)']],
+  'Read one i32 through the element proven by each.',
+  '(let ([s 0]) (each (p words) (inc! s (+ 1 (^ p)))) s)', 4, {
+    ...checked, returns: 'i32',
+    failure: 'S4000 without an each element in the checked subset.',
+  });
+
 add('is?', [kind, place], 'Evaluate once and test the tag. None fails.',
   '(is? leaf tree)', 1, { exampleContext });
 add('if-is', [binding, kind, place, yes, no],

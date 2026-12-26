@@ -4,6 +4,7 @@ import { nodeImports } from '../host/node/node.mjs';
 import { descriptions } from './describe.mjs';
 import { indexSources } from './source-index.mjs';
 import { trace } from './trace.mjs';
+import { hostContract } from './language-card.mjs';
 
 const backend = new URL('../out/schwa-tool.wasm', import.meta.url);
 const options = ['wasm', 'wgsl', 'spirv', 'msl', 'checks', 'names', 'places'];
@@ -74,7 +75,7 @@ function validates(module, q, paths, compiler, edit, source) {
 // The caller can poll a shared flag. A cancelled instance is discarded.
 export function request(args, cancelled = () => false) {
   let status = 2, records = [], targets = [], truncated = false;
-  let sources = [], stopped = false;
+  let sources = [], stopped = false, checked = false;
   try {
     const q = parse(args);
     let module;
@@ -102,6 +103,8 @@ export function request(args, cancelled = () => false) {
     } };
     const argv = [q.root, q.name, ...q.targets, ...paths];
     function build(hooks) {
+      checked = false;
+      hooks.checked = () => { checked = true; };
       const imports = nodeImports(module, () => app.memory, argv, undefined,
                                   { inspect: hooks, compiler });
       app = new WebAssembly.Instance(module, imports).exports;
@@ -133,7 +136,7 @@ export function request(args, cancelled = () => false) {
     }
     if (!status && q.command !== 'check') {
       const result = q.command === 'describe'
-        ? names.result(q.name) : events.explanation();
+        ? names.result(q.name, checked) : events.explanation();
       if (result) records.push({ kind: 'description', ...result });
       else {
         records.push(problem(q.command === 'describe'
@@ -148,7 +151,8 @@ export function request(args, cancelled = () => false) {
   }
   records.push({ kind: 'summary', success: status === 0,
     errors: records.filter(r => r.severity === 'error').length,
-    truncated, cancelled: stopped, targets, sources });
+    truncated, cancelled: stopped, targets, sources, checked,
+    ...(checked ? { hostContract } : {}) });
   return { status, records: records.map(row => ({ v: 1, ...row })) };
 }
 

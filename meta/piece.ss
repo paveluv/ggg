@@ -37,7 +37,7 @@
 
 ;; How many pages the session's memory has for what the compiler lays
 ;; out; the heap's pages come after them.
-(define session-pages 256)
+(set! session-pages 256)
 
 ;; Refuses what was laid out, if it is more than a session has room for.
 (define (within-pages!)

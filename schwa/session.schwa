@@ -2352,6 +2352,8 @@
   (at-line! 0)
   (cond
     [(headed? form w-import)
+     (when (lib.checked l)
+       (fail "S4000: checked needs a single module without imports"))
      (let ([taken values-taken])
        (import-all! l (form-cdr form))
        (text-str! (sure answers) "say\timported")
@@ -2374,7 +2376,8 @@
      ;; a word that is not defined may have been meant to define
      (let ([head (if (= (form-kind form) kind-pair) (form-car form) none)]
            [wanted (bit-or wants-call wants-definer)])
-       (when (and (unknown? head) (str-len (meant head wanted none)))
+       (when (and (not (lib.checked l))
+                  (unknown? head) (str-len (meant head wanted none)))
          (drop (form-in! (i32 form)))
          (not-a "" head " is not defined" wanted none)))
      (run-statement! form)]))
@@ -3708,6 +3711,9 @@
         (fail-at from line
                  (string-of (str (form-said name))
                             " is a module's top file, which nothing imports")))
+      (unless (= (lib.checked (sure session))
+                 (checked-header? clauses module at))
+        (fail-at path at "S4000: module and session checked modes differ"))
       ;; what it imports of its own first
       (vec-push-i32! going (i32 name))
       (each-import clauses (spec)

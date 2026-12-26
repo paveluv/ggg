@@ -34,7 +34,8 @@
           (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
-          (schwa words) (schwa sweep) (schwa defs) (schwa macro))
+          (schwa words) (schwa sweep) (schwa defs) (schwa macro)
+          (schwa checked))
   (export meant kinds binding may-set? no-type not-a
           wants-word wants-definer wants-variable wants-hook wants-value
           wants-type wants-thing wants-definition wants-given wants-any
@@ -8444,6 +8445,8 @@
   (ex-rest!)
   (in-fn! f)
   (lazy-ok! 1)
+  (when (and f (def.lib (sure f)) (lib.checked (sure (def.lib (sure f)))))
+    (set! form (checked-expression form)))
   (let ([n (ex form none 0)]
         [t (node.type n)])
     (ex-rest!)
@@ -9901,8 +9904,10 @@
         (set! vars (bind vars ((@? form) (word-of (fn.param-names f) i)) i
                          (word-of (fn.param-types f) i))))
       (let ([result (fn.result f)]
-            [body (ex-body ((@? form) (fn.body f)) vars
-                           (if (= result t-never) 0 result))])
+            [source ((@? form) (fn.body f))]
+            [safe (and (def.lib f) (lib.checked (sure (def.lib f))))]
+            [body (ex-body (if safe (checked-body f source) source)
+                           vars (if (= result t-never) 0 result))])
         (cond
           [(= result 0)
            (when (leaves? body)

@@ -117,15 +117,17 @@
       (wasm-encode-linked (build-file a (sure file)) out)
       ;; the module's memory is what was laid out up to here: what is
       ;; checked next is not in it
-      (let ([laid (i32 static-top)])
+      (let ([laid static-top])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
         (unless (module-save! (sure written) (text->str none out))
           (fail "the module can't be written"))
-        (host-log (string-of (str (sure written)) ": "
-                             (int (text-size out)) " bytes; "
-                             (str (name-of-file (sure file))) ": "
-                             (int laid) " bytes of memory laid out"))
+        (let ([report (text-of none)])
+          (write-parts report (str (sure written)) ": "
+                       (int (text-size out)) " bytes; "
+                       (str (name-of-file (sure file))) ": "
+                       (long laid) " bytes of memory laid out")
+          (host-log (text->str none report)))
         ;; and what was used as a place, if that was asked
         (when (places-reported)
           (for (i 0 (atoms-count (sure (places-reported))))

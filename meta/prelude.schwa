@@ -204,11 +204,14 @@
          (then (block continue body ... (begin))
                (br top var step)))))])
 
-;; (each (name first count) form ...) runs the forms with `name` for
-;; each of `count` things in turn, from the place `first` on.
-(macro (each (name first count) body ...)
-  (let ([name first]
-        [end (+ name count)])
-    (while (< name end)
-      (block continue body ... (begin))
-      (set! name (+ name 1)))))
+;; The raw walk takes its own count. In a checked module the compiler
+;; takes the count from the view and supplies a read-only element.
+(macro each
+  [(each (name first count) body ...)
+   (let ([name first]
+         [end (+ name count)])
+     (while (< name end)
+       (block continue body ... (begin))
+       (set! name (+ name 1))))]
+  [(each (name view) body ...)
+   (each-view (name view) body ...)])

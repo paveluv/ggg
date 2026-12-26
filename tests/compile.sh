@@ -351,3 +351,10 @@ node tests/tool.mjs
 node tests/describe.mjs
 node tests/explain.mjs
 node tests/language-card.mjs
+
+# Checked prefix pilot. Compare both compilers, then run actual sessions.
+node tests/layout-overflow.mjs
+node tests/checked-prefix.mjs
+node tests/checked-tool.mjs
+node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
+node tests/checked-session.mjs

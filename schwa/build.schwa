@@ -37,11 +37,12 @@
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
           (schwa defs)
-          (schwa macro) (schwa expand) (schwa link) (schwa shade))
+          (schwa macro) (schwa checked) (schwa expand) (schwa link)
+          (schwa shade))
   (export build-roots! build-file check-file! check-rest! compiler-begin!
           session-lib import!
           import-named library-file header-layer! export! load-library!
-          form-said clause? library-path
+          form-said clause? checked-header? library-path
           library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins! own-names! sums-later! sums-whole!
           name<? in-folder folder-count layer-may-import? each-of
@@ -1396,6 +1397,21 @@
                    (form-str message)
                    "a static-assert doesn't hold")))))
 
+;; Do not narrow a count, or multiply it even in i64, before it fits.
+;; A positive stride makes the size in bytes determine a unique length.
+(func (extent [what (@ str)] [each i32] [n i64] [line i32]) -> i32
+  (when (<= each 0)
+    (fail-at c-path line
+             (string-of (str what) " needs a positive element size")))
+  (when (>u n (i64 (/u #x7fffffff each)))
+    (let ([why (text-of c-who)])
+      (text-str! why what)
+      (text-str! why " holds none or more, and no more than memory has room ")
+      (text-str! why "for: this is ")
+      (text-int! why n)
+      (fail-at c-path line (text->str c-who why))))
+  (* (i32 n) each))
+
 ;; (buffer name type count) reserves zeroed memory at a fixed address,
 ;; for so many things of a type: (buffer shots shot 128). Its name is
 ;; the place of the first of them.
@@ -1410,13 +1426,7 @@
     (let ([each (at-size (konst.type k))]
           [n (whole-now (form-car (form-cdr rest)) "how many a buffer holds"
                         line)])
-      ;; one of fewer than none would lie over what is before it
-      (unless (and (>= n 0) (<= (* n (i64 each)) #x7fffffff))
-        (fail-at c-path line
-                 (string-of "a buffer holds none or more, and no more "
-                            "than memory has room for: this is "
-                            (int (i32 n)))))
-      (set! (konst.size k) (* (i32 n) each)))
+      (set! (konst.size k) (extent "a buffer" each n line)))
     (lib-define! atom k line)))
 
 ;; (data name type value ...) places the values in memory, one after
@@ -1619,17 +1629,12 @@
                                                             (nth-layout t))))))
                                      " is not defined yet, and a field of "
                                      "several needs its size")))
-               (unless (and (>= n 0) (<= (* n (i64 (at-size t))) #x7fffffff))
-                 (fail-at c-path line
-                          (string-of "a field holds none or more, and no "
-                                     "more than memory has room for: this "
-                                     "is " (int (i32 n)))))
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
                                            (i32 n))
                             line)
-               (inc! at (* (i32 n) (at-size t)))
+               (inc! at (extent "a field" (at-size t) n line))
                (set! most (max most to)))]
             ;; a place, which is kept as the i32 that it is
             [(place-named type)
@@ -1699,7 +1704,11 @@
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
     (any-names! none)
-    (set! (layout-def.size (sure l)) (* most (/u (+ at (- most 1)) most)))
+    ;; Padding can cross the limit even if the final field fits.
+    (set! at (* most (/u (+ at (- most 1)) most)))
+    (when (>u at #x7fffffff)
+      (fail-at c-path line "a record is too large after alignment"))
+    (set! (layout-def.size (sure l)) at)
     (set! (layout-def.align (sure l)) most)
     (let ([was ((@? def)
                 (map-get (lib.defs (sure c-lib)) (form-atom name) 0))])
@@ -2204,6 +2213,8 @@
              (string-of (str (short-form form)) " is not a definition"
                         (str (outside-said)))))
   (at-line! line)
+  (when (and c-lib (lib.checked (sure c-lib)))
+    (checked-definition! form line))
   ;; what a macro wrote is defined inside the macro's use, which a
   ;; mistake in it then says
   (unless written-by-macro (forms-none!))
@@ -2380,12 +2391,31 @@
        (= (form-kind (form-car c)) kind-symbol)
        (= (form-atom (form-car c)) word)))
 
+;; In this pilot the complete interface is a single checked module.
+;; Scan before handling imports, including on session reload.
+(func (checked-header? [clauses (@? form)] [module i32] [line i32]) -> i32
+  (let ([rest clauses])
+    (while rest
+      (when (clause? (form-car rest) w-checked)
+        (unless (and module (= clauses rest) (not (form-cdr rest))
+                     (not (form-cdr (form-car rest))))
+          (observing (see-rule "S4000"))
+          (fail-at c-path line
+                   "S4000: checked needs a single module without imports"))
+        (return 1))
+      (set! rest (form-cdr rest))))
+  0)
+
 ;; Reads what a header says of its library's layer, and checks what it
 ;; holds: a library says its layer once, and a module's top file has
 ;; none and exports nothing. The clauses are checked in their order,
 ;; and the compiler that Chez runs checks them so too: the first
 ;; mistake that each says is the same.
 (func (header-layer! [l (@ lib)] [clauses (@? form)] [line i32])
+  (when (checked-header? clauses (lib.module l) line)
+    (set! (lib.checked l) 1)
+    (observing (see-checked))
+    (return))
   (let ([said 0]
         [exports 0])
     (while clauses
@@ -3310,6 +3340,11 @@
     (in-fn! none)
     (at-line! 0)
     (try
+      (when (and above (lib.checked (sure above)))
+        (fail "S4000: a checked session has no child"))
+      (when (checked-header? imports (not above) 0)
+        (set! (lib.checked l) 1)
+        (set! imports none))
       (while imports
         (let ([form (form-car imports)])
           (cond

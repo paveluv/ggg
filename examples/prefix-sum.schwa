@@ -1,0 +1,9 @@
+(module (examples prefix-sum) (checked))
+(buffer words i32 4096)
+
+(func (sum [n i32]) -> i32
+  (let ([s 0] [xs (slice-prefix words n)])
+    (each (p xs) (inc! s (^ p)))
+    s))
+
+(expose "sum" sum)

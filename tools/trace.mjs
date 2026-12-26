@@ -7,6 +7,7 @@ export function trace(index, read, query) {
   let root, reason, rule, replacement, edit;
   const proofs = new Map(), functions = new Map(), order = new Map();
   const nodes = new Map(), instructions = new Map();
+  const elements = new Map(), limits = new Map();
   const explaining = query.command === 'explain';
   let last, frame, blame, mismatch, active, ordinal = 1, kept = 0;
 
@@ -106,6 +107,17 @@ export function trace(index, read, query) {
       if (explaining && root) scopes.set(fn, root);
     },
     rule(code) { rule = read(code); },
+    rejected(id) { blame = forms.get(id) ?? occurrence(id); },
+    guard(id, parent, limit, dynamic) {
+      if (explaining) limits.set(id, {
+        id, parent: limits.get(parent), limit, dynamic: Boolean(dynamic),
+      });
+    },
+    element(id, name, capacity, prefix, walk) {
+      if (!explaining) return;
+      const root = { name: read(name), elements: capacity, elementBytes: 4 };
+      elements.set(id, { root, prefix: limits.get(prefix), walk });
+    },
     match(binding, id) {
       const header = current()?.children[1];
       const constraint = header?.children.find(c => c.id === id);
@@ -137,6 +149,7 @@ export function trace(index, read, query) {
       if (!explaining || !contains(item)) return 0;
       const match = {
         fn, item, erased: Boolean(erased), expansion: expansion(),
+        element: elements.get(id),
         facts: [], writes: new Set(), emitted: [], used: new Set(),
       };
       matches.push(match);
@@ -222,11 +235,42 @@ export function trace(index, read, query) {
         match.emitted.push({ op: read(name), offset });
       }
     },
+    offset(id, bytes) {
+      const match = instructions.get(id);
+      if (match?.element) match.loadOffset = bytes >>> 0;
+    },
     size(bytes) {
       const fn = order.get(ordinal++);
       if (fn) fn.bytes = bytes;
     },
   };
+
+  // The checked lowering supplies the declaration and exact view,
+  // independent of repeated names and adjacent numeric addresses.
+  function checkedAccess(match, facts, guards) {
+    const { root, prefix, walk } = match.element;
+    const chain = [];
+    for (let v = prefix; v; v = v.parent) chain.push(v);
+    let count = String(root.elements);
+    for (const { id, limit, dynamic } of chain.reverse()) {
+      const form = forms.get(id);
+      count = syntax(form?.children[2])?.source ?? 'count';
+      const origin = syntax(form);
+      const from = syntax(form?.children[1])?.source ?? 'source';
+      const bound = limit < 0 ? `len(${from})` : String(limit);
+      const condition = `${count} <=u ${bound}`;
+      facts.push({ kind: 'bounds', condition, dynamic, used: true,
+                   origins: origin ? [origin] : [] });
+      if (dynamic) guards.push({ ...origin, kind: 'bounds', condition });
+    }
+    const loop = index.locate(walk);
+    facts.push({ kind: 'index', condition: `i <u ${count}`, stride: 1,
+                 used: true, origins: loop ? [loop] : [] });
+    const load = match.loadOffset === undefined ? null :
+      { op: 'i32.load', offset: match.loadOffset, width: root.elementBytes };
+    return { root, through: '(@ i32)', permission: 'read',
+             capturedLength: count, itemGuards: 0, load };
+  }
 
   function explanation() {
     const item = index.target();
@@ -263,6 +307,8 @@ export function trace(index, read, query) {
       ...fact, kind: 'present', used: used.has(id),
       invalidated: writes.has(binding),
     }));
+    const guards = facts.filter(f => f.used).flatMap(f => f.origins);
+    const access = best.element && checkedAccess(best, facts, guards);
     const arithmetic = ['+', '-', '*', '/', '/u', 'rem', 'rem-u'].includes(head)
       ? (best.literal !== undefined ? 'literal' : best.type) : undefined;
     return {
@@ -273,8 +319,7 @@ export function trace(index, read, query) {
       status: best.erased || skipped ? 'erased' : fn ? 'compiled' : 'unlinked',
       ...(skipped ? {} : {
         type: best.materialized ?? best.type ?? null, arithmetic,
-        literal: best.literal, facts,
-        guards: facts.filter(f => f.used).flatMap(f => f.origins),
+        literal: best.literal, facts, guards, access,
         instructions: best.erased ? [] : emitted.map(i => i.op),
         instructionOffsets: best.erased ? [] : emitted.map(i => i.offset),
       }),

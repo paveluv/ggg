@@ -9,7 +9,9 @@
           see-enter? see-leave? see-value see-macro see-inline see-choice
           see-test see-copy see-derived see-fact see-use see-write
           see-created see-literal see-func see-op see-size see-rule
-          see-suggest see-match see-readonly see-scope))
+          see-suggest see-match see-readonly see-scope
+          see-checked see-lowered see-element see-rejected
+          see-offset see-guard))
 
 (macro (observing body ...) (begin body ...))
 (macro (trace-result name after value) (let ([name value]) after name))
@@ -53,3 +55,13 @@
 (host-func (see-readonly [binding i32]) "inspect" "readonly")
 (host-func (see-scope [fn i32] [file (@ str)] [line i32] [name (@ str)])
   "inspect" "scope")
+
+(host-func (see-checked) "inspect" "checked")
+(host-func (see-lowered [form i32] [result i32]) "inspect" "lowered")
+(host-func (see-element [load i32] [name (@ str)] [capacity i32]
+                        [prefix i32] [walk i32])
+  "inspect" "element")
+(host-func (see-rejected [form i32]) "inspect" "rejected")
+(host-func (see-offset [instr i32] [offset i32]) "inspect" "offset")
+(host-func (see-guard [prefix i32] [parent i32] [limit i32] [dynamic i32])
+  "inspect" "guard")

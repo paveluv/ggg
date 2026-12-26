@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { nodeInstance } from '../host/node/node.mjs';
-import { descriptions, description, numericExample }
+import { descriptions, description, checkedDescription, numericExample,
+         hostContract }
   from '../tools/language-card.mjs';
 
 const file = 'schwa-manual/language-card.md';
@@ -38,14 +39,15 @@ function sample({ example }, i) {
   return `(func (sample-${i}) -> i32 ${example})\n(expose "f${i}" sample-${i})`;
 }
 const groups = Map.groupBy([...records, ...numeric], r =>
-  JSON.stringify([r.targets, r.exampleContext]));
+  JSON.stringify([r.targets, r.exampleContext, r.checked]));
 for (const rows of groups.values()) {
   const { targets, exampleContext: context } = rows[0];
   const funcs = rows.map(sample);
   const dir = mkdtempSync('out/card-');
   const input = dir + '/examples.schwa';
   const output = dir + '/examples.wasm';
-  const header = `(module (${dir.replace('/', ' ')} examples))`;
+  const mode = rows[0].checked ? ' (checked)' : '';
+  const header = `(module (${dir.replace('/', ' ')} examples)${mode})`;
   const source = [header, context, ...funcs].join('\n');
   try {
     writeFileSync(input, source);
@@ -53,7 +55,7 @@ for (const rows of groups.values()) {
     assert.equal(instance.main(), 0);
     const compiled = new WebAssembly.Module(readFileSync(output));
     rows.forEach((r, i) => {
-      assert.ok(r.example.includes('(' + r.name), r.name);
+      assert.ok((mode + r.example).includes('(' + r.name), r.name);
       const value = new WebAssembly.Instance(compiled).exports['f' + i]();
       assert.equal(value, r.expected, r.example);
     });
@@ -74,9 +76,10 @@ const digest = createHash('sha256')
                           records, numeric]))
   .digest('hex').slice(0, 16);
 
-function show(...names) {
+const show = (...names) => examples(description, names);
+function examples(lookup, names) {
   return names.map(name => {
-    const r = description(name);
+    const r = lookup(name);
     const comment = r.evaluation;
     return `;; ${comment}\n${r.example}  ; ${r.expected}`;
   }).join('\n\n');
@@ -134,6 +137,22 @@ ${show('^', 'if-some', 'each', 'size-of')}
 Dynamic addresses need independent bounds and lifetime checks.
 \`sure\` and \`sure-is\` make unchecked assumptions. Prefer a guard or a
 match. \`inc!\` and \`dec!\` perform non-atomic updates.
+
+## Checked prefix
+
+The [prefix sum](../examples/prefix-sum.schwa) uses a \`(checked)\` header.
+One unsigned guard checks its dynamic count before the walk.
+The view retains that count even if the original local changes.
+
+These function bodies use a zeroed buffer in a checked module.
+
+\`\`\`scheme
+${checkedDescription('each').exampleContext}
+
+${examples(checkedDescription, ['slice-prefix', 'slice-len', 'each', '^'])}
+\`\`\`
+
+${hostContract.replace('. ', '.\n')}
 
 [More examples](../tools/language-card.mjs) are tested with this card and
 shared with \`schwa-tool describe\`.
