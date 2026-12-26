@@ -285,6 +285,27 @@ add('case-is', [place, clauses],
   'Evaluate once. Match the tag and run one clause with its snapshot.',
   '(case-is tree [(v leaf) 1] [(s stem) 2])', 1,
   { ...snapshot, exampleContext });
+const nominal = {
+  ...checked,
+  exampleContext: `(handle texture i32)
+(signature (visitor [t texture]) -> i32)
+(func (read-id [t texture]) -> i32 (unwrap texture t))`,
+};
+const owner = {
+  ...nominal, constraints: 'Only the library defining the handle may convert.',
+  failure: 'S5004 for a conversion outside the defining library.',
+};
+add('wrap', [['type', 'name'], 'value'],
+  'Give one i32 the declared handle type. The bits stay unchanged.',
+  '(read-id (wrap texture 42))', 42, { ...owner, returns: 'handle' });
+add('unwrap', [['type', 'name'], 'handle'],
+  'Read the i32 representation of a handle of this type.',
+  '(unwrap texture (wrap texture 9))', 9, { ...owner, returns: 'i32' });
+add('function', [['signature', 'name'], ['function', 'name']],
+  'Check the target and obtain a callback of the named signature.',
+  '(visitor (function visitor read-id) (wrap texture 42))', 42,
+  { ...nominal, returns: 'callback of that signature' });
+
 const sealed = {
   ...checked, ...snapshot,
   exampleContext: `(layout expr [kind i32])

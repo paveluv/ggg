@@ -364,5 +364,7 @@ node tests/rows-tool.mjs
 node tests/rows-session.mjs
 node tests/sealed.mjs
 node tests/sealed-session.mjs
+node tests/nominal.mjs
+node tests/nominal-session.mjs
 node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs

@@ -2,7 +2,12 @@
 ;;; a bounded index, either from a lookup or from a walk.
 
 (define (checked-scalar? x)
-  (and (id? x) (memq (id-name x) '(i32 i64 f32 f64))))
+  (and (id? x)
+       (or (memq (id-name x) '(i32 i64 f32 f64))
+           (let ([d (lookup x)])
+             (or (nominal-def d)
+                 (and (talias? d)
+                      (memq (talias-type d) '(i32 i64 f32 f64))))))))
 
 ;; Only an already sealed layout has a trusted typed place here.
 (define (checked-type? x)
@@ -12,6 +17,7 @@
            (sealed-tag (layout-named (cadr x))))))
 
 (define (checked-definition! form)
+  (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
@@ -36,11 +42,18 @@
     [(data)
      (unless (and (>= (length form) 3) (layout-named (caddr form)))
        (outside))]
+    [(alias)
+     (unless (and (= (length form) 3) (checked-scalar? (caddr form)))
+       (outside))]
     [(const)
      (unless (and (= (length form) 3) (pair? (caddr form))
-                  (eq? (caaddr form) 'offset-of))
+                  (let ([v (caddr form)])
+                    (or (memq (car v) '(offset-of function))
+                        (and (eq? (car v) 'wrap) (not (lookup 'wrap))
+                             (= (length v) 3)
+                             (integer? (caddr v)) (exact? (caddr v))))))
        (outside))]
-    [(func)
+    [(func signature)
      (unless (and (pair? (cdr form)) (pair? (cadr form))) (outside))
      (want-head form)
      (let ([tail (cddr form)])
@@ -52,17 +65,17 @@
                     (or (null? tail) (not (eq? (car tail) '->))
                         (and (pair? (cdr tail))
                              (checked-type? (cadr tail)))))
-         (schwa-error "S4000: expected a scalar or sealed place")))]
+         (schwa-error "S4000: expected a checked value type")))]
     [(expose)
      (unless (and (= (length form) 3) (string? (cadr form))
                   (symbol? (caddr form))
                   (let ([f (lookup (caddr form))])
                     (and (fn? f) (eq? (fn-lib f) *lib*)
-                         (not (place? (fn-result f)))
-                         (for-all (lambda (p) (not (place? (cdr p))))
+                         (public? (fn-result f))
+                         (for-all (lambda (p) (public? (cdr p)))
                                   (fn-params f)))))
        (outside))]
-    [(macro) (void)]
+    [(macro handle) (void)]
     [else (outside)]))
 
 ;; Positions count elements from the declaration, never bytes.
@@ -407,7 +420,7 @@
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
-        [(offset-of) x]
+        [(offset-of function) x]
         [(let) (cons 'begin (bindings x vars))]
         [(no-checks)
          (fluid-let ([asserted? #t]) (cons 'begin (body (cdr x) vars)))]
@@ -426,7 +439,7 @@
         [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
         [(if-some) (match-element x vars)]
         [(case-is) (match-kind x vars)]
-        [(is?)
+        [(is? wrap unwrap)
          (unless (and (= (length x) 3) (id? (cadr x)) (not (lookup (car x))))
            (outside))
          (list (car x) (cadr x) (scalar (caddr x) vars))]
@@ -451,7 +464,8 @@
               => (lambda (slot)
                    (unless (and (= (length x) 2)
                                 (not (cdr (hashtable-ref *field-makers* d #f)))
-                                (assq (place-of (cdr slot)) data-kinds))
+                                (let ([of (place-of (cdr slot))])
+                                  (or (assq of data-kinds) (nominal? of))))
                      (outside))
                    (when (tag-field? d)
                      (schwa-error "S5003: private tag field"))
@@ -472,10 +486,10 @@
                   (memq head '(begin drop return select nop unreachable
                                i32 i64 f32 f64 i64-u f32-u not and or
                                abs sqrt floor ceil trunc nearest))
-                  (and (fn? d) (eq? (fn-lib d) home)))
+                  (and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home)))
               (let ([code (cons (car x) (body (cdr x) vars))])
                 (cond
-                  [(fn? d) (cost 'call x code)]
+                  [(or (fn? d) (sigdef? d)) (cost 'call x code)]
                   [(and (memq head '(<u >u <=u >=u)) (= (length x) 3))
                    (comparison x vars head code)]
                   [else code]))]
@@ -492,7 +506,7 @@
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])
               (cond
-                [(not bytes) x] ; an offset-of constant
+                [(not bytes) x] ; a scalar constant
                 [(and (> bytes 0)
                       (sealed-tag
                        (place-of (hashtable-ref *konst-types* d #f))))

@@ -45,7 +45,7 @@
           const-node const-whole data-bytes prepare-data! row-number!
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
-          form-type writing-out
+          form-type writing-out no-nominal! raw-interface! raw-function!
           label type-of-name konst-instr attention-word
           attend-entry! at-thing at-kept data-place const-typed
           report-places! places-reported applied-form?
@@ -245,6 +245,9 @@
     [(t-f64) (instr-with op-f64.const (i64.reinterpret_f64 (lit-float n)))]
     [else
      (cond
+       [(nominal? t)
+        (observing (see-rule "S5004"))
+        (oops (string-of "S5004: a literal is not " (str (type-name t))))]
        ;; a number where lanes are wanted is in every lane
        [(lanes-type? t)
         (let ([nodes (mem-new c-who (@? node) 16)])
@@ -443,7 +446,7 @@
 ;; 32 bits.
 (func (block-word [t i32]) -> i64
   (cond
-    [(or (and (value-type? t) (<u t #x100)) (counts? t))
+    [(or (and (value-type? t) (<u t #x100)) (counts? t) (nominal? t))
      (i64 (wasm-of t))]
     ;; several, or a reference whose type says what it is to
     [(valued? t) (shl (i64-u t) 32)]
@@ -2268,6 +2271,9 @@
   (let ([n (in-place n)]
         [t (node.type n)])
     (cond
+      [(nominal? t)
+       (observing (see-rule "S5004"))
+       (oops "S5004: a nominal value is no test")]
       [(not (at-type? t)) n]
       [(not (at-maybe? t))
        (oops (string-of (str who) ": " (str (type-name t))
@@ -2929,8 +2935,21 @@
       (let ([a (word nodes 0)])
         (return (with-paths (not1 (as-truth a who))
                             (opposite (test-paths a source))))))
-    ;; a place has few operators, and they are its own
+    ;; A nominal operand permits only same-type equality. In
+    ;; particular neither arithmetic nor a cast can reveal its bits.
     (for (i 0 count)
+      (let ([t (node.type (word nodes i))])
+        (when (nominal? t)
+          (unless (and (= count 2) (one-of op-word w-= w-!=)
+                       (= (node.type (word nodes 0))
+                          (node.type (word nodes 1))))
+            (observing (see-rule "S5004"))
+            (oops "S5004: nominal values only support equality of one type"))
+          (return
+           (node-of t-i32
+                    (op-on (if (= op-word w-=) op-i32.eq op-i32.ne)
+                           (co (word nodes 0) t who)
+                           (co (word nodes 1) t who))))))
       (when (counts? (node.type (word nodes i)))
         (let ([n (at-op op-word nodes count)])
           (when (and (= count 2) (one-of op-word w-= w-!=))
@@ -3083,6 +3102,8 @@
 (func (konst-node [k (@ konst)]) -> (@ node)
   (konst-ready! k)
   (when (= (konst.type k) -1) (return (node-none)))
+  (when (nominal? (konst.type k))
+    (return (node-of (konst.type k) (instr-with op-i32.const (konst.value k)))))
   (when (konst.type k)
     (let ([n (as-place (node-whole (konst.value k)) (konst.type k))])
       (set! (node.held n) (konst.held k))
@@ -3102,6 +3123,7 @@
 (func (untyped [n (@ node)] [given i32]) -> (@ node)
   (if (and (not (lit? n)) (not (str? n)) (node.first n)
            (= (node.first n) (node.last n))
+           (not (nominal? (node.type n)))
            (one-of (instr.op (sure (node.first n))) op-i32.const op-i64.const)
            ;; but for what a call left (stays!), and a parameter's read
            ;; that is not known (number-read); and a read of a number
@@ -3125,7 +3147,8 @@
 ;; and 0 of a number or a string.
 (func (const-typed [form (@? form)]) -> ((@ node) i32)
   (let ([made (ex form none 0)]
-        [n (untyped made 0)])
+        [t (node.type made)]
+        [n (untyped (if (nominal? t) (retyped made t-i32) made) 0)])
     (when (and (not (lit? n)) (not (str? n)) (node.first n)
                (= (node.first n) (node.last n))
                (one-of (instr.op (sure (node.first n)))
@@ -3138,7 +3161,7 @@
                        " must be known as the module is built")))
     (set! (node.held n) (node.held made))
     (values n (cond
-                [(at-type? (node.type made)) (node.type made)]
+                [(or (at-type? t) (nominal? t)) t]
                 [(none? n) -1]
                 [else 0]))))
 
@@ -3424,7 +3447,10 @@
     (when (lib.checked (sure (base-lib))) (set! choosing w-row))
     (let ([(n type) (const-typed x)])
       (set! choosing was)
-      (when (or type (str? n)) (oops "expected a number"))
+      (unless (and (not (str? n))
+                   (if (nominal? (field.type f)) (= type (field.type f))
+                       (not type)))
+        (oops "expected the declared field type"))
       (write-number! (nth-word (field.gives f)) n at))))
 
 ;;; ---------------------------------------------------------------- instrs
@@ -4471,7 +4497,7 @@
              [(= d none) 0]
              [(= (def.kind (sure d)) def-alias)
               (alias-def.type (sure-is alias-def d))]
-             [(= (def.kind (sure d)) def-sig) t-i32]
+             [(is? sig d) (signature-type (sure-is sig d))]
              [(one-of (def.kind (sure d)) def-struct def-array)
               (ref-to (i32 d))]
              [else 0]))])
@@ -4800,6 +4826,9 @@
                        (str (if (= count 1)
                                 (no-result-text (form-car rest))
                                 "")))))
+    (when (and (nominal? type) (= init none))
+      (observing (see-rule "S5004"))
+      (oops "S5004: nominal values require an initializer"))
     (when (and (never-none? type) (= init none))
       (oops (string-of (str (name-of name))
                        " can't be none, and is given no first value: give "
@@ -7242,6 +7271,7 @@
          (in-fn! none)
          (at-line! (def.line d))
          (set! t (type-of-name form))
+         (no-nominal! t)
          ;; a mistake is said where the type was written, which is not
          ;; where it is first wanted
          (unless (value-type? t)
@@ -7509,6 +7539,7 @@
         [f (if (form-id? (list-last form)) (lookup (list-last form)) none)])
     (unless (and (is? fn f) (<= 2 n) (<= n 3))
       (not-a "ref.func: " name " is not a function" (kinds def-fn) none))
+    (raw-function! (sure-is fn f))
     (when (= n 3)
       (unless (is? sig kind)
         (oops "ref.func: it is (ref.func kind name), of a signature"))
@@ -8188,6 +8219,41 @@
                      (if (= result t-never) "never" (type-name result))
                      "nothing")))
 
+;; The low-level ABI cannot authenticate a nominal value. Check
+;; every parameter and result before an import, export or raw call.
+(func (no-nominal! [type i32])
+  (when (nominal? type)
+    (observing (see-rule "S5004"))
+    (oops "S5004: a nominal value cannot cross a raw interface"))
+  (when (several? type)
+    (let ([(types n) (type-words type)])
+      (for (i 0 n) (no-nominal! (^ (+ ((@ i32) types) i)))))))
+
+(func (raw-interface! [params i32] [types i32] [result i32])
+  (for (i 0 params) (no-nominal! (^ (+ ((@ i32) types) i))))
+  (no-nominal! result))
+
+(func (raw-function! [f (@ fn)])
+  (raw-interface! (fn.params f) (fn.param-types f) (fn.result f)))
+
+;; Check against the implementation being expanded, not the origin
+;; of an identifier in a macro template. Neither conversion emits code.
+(func (ex-handle [form (@? form)] [vars (@? binding)] [wrap i32])
+  -> (@ node)
+  (unless (and (= (form-length form) 3)
+               (form-id? (form-car (form-cdr form))))
+    (observing (see-rule "S5004"))
+    (oops "S5004: expected a handle type and a value"))
+  (let ([t (type-of-name (form-car (form-cdr form)))])
+    (unless (and (nominal? t) (= (def.kind (nominal-def t)) def-alias)
+                 (= (def.lib (nominal-def t)) (base-lib)))
+      (observing (see-rule "S5004") (see-rejected (i32 form)))
+      (oops "S5004: only the handle owner can wrap or unwrap"))
+    (let ([from (if wrap t-i32 t)]
+          [n (ex (form-car (form-cdr (form-cdr form))) vars from)]
+          [(first last) (tail-row n from (if wrap "wrap" "unwrap"))])
+      (node-new (if wrap t t-i32) first last))))
+
 ;; (function kind f) is the value of function f, as one of the signature
 ;; `kind`, which f's parameters and result must be.
 (func (ex-function [form (@? form)] [vars (@? binding)]) -> (@ node)
@@ -8227,9 +8293,15 @@
     ;; shader-only is none of the module's code: its value is a
     ;; number, for a shader that is handed it
     (unless (fn.alone (sure-is fn f)) (ref! (sure f)))
-    (when erasing (return (node-of t-i32 (instr-with op-i32.const 1))))
-    (value-taken! (sure-is fn f))
-    (node-of t-i32 (instr-with op-i32.const (i64 (fn-slot! (sure-is fn f)))))))
+    (let ([t (signature-type (sure-is sig s))])
+      ;; All checked bodies have the closed CPU effect bound. No
+      ;; imported implementation may enter the private table.
+      (when (and (nominal? t) (!= (def.lib (sure f)) (def.lib (sure s))))
+        (observing (see-rule "S5004"))
+        (oops "S5004: callback outside the checked module"))
+      (when erasing (return (node-of t (instr-with op-i32.const 1))))
+      (value-taken! (sure-is fn f))
+      (node-of t (instr-with op-i32.const (i64 (fn-slot! (sure-is fn f))))))))
 
 ;; A call of the function at a place of a table, as one of a signature.
 ;; `table` is the table's definition, or 0 for the module's own table of
@@ -8244,7 +8316,7 @@
   (runs-on-value!)
   (let ([at (if-some (table table)
               (then (place-type table))
-              (else t-i32))]
+              (else (signature-type s)))]
         [f (co (ex place vars at) at who)]
         [keep (if (simple? f) -1 (local-named! who at))]
         [since set-clock]
@@ -8530,6 +8602,7 @@
     (set! form (checked-expression form)))
   (let ([n (ex form none 0)]
         [t (node.type n)])
+    (no-nominal! t)
     (when (and (at-type? t) f (def.lib (sure f))
                (lib.checked (sure (def.lib (sure f)))))
       (oops "S4000: operation outside the checked subset"))
@@ -9460,7 +9533,10 @@
       (oops "a form begins with a name"))
     (let ([word (form-atom head)])
       (when (and choosing
-                 (not (or (and (>= word w-+) (<= word w-shr-u))
+                 (not (or (and (= choosing w-row)
+                               (or (= word w-function)
+                                   (and (= word w-wrap) (not d))))
+                          (and (>= word w-+) (<= word w-shr-u))
                           (one-of word w-i32 w-i64 w-f32 w-f64 w-i64-u w-f32-u
                                   w-size-of w-offset-of w-type-is?
                                   w-for-step w-built-for?
@@ -9680,6 +9756,8 @@
               (to-at (alias-def.type (sure-is alias-def d)) (form-cdr form)
                      vars)]
              [d (not-a "" head " is not a function" wants-call none)]
+             [(one-of word w-wrap w-unwrap)
+              (ex-handle form vars (= word w-wrap))]
              ;; what a place holds, (^ p), unless ^ is a name that a
              ;; library has given something of its own; and so (sure p)
              [(= (form-atom head) w-^)

@@ -94,7 +94,7 @@
     [(w-data-aside) (kinds def-aside)]
     [(w-var w-host-var) (kinds def-global)]
     [(w-layout) (kinds def-layout)]
-    [(w-alias) (kinds def-alias)]
+    [(w-alias w-handle) (kinds def-alias)]
     [(w-signature) (kinds def-sig)]
     [(w-tag w-host-tag) (kinds def-tag)]
     [else 0]))

@@ -1079,8 +1079,9 @@
 
 (func (same-konst? [old (@ konst)] [new (@ konst)]) -> i32
   (when (!= (konst.born old) (konst.born new)) (return 0))
-  (when (and (one-of (konst.born new) konst-buffer konst-data)
-             (!= (konst.type old) (konst.type new)))
+  (when (and (!= (konst.type old) (konst.type new))
+             (or (one-of (konst.born new) konst-buffer konst-data)
+                 (nominal? (konst.type old)) (nominal? (konst.type new))))
     (return 0))
   (case (konst.born new)
     ;; what they hold is of one type: of a layout that is another now,
@@ -1258,8 +1259,11 @@
                            (tagdef.module new))
             (same-strings? (tagdef.field (sure-is tagdef old))
                            (tagdef.field new)))]
-      [(new alias-def) (= (alias-def.type (sure-is alias-def old))
-                          (alias-def.type new))]
+      [(new alias-def)
+       (let ([t (alias-def.type (sure-is alias-def old))])
+         (or (= t (alias-def.type new))
+             (and (= t (nominal-of old))
+                  (= (alias-def.type new) (nominal-of new)))))]
       [(new tabledef)
        (and (= (tabledef.type (sure-is tabledef old))
                (tabledef.type new))
@@ -4051,7 +4055,7 @@
     [(d gvar) "var"]
     [(d sig) "signature"]
     [(d tagdef) "tag"]
-    [(d alias-def) "alias"]
+    [(d alias-def) (if (= (alias-def.type d) (nominal-of d)) "handle" "alias")]
     [(d tabledef) "table"]
     [(d elemdef) "elem-aside"]
     [(d structdef) "struct"]
@@ -4098,6 +4102,7 @@
           (when second
             (text-str! out " and ")
             (text-str! out (atom-str (sure c-atoms) second))))]
+       [(nominal? (konst.type d)) (text-str! out (type-name (konst.type d)))]
        [(= (konst.what d) what-whole)
         (text-int! out (konst.value d))]
        [(= (konst.what d) what-float)

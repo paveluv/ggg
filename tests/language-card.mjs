@@ -164,6 +164,18 @@ ${checkedDescription('case-is').exampleContext}
 ${examples(checkedDescription, ['case-is', 'is?'])}
 \`\`\`
 
+## Handles and checked callbacks
+
+Only a handle's defining library can wrap or unwrap it. Equality needs
+the same declaration. In a \`(checked)\` module, keep the signature with
+each callback. Call it through that signature. Keep both types internal.
+
+\`\`\`scheme
+${checkedDescription('function').exampleContext}
+
+${examples(checkedDescription, ['wrap', 'unwrap', 'function'])}
+\`\`\`
+
 ## Checked views and elements
 
 The [prefix sum](../examples/prefix-sum.schwa) uses a \`(checked)\` header.

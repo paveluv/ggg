@@ -3187,3 +3187,13 @@
 (layout token [kind i32])
 (layout dot (sub token))
 (sum-layout (token t) (sealed token.kind) [1 dot])
+
+;;; a handle has one representation
+(handle bad f32)
+;;; different handles cannot compare
+(handle texture i32)
+(handle sampler i32)
+(func (f [a texture] [b sampler]) -> i32 (= a b))
+;;; a handle cannot come from a literal
+(handle texture i32)
+(func (f) -> texture 0)

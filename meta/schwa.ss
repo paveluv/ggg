@@ -302,7 +302,8 @@
 (define (type-def? t) (or (gc-type? t) (sigref? t)))
 
 (define (value-type? t)
-  (or (and (memq t value-types) #t) (type-def? t) (nonnull? t) (place? t)))
+  (or (and (memq t value-types) #t) (type-def? t) (nonnull? t)
+      (place? t) (nominal? t)))
 (define (ref-type? t)
   (or (and (memq t ref-types) #t) (type-def? t) (nonnull? t)))
 
@@ -406,6 +407,7 @@
   (cond [(lanes-type? t) 'v128]
         [(memq t short-lanes) 'v128]
         [(place? t) (place-word t)]
+        [(nominal? t) 'i32]
         [(type-def? t) `(ref null ,t)]
         [(nonnull? t) `(ref ,(ref-kind t))]
         [else t]))
@@ -865,7 +867,8 @@
      => (lambda (d)
           (cond
             [(talias? d) (talias-type d)]
-            [(sigdef? d) 'i32]
+            [(sigdef? d) (signature-type d)]
+            [(handledef? d) d]
             [(gc-type? d) d]
             [else (schwa-error "~s is not a type" (id-name t))]))]
     [(type-hint t)
@@ -983,9 +986,34 @@
 ;; own (ops.ss) and a layout's fields.
 (define-record-type op (fields name proc setter lib))
 (define-record-type talias (fields name type lib))
-;; A signature is a kind of function: the name of a type, which is an
-;; i32, and of the form that calls a function of the kind by its value.
+;; A signature names a type and the form that calls one of its values.
+;; In a checked module the declaration itself is the type, just as for
+;; handles. A low-level signature still calls through a raw table index.
 (define-record-type sigdef (fields name params result lib))
+(define-record-type handledef (fields name lib))
+
+(define (signature-type d)
+  (if (and (sigdef-lib d) (lib-checked? (sigdef-lib d))) d 'i32))
+
+(define (nominal? t) (or (handledef? t) (sigdef? t)))
+
+(define (nominal-def d)
+  (cond
+    [(and (talias? d) (nominal? (talias-type d))) (talias-type d)]
+    [(handledef? d) d]
+    [(and (sigdef? d) (eq? (signature-type d) d)) d]
+    [else #f]))
+
+(define (raw-interface! params result)
+  (when (or (exists (lambda (p) (nominal? (cdr p))) params)
+            (if (pair? result) (exists nominal? result) (nominal? result)))
+    (schwa-error "S5004: a nominal value cannot cross a raw interface")))
+
+;; An untyped funcref or a raw table entry would make a function
+;; callable with its representation alone.
+(define (raw-function! f)
+  (raw-interface! (fn-params f) (fn-result f)))
+
 ;; A layout's own name stands for the names it defines, where names are
 ;; listed: in an export, an only, an except; and (size-of name) is its
 ;; size.
@@ -1068,6 +1096,7 @@
         [(op? d) (op-lib d)]
         [(talias? d) (talias-lib d)]
         [(sigdef? d) (sigdef-lib d)]
+        [(handledef? d) (handledef-lib d)]
         [(layout-def? d) (layout-def-lib d)]
         [(tagdef? d) (tagdef-lib d)]
         [(tabledef? d) (tabledef-lib d)]
@@ -1861,6 +1890,8 @@
   (if (and (exact? v) (integer? v)) 'i32 'f32))
 
 (define (lit->wat v t)
+  (when (nominal? t)
+    (schwa-error "S5004: a literal is not ~a" (type-label t)))
   (when (and (place? t) (place-memory t)
              (hashtable-ref *shader-memories* (place-memory t) #f))
     (schwa-error "a number written out is no place in ~a: a place there \
@@ -1924,7 +1955,8 @@
 ;; function being written out is such a number only if `given?`.
 (define (untyped n given?)
   (let ([forms (if (or (lit? n) (str? n)) '() (seq-forms n))])
-    (if (and (= (length forms) 1) (pair? (car forms))
+    (if (and (not (nominal? (node-type n)))
+             (= (length forms) 1) (pair? (car forms))
              (memq (car (car forms)) '(i32.const i64.const))
              (known? (car forms))
              (or given? (not (number-name (car forms)))))
@@ -1986,6 +2018,8 @@
 ;; Returns a type as a message says it.
 (define (type-label t)
   (cond
+    [(handledef? t) (symbol->string (handledef-name t))]
+    [(sigdef? t) (symbol->string (sigdef-name t))]
     [(structdef? t) (format "~a" (structdef-name t))]
     [(arraydef? t) (format "~a" (arraydef-name t))]
     [(sigref? t) (format "(ref null ~a)" (sigref-name t))]
@@ -2103,7 +2137,8 @@
          (if (and (pair? forms) (jump? (car (last-pair forms))))
              forms
              (append forms '((unreachable)))))]
-      [(eq? nt 'void) (schwa-error "~a wants ~a, and has no value" who t)]
+      [(eq? nt 'void)
+       (schwa-error "~a wants ~a, and has no value" who (type-label t))]
       [else (schwa-error "~a wants ~a, has ~a~a" who (type-label t)
                          (type-label nt) (digits-text t nt))])))
 
@@ -2719,6 +2754,7 @@
   (let* ([n (placed n)]
          [t (node-type n)])
     (cond
+      [(nominal? t) (schwa-error "S5004: a nominal value is no test")]
       [(not (place? t)) n]
       [(not (place-maybe? t))
        (schwa-error "~a: ~a is always a place, and is no test" who
@@ -2895,6 +2931,18 @@
                      t)
           (held-origin n)))])))
 
+;; The caller owns the conversion. Expanding a macro from the handle's
+;; library does not give the caller that library's privilege.
+(define (ex-handle form vars wrap?)
+  (unless (and (= (length form) 3) (id? (cadr form)))
+    (schwa-error "S5004: expected a handle type and a value"))
+  (let ([t (nominal-def (lookup (cadr form)))])
+    (unless (and (handledef? t) (eq? (handledef-lib t) (base-lib)))
+      (schwa-error "S5004: only the handle owner can wrap or unwrap"))
+    (let ([want (if wrap? 'i32 t)])
+      (make-node (co (ex (caddr form) vars want) want (id-name (car form)))
+                 (if wrap? t 'i32)))))
+
 (define (ex-named form vars hint)
   (let ([head (car form)])
     (unless (id? head) (schwa-error "a form begins with a name"))
@@ -2903,6 +2951,9 @@
       (let ([name (id-name head)])
         (when (and *static-test*
                    (not (or (macro? what) (memq name alike-ops)
+                            (and (eq? *static-test* 'row)
+                                 (or (eq? name 'function)
+                                     (and (eq? name 'wrap) (not what))))
                             (memq name '(abs sqrt floor ceil trunc nearest
                                          not and or i32 i64 f32 f64 f32-u i64-u
                                          type-is? size-of offset-of for-step
@@ -2937,6 +2988,18 @@
                [(or (hashtable-ref *field-offsets* what #f)
                     (hashtable-ref *struct-fields* what #f))
                 (apply-meta (op-proc what) operands)]
+               [(find (lambda (n) (nominal? (node-type n))) operands)
+                => (lambda (n)
+                     (unless (and (memq name '(= !=)) (= (length operands) 2)
+                                  (eq? (node-type (car operands))
+                                       (node-type (cadr operands))))
+                       (schwa-error "S5004: nominal values only support \
+                                     equality of one type"))
+                     (let ([t (node-type n)])
+                       (make-node `(,(if (eq? name '=) 'i32.eq 'i32.ne)
+                                    ,(co (car operands) t name)
+                                    ,(co (cadr operands) t name))
+                                  'i32)))]
                ;; a place has few operators, and they are its own
                [(exists (lambda (n) (place? (node-type n))) operands)
                 (compare-place name operands)]
@@ -2950,6 +3013,7 @@
           [(and (talias? what) (place? (talias-type what)))
            (to-place (talias-type what) (cdr form) vars)]
           [what (not-a "" head " is not a function" wants-call '())]
+          [(memq name '(wrap unwrap)) (ex-handle form vars (eq? name 'wrap))]
           ;; what a place holds, (^ p), unless ^ is a name that a
           ;; library has given something of its own
           [(eq? name '^) (ex-held (cdr form) #f vars)]
@@ -3841,7 +3905,8 @@
       (schwa-error "~s takes a function's value first" who))
     (runs-on-value!)
     (set! *table-used?* #t)
-    (let* ([f (co (ex (car operands) vars 'i32) 'i32 who)]
+    (let* ([kind (signature-type sig)]
+           [f (co (ex (car operands) vars kind) kind who)]
            [keep (and (not (simple? f)) (new-local! who 'i32))]
            [since *set-clock*]
            [args (ex-args who (cdr operands) types vars)]
@@ -4042,7 +4107,7 @@
            (not (assq x vars))
            (or (value-type? (id-name x))
                (let ([d (lookup x)])
-                 (and d (or (talias? d) (sigdef? d) (gc-type? d)) #t))))))
+                 (and d (or (talias? d) (nominal? d) (gc-type? d)) #t))))))
 
 ;; What leaves what a variable of type t begins as, WAT.
 (define (zero-of t)
@@ -4138,6 +4203,8 @@
                             (if (or typed? bare?)
                                 ""
                                 (no-result-text (cadr b)))))
+             (when (and (nominal? type) (not init))
+               (schwa-error "S5004: nominal values require an initializer"))
              (when (and (never-none? type) (not init))
                (schwa-error "~s can't be none, and is given no first \
                              value: give it one, or say ~a, which begins \
@@ -5108,6 +5175,7 @@
          [f (and (<= 2 (length form) 3) (id? name) (lookup name))])
     (unless (and f (fn? f))
       (not-a "ref.func: " name " is not a function" '(function) '()))
+    (raw-function! f)
     (when (= (length form) 3)
       (unless (and kind (sigdef? kind))
         (schwa-error "ref.func: ~a is not a signature"
@@ -5440,6 +5508,7 @@
           (let ([t (fluid-let ([*lib* lib] [*cur-fn* #f] [*code-lib* #f]
                                [*cur-where* where] [*cur-forms* '()])
                      (resolve-type form))])
+            (raw-interface! '() t)
             (list (wasm-type t) t '||))])
        '(#t))))
 
@@ -6582,22 +6651,21 @@
   (case-lambda
     [(form who) (const-value form who '())]
     [(form who vars)
-     (let ([n (fluid-let ([*facts* *facts*] [*exits* '()]
-                          [*loop-entries* '()])
-                (ex form vars #f))])
-       ;; what is made of a place is a place, to whoever keeps it,
-       ;; and none is none
+     (let* ([made (fluid-let ([*facts* *facts*] [*exits* '()]
+                              [*loop-entries* '()])
+                    (ex form vars #f))]
+            [t (node-type made)]
+            [n (untyped (if (nominal? t) (retyped made 'i32) made) #f)])
+       ;; Keep the identity with the bits. Only a consumer that checks
+       ;; the declared type may use the bits of a nominal constant.
        (set! *const-type* (cond
-                            [(place? (node-type n)) (node-type n)]
+                            [(or (place? t) (nominal? t)) t]
                             [(none? n) 'none]
                             [else #f]))
-       (set! *const-held* (held-origin n))
+       (set! *const-held* (held-origin made))
        (cond
          [(lit? n) (lit-value n)]
          [(str? n) (node-wat n)]
-         ;; a whole number that (i32 x) or (i64 x) gave a type is known
-         ;; too, and is the number here
-         [(lit? (untyped n #f)) (lit-value (untyped n #f))]
          [(and (equal? who "a constant") (pair? (node-wat n))
                (memq (car (node-wat n)) '(f32.const f64.const)))
           (schwa-error "~a has a type, and a constant's number has none: it \
@@ -6617,6 +6685,7 @@
     [(form who) (const-number form who '())]
     [(form who vars)
      (let ([v (const-value form who vars)])
+       (raw-interface! '() *const-type*)
        (when (string? v)
          (schwa-error "~a is a number, and ~a is a string" who
                       (short-form form)))
@@ -6765,6 +6834,9 @@
     (unless (and f (fn? f))
       (not-a "" (caddr form) " is not a function" '(function) '()))
     (not-for-any! f "its value is not taken")
+    (when (and (nominal? (signature-type sig))
+               (or (not (eq? (sigdef-lib sig) (fn-lib f))) (fn-import f)))
+      (schwa-error "S5004: callback outside the checked module"))
     (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
                  (equal? (fn-result f) (sigdef-result sig)))
       ;; both are said: one that differs by a place where the other has
@@ -6779,7 +6851,7 @@
                      (says (sigdef-params sig) (sigdef-result sig)))))
     (ref! f)
     (hashtable-set! *valued* f #t)
-    (make-node `(i32.const ,(fn-slot! f)) 'i32)))
+    (make-node `(i32.const ,(fn-slot! f)) (signature-type sig))))
 
 (define-special (offset-of form vars hint)
   (let ([field (and (= (length form) 2) (id? (cadr form))
@@ -7667,6 +7739,7 @@
   (want-head form)
   (let ([params (parse-params (cdadr form))])
     (let-values ([(result names) (parse-result (cddr form))])
+      (raw-interface! params result)
       (unless (and (= (length names) 2) (string? (car names))
                    (string? (cadr names)))
         (schwa-error "a host-func ends with \"module\" \"field\""))
@@ -7674,17 +7747,23 @@
             (make-fn* (caadr form) params result #f
                       (cons (car names) (cadr names)) #f)))))
 
-;; (signature (name [parameter type] ...) -> type) names a kind of
-;; function, for functions that are passed as values: name is a type
-;; (function values are i32), and (name f arg ...) calls one.
+;; (signature (name [parameter type] ...) -> type) declares a callback.
+;; The name is a type and (name f arg ...) calls one.
 (define-definer (signature form)
   (want-head form)
   (let ([params (parse-params (cdadr form))])
     (let-values ([(result rest) (parse-result (cddr form))])
+      (unless (and *lib* (lib-checked? *lib*))
+        (raw-interface! params result))
       (unless (null? rest)
         (schwa-error "a signature has no body: ~a" (short-form form)))
       (def! (caadr form)
             (make-sigdef (caadr form) params result *lib*)))))
+
+(define (tag-params form)
+  (let ([params (parse-params (cdadr form))])
+    (raw-interface! params #f)
+    params))
 
 ;; (tag (name [value type] ...)) names a kind of exception, and says
 ;; what values one carries: (throw name value ...) throws one, and a try
@@ -7694,7 +7773,7 @@
   (unless (null? (cddr form))
     (schwa-error "a tag has no body: ~a" (short-form form)))
   (def! (caadr form)
-        (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
+        (make-tagdef (caadr form) (tag-params form) *lib*
                      (next-seq!) #f #f)))
 
 ;; (host-tag (name [value type] ...) "module" "field") names a kind of
@@ -7707,7 +7786,7 @@
                  (string? (cadr names)))
       (schwa-error "a host-tag ends with \"module\" \"field\""))
     (def! (caadr form)
-          (make-tagdef (caadr form) (parse-params (cdadr form)) *lib*
+          (make-tagdef (caadr form) (tag-params form) *lib*
                        (next-seq!) (cons (car names) (cadr names)) #f))))
 
 ;; (table name type size most) defines a table of references of a type,
@@ -7725,7 +7804,8 @@
          [sizes (map (lambda (x) (const-value-now x "a table's size"))
                      (cdr rest))])
     (unless (ref-type? type)
-      (schwa-error "a table holds references, and ~a is none" type))
+      (schwa-error "a table holds references, and ~a is none"
+                   (type-label type)))
     (when (nonnull? type)
       (schwa-error "a table begins with none in every place, and ~a \
                     can't be none"
@@ -7762,7 +7842,8 @@
            [sizes (map (lambda (x) (const-value-now x "a table's size"))
                        (cdr rest))])
       (unless (ref-type? type)
-        (schwa-error "a table holds references, and ~a is none" type))
+        (schwa-error "a table holds references, and ~a is none"
+                     (type-label type)))
       (unless (and (<= 1 (length sizes) 2)
                    (for-all (lambda (n)
                               (and (exact? n) (integer? n) (>= n 0)))
@@ -7772,6 +7853,12 @@
             (make-tabledef (cadr form) type (car sizes)
                            (and (pair? (cdr sizes)) (cadr sizes))
                            *lib* (next-seq!) #f wide? names '())))))
+
+(define (table-function x)
+  (let ([d (and (symbol? x) (lookup x))])
+    (unless (fn? d) (schwa-error "~s is not a function" x))
+    (raw-function! d)
+    d))
 
 ;; (elem table place function ...) says what is in a table as the module
 ;; starts: the functions, from that place on. It traps there, and the
@@ -7783,12 +7870,7 @@
                 (schwa-error "~a is not a table" (short-form (cadr form))))
               d)]
          [at (const-value-now (caddr form) "a place in a table")]
-         [fns (map (lambda (x)
-                     (let ([d (and (symbol? x) (lookup x))])
-                       (unless (and d (fn? d))
-                         (schwa-error "~s is not a function" x))
-                       d))
-                   (cdddr form))])
+         [fns (map table-function (cdddr form))])
     (unless (type-fits? 'funcref (tabledef-type t))
       (schwa-error "~s holds ~a, and these are functions" (tabledef-name t)
                    (type-label (tabledef-type t))))
@@ -7800,12 +7882,7 @@
 ;; until (table.init table name to from n) puts them in one.
 (define-definer (elem-aside form)
   (want-parts form 2 #f "(elem-aside name function ...)")
-  (let ([fns (map (lambda (x)
-                    (let ([d (and (symbol? x) (lookup x))])
-                      (unless (and d (fn? d))
-                        (schwa-error "~s is not a function" x))
-                      d))
-                  (cddr form))])
+  (let ([fns (map table-function (cddr form))])
     (def! (cadr form)
           (make-elemdef (cadr form) fns *lib* (next-seq!) #f))))
 
@@ -7965,6 +8042,7 @@
     (define (want-init)
       (when (null? init)
         (schwa-error "it is (var name type init)")))
+    (raw-interface! '() type)
     (def! (cadr form)
           (make-gvar
            (cadr form) type
@@ -8078,6 +8156,7 @@
          [mut? (and (pair? t) (eq? (car t) 'mut) (pair? (cdr t)))]
          [type (resolve-type (if mut? (cadr t) t))]
          [names (cdddr form)])
+    (raw-interface! '() type)
     (def! (cadr form)
           (make-gvar (cadr form) type #f mut? *lib* (next-seq!) #f
                      (cons (car names) (cadr names))))))
@@ -8157,6 +8236,12 @@
        (schwa-error "~a is not a name to export" (short-form name)))
      (set! *more-exports* (cons name *more-exports*)))
    (cdr form)))
+
+(define-definer (handle form)
+  (unless (and (= (length form) 3) (symbol? (cadr form))
+               (eq? (caddr form) 'i32))
+    (schwa-error "S5004: expected (handle name i32)"))
+  (def! (cadr form) (make-handledef (cadr form) *lib*)))
 
 (define-definer (alias form)
   (want-parts form 2 2 "(alias name type)")
@@ -8558,6 +8643,7 @@
          [size (cadr kind)]
          [values (map (lambda (v)
                         (let ([x (const-value v "data")])
+                          (raw-interface! '() *const-type*)
                           (cond
                             [held (held-value x held placed?)]
                             [(not (string? x)) x]
@@ -8655,13 +8741,15 @@
                            (place-sure of)))
                  (add! pos d)]
                 [else (invalid)]))]
-           [(assq of data-kinds)
+           [(assq (if (nominal? of) 'i32 of) data-kinds)
             => (lambda (kind)
                  (guard (c [(or (eq? c later) (recoverable? c)) (invalid)])
                    (fluid-let ([*static-test* (and checked? 'row)])
                      (let ([v (const-value x "data")]
                            [word (make-bytevector (cadr kind))])
-                       (when (or *const-type* (string? v)) (invalid))
+                       (unless (and (eq? (and (nominal? of) of) *const-type*)
+                                    (not (string? v)))
+                         (invalid))
                        ((cddr kind) word 0 v)
                        (add! pos word)))))]
            [else (unsupported)])))))
@@ -8715,7 +8803,7 @@
          ;; Checked records use named fields. Ordinary data also accepts
          ;; positional records. Choose the format once for the whole table.
          [rows (and layout
-                    (or (and *lib* (lib-checked? *lib*))
+                    (or (and *lib* (lib-checked? *lib*)) (sealed-tag layout)
                         (null? values) (clause? (car values) 'row))
                     (row-data layout values))]
          [bv (and (not rows)
@@ -8837,6 +8925,7 @@
                     tag"
                    string))
     (not-for-any! d "the host is not given it")
+    (when (fn? d) (raw-function! d))
     (when (equal? string "memory")
       (schwa-error "\"memory\" is the module's own memory, and nothing \
                     else is exposed by that name"))
@@ -8901,7 +8990,7 @@
 ;; that a name a library gave a type stands for.
 (define (field-word type)
   (let ([d (and (symbol? type) (guard (c [#t #f]) (lookup type)))])
-    (if (and d (talias? d)) (talias-type d) type)))
+    (or (nominal-def d) (if (talias? d) (talias-type d) type))))
 
 (define (memarg-offset n)
   (if (zero? n) '() (list (sym "offset=" n))))
@@ -9286,14 +9375,16 @@
                               field holds a place of one: (@ ~a)"
                              type type))
               (let* ([word (field-word type)]
-                     [kind (or (assq word field-kinds)
+                     [nominal (nominal? word)]
+                     [kind (or (assq (if nominal 'i32 word) field-kinds)
                                (not-a "" type " is not a field's type"
                                       wants-thing '()))]
                      [size (cadr kind)]
-                     [vt (caddr kind)]
+                     [vt (if nominal word (caddr kind))]
                      [load (cadddr kind)]
                      [store (car (cddddr kind))]
                      [at (align-up at size)])
+                (unless (lib-checked? *lib*) (raw-interface! '() word))
                 (field!
                  who self at (at-type word #f) #f
                  (lambda (who self)

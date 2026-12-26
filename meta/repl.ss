@@ -470,7 +470,7 @@
 ;; changes, and what is kept in a buffer stays. Else #f. A function that
 ;; is given again is built again, and a variable begun again.
 (define (as-it-was part before)
-  (and (headed-by? part '(layout alias const signature macro buffer data
+  (and (headed-by? part '(layout alias handle const signature macro buffer data
                                  struct array))
        (not (names-one? (made-of part) before))
        (let ([s (find (lambda (s) (equal? (car s) part)) *sources*)])
@@ -644,6 +644,7 @@
   (let* ([t (form-type form)]
          [result (cond [(memq t '(void never)) #f] [else t])]
          [f (make-fn* '%run '() result (list form) #f #f)])
+    (raw-interface! '() result)
     (when (and (lib-checked? session) (place? result))
       (schwa-error "S4000: operation outside the checked subset"))
     (when (and result

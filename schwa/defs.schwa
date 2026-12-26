@@ -91,6 +91,7 @@
    memory-kept memory-kept-now memory-kept! memory-mark memory-undo!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
+   nominal? nominal-of nominal-def signature-type
    def def-fn def-const def-field def-layout def-macro def-global def-sig
    def-tag def-alias def-table def-elems def-struct def-array def-sigref
    def-accessor def-aside def-memory
@@ -156,7 +157,13 @@
 ;; Whether a type is a reference to a definition: a struct, an array, or
 ;; a signature's functions.
 (func inline (def-ref? [t i32]) -> i32
-  (and (>u t #x1ff) (!= (bit-and t 3) 0)))
+  (and (>u t #x1ff) (one-of (bit-and t 7) 1 2)))
+
+;; Tag 3 is local to the compiler. A checked signature or an opaque
+;; handle is named by its defining declaration, including through an
+;; alias. Only its Wasm representation is shared with an integer.
+(func (nominal? [t i32]) -> i32
+  (and (>u t #x1ff) (= (bit-and t 7) 3)))
 
 (func (ref-type? [t i32]) -> i32
   (or (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
@@ -521,10 +528,11 @@
 
 ;; Returns the type that WebAssembly has for a type of schwa's that is
 ;; one byte there.
-(func inline (wasm-of [t i32]) -> i32
+(func (wasm-of [t i32]) -> i32
   (cond
     [(lanes-type? t) t-v128]
     [(counts? t) (at-word t)]
+    [(nominal? t) t-i32]
     [else t]))
 
 ;; Returns the type of one lane's number, as a function takes or returns
@@ -741,6 +749,7 @@
             (text-str! out (type-name (row-word t i))))
           (text-byte! out #\))
           (text->str c-who out))]
+       [(nominal? t) (atom-str (sure c-atoms) (def.atom (nominal-def t)))]
        ;; a struct or an array by its name; one that can't be none, and
        ;; a signature's functions, as they are written
        [(ref-type? t)
@@ -1944,10 +1953,19 @@
     g))
 
 ;; A signature: a kind of function, for functions that are passed as
-;; values. Its name is a type, an i32, and (name f operand ...) calls a
+;; values. Its name is a type, and (name f operand ...) calls a
 ;; function of the kind by its value. `index` is its type's number in
 ;; the module, once a call through it is linked.
 (def-record sig [params i32] [param-types i32] [result i32])
+
+(func inline (nominal-of [d (@ def)]) -> i32
+  (bit-or (i32 d) 3))
+
+(func inline (nominal-def [t i32]) -> (@ def)
+  ((@ def) (bit-and t -8)))
+
+(func (signature-type [s (@ sig)]) -> i32
+  (if (lib.checked (sure (def.lib s))) (nominal-of s) t-i32))
 
 (func (sig-new [atom i32] [line i32] [params i32] [types i32] [result i32])
   -> (@ sig)
@@ -2230,9 +2248,8 @@
 ;; a type's number above the low eight bits, or a kind's, which is
 ;; below 0.
 (func (written-type [t i32]) -> i32
+  (set! t (wasm-of t))
   (cond
-    [(lanes-type? t) t-v128]
-    [(counts? t) (at-word t)]
     [(<u t #x100) t]
     [(<u t #x200) (bit-or #x64 (shl (- (bit-and t #xff) #x80) 8))]
     [else

@@ -33,7 +33,7 @@
   uninterruptible
   ;; definitions, from func to array
   func expose const buffer data layout sum-layout macro var hook impl
-  signature consts
+  signature handle consts
   host-func tag host-tag alias string-file shared-memory start
   test test-trap table host-table elem elem-aside data-aside memory
   host-memory host-var interruptible shader shader-memory shader-func
@@ -82,7 +82,7 @@
   row volume cube layers depth samples storage compare u32 clips dual
   ;; Contextual in the checked module. No new global reservations.
   checked no-checks slice-prefix slice-len slice-sub slice-at slice-at?
-  each each-view nop unreachable i32.load sealed)
+  each each-view nop unreachable i32.load sealed wrap unwrap)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

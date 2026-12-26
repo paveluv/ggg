@@ -1,0 +1,13 @@
+(module
+  (memory (export "memory") 1)
+  (table 2 funcref)
+  (elem (i32.const 1) func $twice)
+  (data (i32.const 16) "\01\00\00\00")
+  (func $twice (param $x i32) (result i32)
+    (i32.add (local.get $x) (local.get $x)))
+  (func $dispatch (param $f i32) (param $x i32) (result i32)
+    (call_indirect (param i32) (result i32)
+      (local.get $x) (local.get $f)))
+  (func $run (param $x i32) (result i32)
+    (call $dispatch (i32.load (i32.const 16)) (local.get $x)))
+  (export "run" (func $run)))

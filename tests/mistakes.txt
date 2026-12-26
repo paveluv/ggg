@@ -2023,3 +2023,10 @@ line 4: S5001: pixel: unknown field g
 line 4: S5001: pixel: invalid field r
 > a raw module cannot promise private storage
 line 5: S5003: invalid sealed family
+> a handle has one representation
+line 3: S5004: expected (handle name i32)
+> different handles cannot compare
+line 5: f: S5004: nominal values only support equality of one type
+  in (= a b)
+> a handle cannot come from a literal
+line 4: f: S5004: a literal is not texture

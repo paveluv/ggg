@@ -92,7 +92,10 @@
        (parameters! (sig.params s) 0 (sig.param-types s))
        (describe-result! (sig.result s))]
       [(t tagdef) (parameters! (tagdef.params t) 0 (tagdef.param-types t))]
-      [(a alias-def) (attribute! "alias" (type-name (alias-def.type a)))]
+      [(a alias-def)
+       (if (= (alias-def.type a) (nominal-of a))
+           (attribute! "representation" "i32")
+           (attribute! "alias" (type-name (alias-def.type a))))]
       [(l layout-def)
        (attribute! "size" (string-of (int (layout-def.size l))))]
       [(f field)

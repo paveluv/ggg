@@ -4370,3 +4370,14 @@
 (test nullable-sum-extremes
   (check (= (classify-tag highest) 2))
   (check (= (classify-tag none) 3)))
+
+(handle texture-id i32)
+(alias image-id texture-id)
+(func (make-image [n i32]) -> image-id (wrap texture-id n))
+(func (image-number [x texture-id]) -> i32 (unwrap image-id x))
+(test handle-identity
+  (let ([a image-id (make-image -1)] [b (make-image 0)])
+    (check (!= a b))
+    (check (= (image-number a) -1))
+    (set! b a)
+    (check (= a b))))

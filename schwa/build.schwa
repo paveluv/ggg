@@ -138,6 +138,10 @@
                      (string-of "several results are a list, -> ("
                                 (str (short-form first)) " "
                                 (str (short-form (form-car rest))) ")")))))
+      (when (and (not (lib.checked (sure c-lib)))
+                 (one-of (form-atom (form-car form)) w-signature w-host-func
+                         w-host-tag w-tag w-shader-func))
+        (raw-interface! params types result))
       (values (form-car head) params names types result rest))))
 
 ;; (func (name [parameter type] ...) -> type form ...) defines a
@@ -916,6 +920,7 @@
         (when d (hold! (i32 d)))
         (unless (is? fn d)
           (fail-at c-path line "what is in a table here is a function"))
+        (raw-function! (sure-is fn d))
         (i32.store ((@ i32) (+ fns (shl i 2))) (i32 d)))
       (inc! i)
       (set! names (form-cdr names)))
@@ -1064,6 +1069,7 @@
           [g (gvar-new atom line
                        (type-named (if mut (form-car (form-cdr t)) t) line)
                        0)])
+      (no-nominal! (gvar.type g))
       (set! (gvar.mutable g) mut)
       (set! (gvar.module g) (form-str (form-car (form-cdr rest))))
       (set! (gvar.field g) (form-str (form-car (form-cdr (form-cdr rest)))))
@@ -1161,17 +1167,24 @@
                             (i32 (form-car (form-cdr (form-cdr form)))))
                  line)))
 
-;; (alias name type) gives a type another name.
+;; A transparent alias copies a type. A handle names itself, so even
+;; a re-export under another name keeps its original owner.
 (func (define-alias! [form (@? form)] [line i32])
-  (unless (and (= (form-length form) 3)
-               (= (form-kind (form-car (form-cdr form))) kind-symbol))
-    (fail-at c-path line "it is (alias name type)"))
-  (let ([atom (form-atom (form-car (form-cdr form)))])
-    (lib-define! atom
-                 (alias-new atom line
-                            (type-named (form-car (form-cdr (form-cdr form)))
-                                        line))
-                 line)))
+  (let ([handle? (= (form-atom (form-car form)) w-handle)])
+    (unless (and (= (form-length form) 3)
+                 (= (form-kind (form-car (form-cdr form))) kind-symbol)
+                 (or (not handle?)
+                     (= (form-car (form-cdr (form-cdr form)))
+                        (form-symbol (sure c-forms) w-i32))))
+      (observing (when handle? (see-rule "S5004") (see-rejected (i32 form))))
+      (fail-at c-path line (if handle? "S5004: expected (handle name i32)"
+                               "it is (alias name type)")))
+    (let ([atom (form-atom (form-car (form-cdr form)))]
+          [type (form-car (form-cdr (form-cdr form)))]
+          [d (alias-new atom line 0)])
+      (set! (alias-def.type d)
+            (if handle? (nominal-of d) (type-named type line)))
+      (lib-define! atom d line))))
 
 ;; (string-file name "file") names a file's text as a string, the file
 ;; being beside the library's own.
@@ -1227,8 +1240,8 @@
       (lib-define! (form-atom name) t line))))
 
 ;; (signature (name [parameter type] ...) -> type) names a kind of
-;; function, for functions that are passed as values: name is a type,
-;; function values being i32s, and (name f operand ...) calls one.
+;; function. In checked code the declared name stays part of the
+;; type until the call is lowered to a private table index.
 (func (define-signature! [form (@? form)] [line i32])
   (let ([(name params names types result rest) (read-head form line)])
     (when rest
@@ -1286,6 +1299,7 @@
         [type (type-named (form-car rest) line)]
         [init (form-cdr rest)]
         [g (gvar-new atom line type 0)])
+    (no-nominal! type)
     (when init (set! (gvar.first g) (form-car init)))
     (cond
       ;; a reference begins as none, or as what is made of constants as
@@ -1601,7 +1615,7 @@
     ;; fields in layout order. A file uses one spelling per definition.
     (when-is (l layout-def (layout-named (form-car (form-cdr (form-cdr form)))))
       (let ([rows (form-cdr (form-cdr (form-cdr form)))])
-        (when (or (lib.checked (sure c-lib)) (not rows)
+        (when (or (lib.checked (sure c-lib)) (sealed-tag l) (not rows)
                   (headed? (form-car rows) w-row))
           (define-rows! k l form line)
           (lib-define! atom k line)
@@ -1850,8 +1864,12 @@
                                    " is a type of the layout's head, and a "
                                    "field holds a place of one: (@ "
                                    (str (form-name (sure c-forms) type)) ")")))
-             (let ([word (kind-word type)]
+             (let ([t (if (lib.checked (sure c-lib)) (type-of-name type) 0)]
+                   [word (if (nominal? t) w-i32 (kind-word type))]
                    [(size vt load store) (field-kind type word line)])
+               (when (nominal? t)
+                 (set! vt t)
+                 (set! (layout-def.needs (sure l)) 1))
                (set! at (* size (/u (+ at (- size 1)) size)))
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
@@ -2316,6 +2334,7 @@
   (let ([d (lib-ref (sure c-lib)
                     (form-atom (form-car (form-cdr (form-cdr form)))))]
         [name (form-str (form-car (form-cdr form)))])
+    (when-is (f fn d) (raw-function! f))
     (unless d
       (let ([given (form-car (form-cdr (form-cdr form)))]
             [help (meant given wants-given none)])
@@ -2476,7 +2495,7 @@
     [(w-impl) (define-impl! form line)]
     [(w-tag) (define-tag! form line)]
     [(w-host-tag) (define-host-tag! form line)]
-    [(w-alias) (define-alias! form line)]
+    [(w-alias w-handle) (define-alias! form line)]
     [(w-string-file) (define-string-file! form line)]
     [(w-shared-memory) (define-shared-memory! form line)]
     [(w-interruptible) (define-interruptible! form line)]

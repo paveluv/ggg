@@ -42,10 +42,17 @@
       (return (!= (sealed-tag l) none))))
   0)
 
+(func (simple-type? [x (@? form)]) -> i32
+  (when (scalar? x) (return 1))
+  (unless (form-id? x) (return 0))
+  (let ([d (definition x)])
+    (or (is? sig d) (is? alias-def d))))
+
 (func (public? [f (@ fn)]) -> i32
   (for (i 0 (fn.params f))
-    (when (at-type? (^ (+ ((@ i32) (fn.param-types f)) i))) (return 0)))
-  (not (at-type? (fn.result f))))
+    (let ([t (^ (+ ((@ i32) (fn.param-types f)) i))])
+      (when (or (at-type? t) (nominal? t)) (return 0))))
+  (not (or (at-type? (fn.result f)) (nominal? (fn.result f)))))
 
 (func (refuse [form (@? form)] [line i32] [message (@ str)]) -> never
   (observing (see-rule "S4000") (see-rejected (i32 form)))
@@ -53,7 +60,10 @@
 
 (func (checked-definition! [form (@? form)] [line i32])
   (case (form-atom (first form))
-    [(w-macro) (return)]
+    [(w-macro w-handle) (return)]
+    [(w-alias)
+     (when (and (= (form-length form) 3) (simple-type? (third form)))
+       (return))]
     [(w-sum-layout)
      (when (and (>= (form-length form) 3) (at-head (third form) w-sealed))
        (return))]
@@ -74,29 +84,35 @@
                 (is? layout-def (definition (third form))))
        (return))]
     [(w-const)
-     (when (and (= (form-length form) 3) (at-head (third form) w-offset-of))
-       (return))]
+     (when (= (form-length form) 3)
+       (let ([v (third form)])
+         (when (or (at-head v w-offset-of) (at-head v w-function)
+                   (and (at-head v w-wrap) (= (form-length v) 3)
+                        (not (definition (first v)))
+                        (= (form-kind (third v)) kind-int)))
+           (return))))]
     [(w-buffer)
      (unless (and (= (form-length form) 4)
                   (= (form-kind (third (rest form))) kind-int))
        (refuse form line "S4000: checked needs a literal buffer count"))
      (return)]
-    [(w-func)
+    [(w-func w-signature)
      (when (and (rest form) (= (form-kind (second form)) kind-pair))
        (let ([params (rest (second form))] [tail (after form)])
          (while params
            (let ([p (first params)])
              (unless (and (= (form-length p) 2)
-                          (or (scalar? (second p)) (record-type? (second p))))
+                          (or (simple-type? (second p))
+                              (record-type? (second p))))
                (refuse form line
-                        "S4000: expected a scalar or sealed place")))
+                        "S4000: expected a checked value type")))
            (set! params (rest params)))
          (when (and tail (= (first tail) (sym w-->)))
            (unless (and (rest tail)
-                        (or (scalar? (second tail))
+                        (or (simple-type? (second tail))
                             (record-type? (second tail))))
              (refuse form line
-                      "S4000: expected a scalar or sealed place"))
+                      "S4000: expected a checked value type"))
            (set! tail (after tail)))
          (unless (and tail (at-head (first tail) w-any)) (return))))]
     [(w-expose)
@@ -378,7 +394,7 @@
         (let ([name (first b)] [a (second b)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
-            [(and (= len 3) (or (scalar? a) (record-type? a)))
+            [(and (= len 3) (or (simple-type? a) (record-type? a)))
              (set! init (scalar (third b) vars))]
             [(= len 3)
              (unless (and (= (form-length a) 2)
@@ -543,7 +559,7 @@
   (unless (form-id? (first x)) (outside x))
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
     (case op
-      [(w-offset-of) (values x none)]
+      [(w-offset-of w-function) (values x none)]
       [(w-let) (values (bindings x vars) none)]
       [(w-no-checks)
        (let ([scope (remember vars (private "assertion") none)])
@@ -565,10 +581,10 @@
       [(w-slice-at w-slice-at?)
        (values none (lookup-at x vars (= op w-slice-at?)))]
       [(w-if-some) (values (match-element x vars) none)]
-      [(w-case-is w-is?)
+      [(w-case-is w-is? w-wrap w-unwrap)
        ;; These are soft keywords. Never hand a macro unchecked arms.
        (when (or (definition head) (not args)) (outside x))
-       (when (= op w-is?)
+       (unless (= op w-case-is)
          (unless (and (= (form-length x) 3) (form-id? (first args)))
            (outside x))
          (return (values (row head (first args) (scalar (third x) vars))
@@ -586,7 +602,8 @@
          ;; Other fields still require a nonempty, exact named root.
          (when-is (f field d)
            (unless (and (= (form-length args) 1) (!= (field.load f) -1)
-                        (one-of (field.type f) t-i32 t-i64 t-f32 t-f64))
+                        (or (nominal? (field.type f))
+                            (one-of (field.type f) t-i32 t-i64 t-f32 t-f64)))
              (outside x))
            (when (sealed-tag ((@ layout-def) (field.layout f)))
              (check-public! f x)
@@ -615,10 +632,12 @@
                      (one-of op w-begin w-drop w-return w-select w-nop
                              w-unreachable w-i32 w-i64 w-f32 w-f64
                              w-i64-u w-f32-u)
-                     (and (is? fn d) (= (def.lib (sure d)) (base-lib))))
+                     (and (or (is? fn d) (is? sig d))
+                          (= (def.lib (sure d)) (base-lib))))
            (outside x))
          (let ([code (pair head (body args vars 0))])
-           (values (if (and (is? fn d) vars (local.asserted vars))
+           (values (if (and (or (is? fn d) (is? sig d))
+                            vars (local.asserted vars))
                        (note vars w-call x code none 0)
                        (comparison vars x op code))
                    none)))])))

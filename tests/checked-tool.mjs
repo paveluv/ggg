@@ -61,6 +61,7 @@ assert.deepEqual(part.guards.map(g => g.condition),
                  ['start <=u 4096', 'count <=u 4096 - start']);
 
 for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
+                    'wrap', 'unwrap', 'function',
                     'slice-len', '^',
                     'slice-sub', 'slice-at', 'slice-at?', 'if-some']) {
   const [d] = ask(0, 'describe', sum, name);
@@ -85,6 +86,30 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  writeFileSync(file, `(module (${dir.replace('/', ' ')} input) (checked))
+(handle texture i32)
+(alias icon texture)
+(signature (visitor [t texture]) -> i32)
+(func (read [t icon]) -> i32 (unwrap texture t))
+(const cb (function visitor read))
+(func (run [n i32]) -> i32 (visitor cb (wrap texture n)))
+(expose "run" run)`);
+  const [handle] = ask(0, 'describe', file, 'texture');
+  assert.equal(handle.definition.kind, 'handle');
+  assert.equal(handle.representation, 'i32');
+  assert.equal(handle.alias, undefined);
+  assert.equal(ask(0, 'describe', file, 'icon')[0].alias, 'texture');
+  assert.equal(ask(0, 'describe', file, 'read')[0].params[0].type, 'texture');
+  assert.equal(ask(0, 'describe', file, 'cb')[0].signature, 'visitor');
+
+  const wrong = readFileSync(file, 'utf8').replace('(visitor cb ',
+                                                   '(visitor 1 ');
+  writeFileSync(file, wrong);
+  const [forged] = ask(1, 'check', file);
+  assert.equal(forged.code, 'S5004');
+  assert.match(forged.message, /a literal is not visitor/);
+  assert.equal(wrong.slice(...forged.range), '(visitor 1 (wrap texture n))');
+
   // Two separate roots in the same Wasm page. Only one has a guard.
   source(`(each (x a) (inc! s (^ x)))
           (each (y (slice-prefix b n)) (inc! s (^ y)))`);
