@@ -5,9 +5,134 @@ tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
-rows and checked zero initialization (M5A). See the
+rows and checked zero initialization (M5A) and sealed sums (M5B). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M5B. Sealed sums
+
+[Sealed records](schwa-manual/language.md#sealed-sums) ship in
+`77ca84c`. Measurements compare against M5A at `3ce8edd`.
+
+### Construction and dispatch
+
+- [The declaration](schwa/build.schwa) requires a root, a private
+  integer field and every direct subtype exactly once. Existing sum
+  checks reject missing and duplicate cases. The row writer checks
+  tag width and signedness before normalization. The inherited field
+  has a stable position in the prefix, so every row plan can supply
+  its value before checking the remaining fields. Earlier storage,
+  embedding or use of offsets would bypass these rules and prevents
+  sealing. Zero-filled buffers require an unsealed element type.
+- [The checked pass](schwa/checked.schwa) admits sealed places from
+  nonempty tables and internal calls. A place can widen to its base.
+  The bytes are read-only, and host signatures stay scalar. Check
+  each arm under its own lexical bindings, including code a macro
+  wrote. A shadowed match keyword cannot introduce a second unchecked
+  expansion. After type resolution, refuse record address arithmetic
+  and casts, including increments through a local alias.
+- [Dispatch](schwa/expand.schwa) loads the private field directly.
+  Reuse the existing match snapshots and coverage check. Skip the
+  last comparison on a full non-null match. A single exhaustive arm
+  needs no tag load. Computed discriminators keep their evaluation
+  even with a single arm because they can have effects. Both forms
+  now choose a genuinely unused key for `none`. The previous minimum
+  minus one could wrap onto a real tag at the signed i32 extremes.
+- [Sessions](tests/sealed-session.mjs) compare the tag field, prefix
+  slot, kinds and keys. A private session definition keeps the seal
+  available for replay without emitting a runtime function. Retagging
+  rebuilds rows and matches. Incomplete edits roll back, including
+  when a file adds a case used by a separately defined match. The
+  [Chez session](meta/repl.ss) also restores sum metadata on failure.
+- The safety boundary is the closed `(checked)` CPU module and its
+  host contract. The host must leave record storage untouched. Raw
+  modules retain computed sums. Checked code can select a previously
+  constructed row after validating external input. Following stored
+  pointers, checked imports and constructing runtime payloads are
+  outside this step. Nominal types are M5C and `new` belongs to M6.
+
+### Verification
+
+- [The gate](tests/sealed.mjs) compares both function bodies against
+  [independent WAT](tests/reference-sealed.wat). The dispatcher takes
+  28 bytes with one tag load and one comparison. The one-arm test
+  takes seven bytes including the locals count and end, with only a
+  payload load. The tests cover all five integer tag types, nested
+  rows, snapshots, empty and malformed input, and 81 rejections.
+  The decoder checks 36 tag and payload pairs at five lengths and
+  returns an explicit error for unknown tags or invalid data.
+- Chez, two self-builds and the high-memory build agreed. The full
+  compile suite passed with 37 fixtures, 50 shared programs and 13
+  self-host-only programs. Other checks passed 400 meta cases, 144
+  units in each mode, 612 diagnostics and 70 headers. The instrumented
+  compiler matched 98 programs and all 682 results, handled 240
+  malformed inputs and repeated the sealed gate. The language card
+  exercised 121 examples and 366 instructions.
+- The checked file reload fix was verified with both REPL builds,
+  the instrumented compiler, session edits, long runs and forced
+  sweeps. Desktop core matched Chez. Console uses interruptible mode
+  and matched the instrumented compiler.
+- On fixed M5A sources, all 117 modules and 54 shader builds kept
+  identical bytes. On the updated tree 60 of 63 programs kept their
+  bytes. Console (+2,673) and desktop core (+2,518) embed the compiler.
+  Units grew 293 bytes. Tailwind stayed at 63,447 bytes. Its 11 games
+  and 6,178 shots produced the same transcript. All 75 SPIR-V shaders
+  passed `spirv-val`. Tint and Apple's Metal compiler were unavailable.
+
+### Compiler cost
+
+| Measure | M5A | M5B | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 358,790 | 361,174 | +0.66% |
+| REPL bytes | 308,063 | 310,585 | +0.82% |
+| Tool backend bytes | 368,828 | 371,283 | +0.67% |
+| Self-build requests | 1,216,948 | 1,224,801 | +0.65% |
+| Requested bytes | 38,005,741 | 38,234,925 | +0.60% |
+| Peak arena bytes | 39,500,080 | 39,702,280 | +0.51% |
+
+The core added 2,384 bytes, including 2,036 code, 238 data, 102 names
+and eight function declarations. In `meta/` and `schwa/` the net
+change was +370 lines (+497, −127). On fixed M5A compiler input,
+[arena usage](tools/compiler-arena.mjs) increased by one request and
+490 bytes with the same peak. Tailwind's peak stayed at 8,235,080.
+
+[Fresh builds](tools/compiler-growth.mjs) used Node 26.14.0 on CPU 3
+of a Threadripper PRO 9965WX. Each run had 61 alternating pairs after
+three warmups, including startup and output. Each compiler built its
+own tree. Other tests used separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 141.98 → 142.12 | +0.10% | +0.28% | 192.00 → 193.71 |
+| Tailwind | 59.26 → 59.09 | −0.28% | −0.56% | 61.77 → 61.62 |
+| Tiny | 22.86 → 22.60 | −1.14% | −1.65% | 24.29 → 24.63 |
+
+The repeat self-build median was 148.79 → 149.21 ms and p95 was
+153.50 → 156.62. In 31 pairs, nested calls took 57.61 → 57.79 ms,
+wide calls 25.78 → 26.17 ms. Output sizes stayed at 1,976 and 531
+bytes. Chez took 752.92 → 764.47 ms over 15 pairs. Warm session edits
+took 17.23 → 17.76 and 17.41 → 18.05 microseconds in 101 paired
+batches of 50 after 20 warmups on CPU 4. Tail times varied.
+
+Temporary clock probes used 61 alternating pairs after five warmups
+on CPU 8 with `--no-liftoff`, fresh instances in one process and
+byte comparisons against ordinary output. Neither compiler source
+tree uses `(checked)` bodies. Phase medians need not sum to the total.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M5A |
+|---|---:|---:|
+| Setup, files and definitions | 6.38 → 6.33 | 6.39 → 6.38 |
+| Reading forms | 8.43 → 8.64 | 8.37 → 8.44 |
+| Expansion and typing | 28.04 → 28.44 | 27.92 → 27.72 |
+| Link and trim outside expansion | 9.56 → 9.76 | 8.47 → 8.46 |
+| Encoding | 5.35 → 5.69 | 3.97 → 3.92 |
+| Checking remaining definitions | 2.62 → 2.64 | 2.50 → 2.48 |
+| Whole interval | 60.69 → 61.55 | 57.76 → 57.38 |
+
+**Decision.** Keep M5B. Since M0 the core grew 15,994 bytes (+4.63%).
+Fresh self-build medians increased 3.05% and 2.52%. The 5% size
+review point is 1,265 bytes away. Profile M5C against both baselines
+if it crosses that point or repeats a 10% time increase.
 
 ## M5A. Static rows and zero initialization
 

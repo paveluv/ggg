@@ -55,8 +55,9 @@ in order. The sum wraps like `i32.add`. See
   supplies one read-only element. `(^ p)` reads its `i32` value.
   The loop index is private. An empty view skips the body.
 
-The header must contain only `(checked)`. Functions take scalar
-parameters and return a scalar or no value. The scalar types are
+The header must contain only `(checked)`. Exposed functions take scalar
+parameters and return a scalar or no value. Internal functions can also
+pass and return [sealed records](#sealed-sums). The scalar types are
 `i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
 `let`, `begin`, `if`, `select`, `return`, `drop` and scalar local updates.
 Expression macros must expand into supported forms. The compiler checks
@@ -73,7 +74,9 @@ the access. This guarantee covers CPU reads only. Programs can still
 trap, exhaust resources, loop forever or compute a wrong answer.
 
 Checked modules also accept [static records](#static-rows-and-field-offsets).
-The host must preserve their construction invariants between calls.
+The host must leave record bytes untouched between calls, including
+private tags. The exported Wasm memory gives a host the power to break
+this contract.
 
 ### Subviews and indexed reads
 
@@ -290,10 +293,11 @@ only as a record initializer. Elsewhere it remains an ordinary name.
 ```
 
 **Checked modules.** A checked module accepts the definitions above.
-`(edge.weight edges)` reads 7. A scalar read requires a named, nonempty
-buffer or table of the field's exact layout. It selects the first
-record. Address arithmetic, writing a field and following a stored
-place are outside the checked subset. Only `i32` buffers supply views.
+`(edge.weight edges)` reads 7. For an unsealed layout, a scalar field
+read requires a named, nonempty buffer or table of the field's exact
+layout. It selects the first record. Address arithmetic, writing a
+field and following a stored place are outside the checked subset.
+Only `i32` buffers supply views.
 Checked `const` accepts `offset-of`. Checked buffer counts and field
 counts must be integer literals.
 
@@ -307,6 +311,70 @@ declare a nullable field if absence really is valid.
 A malformed row or invalid field offset gives `S5001`. The
 [tool](tools.md#checking-a-prefix) points to the offending initializer
 and relates it to the layout declaration. This includes unused tables.
+
+### Sealed sums
+
+Use a sealed sum when a record belongs to exactly one of a fixed set
+of layouts. The compiler owns the tag. Declare the layouts and seal
+them before using their storage, embedding them or taking offsets.
+
+```scheme
+(module (examples sealed) (checked))
+(layout expr [kind i32])
+(layout number (sub expr) [value i32])
+(layout argument (sub expr) [index i32])
+(sum-layout (expr e) (sealed expr.kind) [1 number] [2 argument])
+
+(data literal number (row [value 42]))
+(data pos argument (row [index 7]))
+
+(func (evaluate [e (@ expr)]) -> i32
+  (case-is e
+    [(n number) (number.value n)]
+    [(a argument) (+ 100 (argument.index a))]))
+
+(func (pick [n i32]) -> i32 (evaluate (if n literal pos)))
+(expose "pick" pick)
+```
+
+`(pick 1)` gives 42 and `(pick 0)` gives 107. Each row occupies eight
+bytes. The compiler writes the declared tag at its field offset. There
+is no hidden tag or initialization routine.
+
+- Seal a root layout in its own checked module. Name a scalar `i8`,
+  `u8`, `i16`, `u16` or `i32` field on that root. List every direct
+  subtype once, each with one distinct integer literal that fits.
+  Even `-1` and `#xffffffff` name the same `i32` tag. A kind has no
+  further subtypes.
+- Construct a concrete kind with `row`, including in an embedded
+  record. Leave out the tag. Both `expr.kind` and `number.kind` are
+  private, including for `offset-of` and `place-of`. A sealed base
+  has no rows of its own. A sealed record always needs construction,
+  even when one of its tags is zero.
+- A nonempty table supplies its first record. An internal function
+  can accept a kind as a read-only base, since its fields form an
+  identical prefix. A local such as `[x (@ expr) literal]` can also
+  hold either kind. Reassigning it leaves earlier matches unchanged.
+  A slot of type `(@ number)` still requires a number. No address
+  cast, record stepping, field update or raw store is available.
+- Use `(is? number e)` for a test. Use `case-is` for a read-only
+  snapshot in each arm. Cover every kind or supply an `else`. A
+  complete match on `(@ expr)` skips the last comparison. With
+  `(@? expr)`, add `[else -1]` for `none` or use `if-some` first.
+  In a session, edit the seal and any affected exhaustive matches
+  together in a single `begin` or file load.
+
+**External data.** Read tag and payload through a bounded view with
+`slice-at?`. Reject missing words, unknown tags and invalid payloads.
+Check indices against their target tables. Return a private row only
+after validation. The [decoder example](../tests/sealed.mjs) accepts
+two exact pairs and returns `-1` otherwise. It never treats bytes in a
+caller buffer as a record, so changing those bytes cannot change an
+earlier result. General runtime construction is still future work.
+
+Ordinary modules retain the
+[computed discriminator](places.md#records-of-several-kinds).
+Their authors maintain the tag and storage invariants themselves.
 
 ### Other definitions
 

@@ -181,6 +181,12 @@ row. `S5002` marks a checked buffer that cannot start zeroed. When
 there is a layout, `related` identifies its definition, including in
 another file. `describe` also accepts `offset-of`.
 
+For [sealed sums](language.md#sealed-sums), `S5003` reports an invalid
+seal, an unrepresentable tag or access to a private tag. Check the root
+field, direct subtypes and tag numbers. Put the declaration before
+storage and offset queries. Use `case-is` to read a variant. Supplying
+its tag in a row gives `S5001`. A zeroed buffer gives `S5002`.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The

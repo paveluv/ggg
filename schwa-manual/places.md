@@ -249,6 +249,10 @@ For a cursor that changes, test the current value on each turn. The
 
 ## Records of several kinds
 
+A checked module uses [sealed sums](language.md#sealed-sums). The
+compiler sets a private tag on each concrete row. The following rules
+describe ordinary modules with a computed discriminator.
+
 - **A layout may be one of several, a sum.** Where records of
   several layouts are told apart by a number, say it once:
   `(sum-layout (def d) (def.kind d) [def-fn fn] ...)`. The expression
