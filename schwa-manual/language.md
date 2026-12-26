@@ -72,6 +72,9 @@ load stays inside its own initialized buffer or execution stops before
 the access. This guarantee covers CPU reads only. Programs can still
 trap, exhaust resources, loop forever or compute a wrong answer.
 
+Checked modules also accept [static records](#static-rows-and-field-offsets).
+The host must preserve their construction invariants between calls.
+
 ### Subviews and indexed reads
 
 The [slice example](../examples/slices.schwa) defines these functions
@@ -246,6 +249,66 @@ perform the checked lookup before entering the assertion.
   something calls it.)
 
 ## Definitions
+
+### Static rows and field offsets
+
+A layout can be the element type of `data`. Each `row` gives all its
+fields once. The compiler evaluates initializers in source order and
+puts the results at the field offsets, with zero bytes in the gaps
+and at the end of a padded record. There are no startup stores.
+
+```scheme
+(layout point [x i32] [y i32])
+(data corners point
+  (row [x 0] [y 0])
+  (row [y 10] [x 20]))
+(const y-byte (offset-of point.y))
+```
+
+Here `y-byte` is 4. The table takes 16 bytes. Its four `i32` values
+are 0, 0, 20 and 10. In an ordinary module `(point.x (+ corners 1))`
+reads 20. `offset-of` takes a field name and gives a byte offset at
+build time. It needs no record or address. `row` has this meaning
+only as a record initializer. Elsewhere it remains an ordinary name.
+
+- Use `u8`, `i8`, `u16`, `i16`, `i32`, `i64`, `f32` or `f64` fields.
+  Each value must be known at build time and fit the scalar data rules.
+  A negative byte belongs in `i8`. A `u8` must be between 0 and 255.
+- Supply inherited fields under their short names. Supply an embedded
+  record as another row, for example `[p (row [x 2] [y 3])]`.
+  Row data requires a fixed layout of positive size. Counted fields,
+  vector fields and layouts with type parameters cannot be initialized
+  by rows yet.
+- A place field accepts the name of an earlier nonempty buffer or data
+  table with the exact element type. A nullable field also accepts
+  `none`. Specify it even when the value is `none`. Neither a numeric
+  address nor a cast can initialize a place field.
+
+```scheme
+(layout edge [from (@ point)] [next (@? edge)] [weight u8])
+(data edges edge (row [weight 7] [from corners] [next none]))
+```
+
+**Checked modules.** A checked module accepts the definitions above.
+`(edge.weight edges)` reads 7. A scalar read requires a named, nonempty
+buffer or table of the field's exact layout. It selects the first
+record. Address arithmetic, writing a field and following a stored
+place are outside the checked subset. Only `i32` buffers supply views.
+Checked `const` accepts `offset-of`. Checked buffer counts and field
+counts must be integer literals.
+
+A checked `buffer` is valid only when all its elements can start out
+zero. Numbers and nullable places allow zero. Check inherited fields,
+embedded records and array elements recursively. A required place
+needs a real target. For example `(buffer links edge 8)` fails with
+`S5002` because `edge.from` is required. Use complete `data` rows or
+declare a nullable field if absence really is valid.
+
+A malformed row or invalid field offset gives `S5001`. The
+[tool](tools.md#checking-a-prefix) points to the offending initializer
+and relates it to the layout declaration. This includes unused tables.
+
+### Other definitions
 
 ```scheme
 (const most 4096)                       ; known as the module is built

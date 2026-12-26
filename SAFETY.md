@@ -2259,7 +2259,9 @@ bytes where it uses a library that was mended. An append to a vector takes
 
 This table records the prototype's decisions about `schwa-review/DESIGN.md`.
 For the later implementation of logical binding identities and read-only
-match names, see [M1](SCHWA-CHANGES.md).
+match names, see [M1](SCHWA-CHANGES.md). The later
+[static row rules](schwa-manual/language.md#static-rows-and-field-offsets)
+cover `offset-of` and zero initialization in checked modules.
 
 | Its idea | Here |
 | --- | --- |

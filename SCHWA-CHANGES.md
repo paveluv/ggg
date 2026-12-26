@@ -4,9 +4,143 @@ Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
-read-only slices and guard assertions (M4). See the
+read-only slices and guard assertions (M4), followed by fixed static
+rows and checked zero initialization (M5A). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M5A. Static rows and zero initialization
+
+[Static rows](schwa-manual/language.md#static-rows-and-field-offsets)
+ship in `56a940f`. The baseline is `e8de433`. M5B sealed sums, M5C
+nominal types and the M6 dynamic constructor remain separate work.
+
+### Construction
+
+- [The field plan](schwa/build.schwa) resolves names in the layout's
+  library, visits each initializer once in source order, rejects a
+  duplicate immediately and checks for missing fields in declaration
+  order. Embedded records have their own completeness check. Planning
+  precedes allocation of the output bytes, so a huge unsupported array
+  can be rejected without allocating it. The compiler checks the
+  product of row count and stride before multiplying.
+- The static consumer shares [scalar writers](schwa/expand.schwa)
+  with scalar `data`. An accepted place names a nonempty allocation
+  of the right element type, or is `none` in a nullable field.
+  Initializers run even for unused rows. Only address placement waits.
+  M6 can reuse the field resolution and order. It still needs lifetime
+  checks, single evaluation of runtime operands and delayed publication.
+- The self-hosted compiler computes zero validity as each layout is
+  declared. [Chez](meta/schwa.ss) walks the field types with a visited
+  set. Both follow embedded records and array elements, stopping at
+  a stored place. A checked buffer with a required place fails with
+  `S5002`. An ordinary low-level buffer keeps its earlier semantics.
+- [Checked reads](schwa/checked.schwa) allow a scalar field on the
+  first record of a nonempty named root. A local shadow, a fabricated
+  address or a layout mismatch cannot supply it. These reads emit
+  the same bodies as ordinary field reads. Only `i32` buffers enter
+  the M4 view machinery.
+- [Sessions](tests/rows-session.mjs) track field dependencies and
+  element type changes even when sizes and bytes agree. Removing a
+  field invalidates its offsets. A rejected edit restores the earlier
+  layout. [Tool tests](tests/rows-tool.mjs) check exact byte spans for
+  row failures and the related layout in another file.
+
+### Migrations and verification
+
+[Tailwind](games/tailwind/kinds.schwa) uses one definition for the
+kind numbers and their rows. The old startup call and six field stores
+per kind are gone. The module shrank **63,896 → 63,447 bytes** (−449).
+The laid-out memory stayed at 1,502,960 bytes.
+
+- [The isolated table](tests/rows-tailwind.mjs) matched all 360 bytes,
+  90 field reads and 14 kind and callback identities, including a
+  zero row at index zero. In the complete game the slots moved from
+  9–22 to 1–14 because function values are now taken earlier. Each of
+  the 14 changed bytes belonged to a slot. Every callback still names
+  the same function. The normal flight and all three zone tests
+  matched the baseline transcript across 11 games and 6,178 shots.
+- [Arcade](ggg/arcade.schwa) now computes an index with `offset-of`
+  divided by `size-of f32`. This retires an address cast, a field
+  access on a fictitious record and a subtraction. Fireflies kept
+  exactly the same Wasm bytes.
+- [Row tests](tests/rows.mjs) compare with independent bytes, including
+  padding, signed and unsigned limits, nested and inherited fields,
+  and static references. Reversed function slots test evaluation
+  order. Both compilers refused 43 bad constructions and accesses.
+  The memory-checked compiler repeated the row and Tailwind suites.
+- Chez, two self-builds and the high-memory build agreed. The suite
+  passed 400 meta checks and 143 units in each mode. Both compilers
+  agreed on 611 diagnostics and 70 headers. The instrumented compiler
+  matched 98 modules and all 681 results, and handled 240 malformed
+  inputs. Expansion budgets, cancellation, M4 WAT controls, long
+  sessions and forced sweeps passed. The language card exercised
+  119 examples and 366 instructions. All 75 SPIR-V shaders passed
+  `spirv-val`. Tint and Apple's Metal compiler were unavailable.
+- With identical pre-M5 inputs, both compilers agreed byte for byte
+  on 13 benchmarks, 37 fixtures, 63 programs, two examples, the
+  compiler and REPL, plus 54 shader-target builds. The program set
+  contains 50 common programs and 13 self-host-only ones. On their
+  own trees, 59 of 63 kept their bytes. In addition to Tailwind,
+  the changed programs were units (+412), console (+3,065) and
+  desktop core (+2,794). The latter two embed the compiler.
+
+### Compiler cost
+
+| Measure | Before | M5A | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 356,057 | 358,790 | +0.77% |
+| REPL bytes | 305,264 | 308,063 | +0.92% |
+| Tool backend bytes | 365,873 | 368,828 | +0.81% |
+| Self-build requests | 1,208,509 | 1,216,948 | +0.70% |
+| Requested bytes | 37,245,824 | 38,005,741 | +2.04% |
+| Peak arena bytes | 38,640,296 | 39,500,080 | +2.23% |
+
+The compiler added 2,733 bytes, including 2,225 code, 386 data,
+114 names and eight function declarations. Under `meta/` and `schwa/`
+the net increase was 405 lines (+486, −81). On the fixed M4 compiler
+input [peak arena use](tools/compiler-arena.mjs) stayed at 38,640,296
+bytes. Tailwind's peak fell from 8,267,864 to 8,235,080 on its new
+sources.
+
+[Fresh builds](tools/compiler-growth.mjs) used 61 alternating pairs
+after three warmups on CPU 3 of a Threadripper PRO 9965WX, with Node
+26.14.0. Each compiler built its own tree, including startup and
+output. Other jobs used separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 135.78 → 136.63 | +0.63% | +0.21% | 142.74 → 141.13 |
+| Tailwind | 55.99 → 55.97 | −0.05% | −0.39% | 57.63 → 57.81 |
+| Tiny | 19.58 → 19.53 | −0.28% | −1.78% | 21.63 → 21.06 |
+
+The second self-build run took 135.83 → 136.12 ms (p95 138.26 →
+138.51). In 31 pairs, nested calls took 53.60 → 53.68 ms with
+p95 55.96 → 60.97. Wide calls took 23.84 → 24.08 ms. Both modules
+kept their bytes. The Chez bootstrap took 715.26 → 712.34 ms over
+15 pairs. Warm edits took 16.97 → 17.59 and 16.00 → 16.11 microseconds
+in 101 paired batches of 50 after 20 warmups on CPU 4. Small changes
+and tail times varied between runs.
+
+Temporary clock probes used 61 alternating pairs after five warmups
+on CPU 8 with `--no-liftoff`, one process and fresh Wasm instances.
+The interval covers `build-file` through `check-rest!`. Each build
+matched its ordinary output. The compiler has no checked bodies.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M4 |
+|---|---:|---:|
+| Setup, files and definitions | 6.21 → 6.24 | 6.23 → 6.23 |
+| Reading forms | 8.25 → 8.36 | 8.35 → 8.25 |
+| Expansion and typing | 27.21 → 27.15 | 27.39 → 27.12 |
+| Link and trim outside expansion | 8.19 → 8.46 | 8.35 → 8.39 |
+| Encoding | 3.66 → 3.57 | 3.88 → 3.80 |
+| Checking remaining definitions | 2.47 → 2.43 | 2.48 → 2.44 |
+| Whole interval | 56.10 → 56.20 | 56.71 → 56.34 |
+
+**Decision.** Keep M5A. Since M0 (`acb3890`) the core has grown
+13,610 bytes (+3.94%) and fresh self-build medians rose 1.62% and
+1.91%. The 5% size review point is 3,649 bytes away. Profile again
+during M5B if that point or the 10% time threshold is crossed.
 
 ## Before M5. Expansion allocations
 

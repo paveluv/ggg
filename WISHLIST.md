@@ -134,22 +134,6 @@ Considered, and nothing chosen:
   come after it.
 - A macro, as today.
 
-## How far into a record a field is
-
-A field's place in its record, as a number: C's `offsetof`. One case,
-`ggg/arcade.schwa:60`, `arcade-set!`, which says which of a sound's
-numbers a field is. It asked `(place-of (arcade.<field> 0))`, of a
-record at address 0, which strict code refuses: a number is no place.
-It asks now of a record that is nowhere, said by a cast, and takes the
-difference:
-
-```scheme
-(- ((@ f32) (place-of (arcade.<field> ((@ arcade) 16)))) ((@ f32) 16))
-```
-
-That is known as the module is built and costs nothing, but it reads
-as a trick. `(offset-of arcade.pitch)` would say it.
-
 ## Names for kinds of i32
 
 A buffer, a texture, a shader, an address of a record and a
@@ -231,8 +215,9 @@ Considered, and nothing chosen:
   a field as `(@? T)`, with a `sure` where it is read.
 - The checks of "A build that checks", above: a read of a field of
   `(@ T)` that finds none there traps, in a build that asks for it.
-- The module's own data is so already: a record of `(data name layout
-  (value ...) ...)` is given a value for each field, or refused.
+- [Static rows](schwa-manual/language.md#static-rows-and-field-offsets)
+  now check every field of a record in `data`. Dynamic allocation
+  still needs a way to check a record before publishing its place.
 
 ## Constants in any order
 
@@ -356,6 +341,16 @@ Where, as of 2026-12-03: the rule is in words alone, at the head of
 
 Considered: nothing yet. The compiler already follows what a shader's
 functions reach.
+
+## String literals in static rows
+
+[Static rows](schwa-manual/language.md#static-rows-and-field-offsets)
+let a table give a name and type to each field. A place initializer
+still needs a named buffer or table, or `none` when allowed.
+`apps/demos.schwa` has two strings and three numbers per entry. It
+stores them all as `i32` and casts the strings on the way out.
+Accepting a string literal in a field of type `(@ str)`, as in
+`(data names (@ str) "one" "two")`, would remove those casts.
 
 ## A list read by its shape
 

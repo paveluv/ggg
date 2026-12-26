@@ -175,6 +175,12 @@ inside `no-checks`. When another view has a proof for the same index,
 `repairs` describes how to skip missing pairs or keep the original
 failure behavior. These differ on short inputs, so `edits` is empty.
 
+For [static rows](language.md#static-rows-and-field-offsets), `S5001`
+marks an invalid field or row. A missing field points at the entire
+row. `S5002` marks a checked buffer that cannot start zeroed. When
+there is a layout, `related` identifies its definition, including in
+another file. `describe` also accepts `offset-of`.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
