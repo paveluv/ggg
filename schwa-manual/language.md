@@ -171,18 +171,21 @@ not. There are no implicit conversions between variables: `(f32 n)`,
 
 - Operands are worked out in the order written, each once: `(min a
   (local.tee a 9))` is of `a` as it was.
-- A choice between literals takes the type of what it stands beside:
-  `(>= n64 (if far 32 64))`, `(* (if soft 0.5 1.0) x64)`, or that is
-  wanted of it, through operators too: `(sqrt-f64 (/ (if c 36.0 23.0)
-  20.0))`. So an if's second branch takes the first's, `(if sun (f64 1)
-  (if area 2 4))`, and a cond's clauses the first's. Nothing else is
-  guessed: `(i64 ...)` says. A variable of a `let` is not such a choice:
-  `[turn (* 4.0 pi)]` is an `f32`, and beside an `f64` it is refused,
-  with its name and the line of its `let`. Say `[turn f64 (* 4.0 pi)]`.
+- Both arms of `if` and all clauses of `case` see the same expected
+  type. In `(>= n64 (if far 32 64))` both numbers take `n64`'s type.
+  Without a context, `(if sun 1 (f64 2))` and `(if (not sun) (f64 2) 1)`
+  both give an `f64`. A literal must fit its peer. Two concrete numeric
+  types must agree. A branch that always jumps contributes no type.
+- A choice of just literals defaults at that choice. When nesting
+  choices, give the whole expression a type if needed, as in
+  `(let ([x f64 (if sun (f64 1) (if area 2 4))]) x)`. The first arm
+  cannot set the type of a choice inside the second.
 - Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole
   number, so an `i32` place refuses it, and so does a place moved by
   it. `(i32 (/ 7 2))` is 3, as `(i32 x)` of a float is, and as `/` of
-  two `i32`s is as the code runs: toward 0.
+  two `i32`s is as the code runs: toward 0. Thus `(* 2 (/ 7 2))` gives
+  7 and `(* 2 (/ (i32 7) 2))` gives 6. Type an operand to choose machine
+  division. Casting the final product leaves the division unchanged.
 - A number from 2^31 up fits an `i32` as its bits, a mask or a color.
   An operator that takes a sign (`< <= > >= / rem shr min max`) refuses
   it beside an `i32`, where it would be a negative number: `<u`, `/u`,
@@ -321,36 +324,75 @@ outside memory, `(unreachable)`) is not caught.
 
 ## Constants and macros
 
-Anything made of numbers alone is worked out as the module is built: `(/
-pi 2)` (`pi` is of `ggg/math`), a buffer's size, a `case`'s keys. An
-`if`, `case` or `br_if` whose test is known is the branch it takes, and
-the other is not even checked: that is how code is chosen at build time.
-Nor is what comes after a number that settles an `and` (a 0) or an `or`
-(any other).
+### Selecting source
 
-So is an operator of two constants of a type, `(+ (i32 2) (i32 3))` or
-`(* (f32x4 1.0 2.0 3.0 4.0) (f32x4 0.5))`: it is the constant that its
-instruction would leave, an f32's as an f32 does, a vector's lane by
-lane (`+ - * /` of lanes of 32 or 64 bits, and the operators on bits).
-Not where the instruction would trap, `(/ (i32 1) (i32 0))`, nor where
-a NaN is in it: those are left to the engine. And a number given to an
-inline function is such a constant in its body, up to where the body
-sets that parameter: `(smooth x 0.25 0.75)` has `(- high low)` as 0.5,
-and an `if` or `case` of the parameter is the branch that it takes.
-Not where the module must know a number (`unroll`, `static-assert`, a
-case's keys): an inline function's body is checked alone too, where
-it is given none. Nor what a call leaves: `(+ (f 2) 1)` is an add
-though `f` returns its parameter.
+Ordinary `if` and `case` check every arm for names, types and permitted
+operations. This holds even for `(if 1 42 (missing))`, which fails on
+`missing`. A `br_if` must name a surrounding label even if its test is
+zero. The operands of `and` and `or` are all checked, and at run time
+they still stop at the first answer. This applies in every module,
+library and session.
+
+When the compiler knows the answer it can erase code. An erased arm
+contributes no instructions, calls, function table entries or static
+storage. Its assignments and jumps cannot change what is known about a
+place in the code that runs.
+
+Use static selection when only one piece of source should be checked.
+
+```scheme
+(static-if 1 42 (missing))               ; just 42
+(static-if (shading?) (shader-sin x) (sin-turned x 0))
+(static-when (built-for? checks) (verify x) (verify y))
+(static-case width [(4) (four x)] [(8) (eight x)] [else (fallback x)])
+(block out (static-br_if out (read-x) enabled))
+```
+
+`static-if` and `static-case` expand only the selected arm. Every arm
+must still be readable and balanced. `static-when` is the prelude's
+short form for `(static-if test (then body ...))`. Use `static-if` to
+stop a recursive macro that counts down a literal.
+
+`static-br_if` checks and evaluates its carried values once, left to
+right, on either path. On true it jumps to the named label. On false
+it leaves the values and needs no such label. For example,
+`(static-br_if absent 42 0)` gives 42.
+
+Static tests and keys require a whole number known at build time. Use
+numeric literals, numeric `const` values, constant arithmetic, scalar
+casts, `size-of`, `type-is?` and target queries. A type query can inspect
+a runtime variable without running its expression. A local's value, a
+call, a storage address or a number known only because a function was
+inlined cannot select source. Such a test gives `S3001`. Pass a literal
+through a macro or keep both arms valid and use an ordinary `if`.
+
+### Folding constants
+
+The compiler works out arithmetic on numbers alone, such as `(/ pi 2)`
+(`pi` is from `ggg/math`). It also folds operations on typed constants,
+such as `(+ (i32 2) (i32 3))` or
+`(* (f32x4 1.0 2.0 3.0 4.0) (f32x4 0.5))`. It uses the instruction's
+precision and works lane by lane on vectors (`+ - * /` on lanes of 32
+or 64 bits, and bitwise operations). It leaves operations that could
+trap, such as `(/ (i32 1) (i32 0))`, and those involving NaN to the
+engine.
+
+A number given to an inline function can be folded until the function
+sets the parameter. For example, `(smooth x 0.25 0.75)` has `(- high low)`
+as 0.5. The compiler checks the function on its own too, so a parameter
+cannot supply a required constant for `unroll`, `static-assert` or a
+case's keys. The compiler also keeps the addition in `(+ (f 2) 1)` even
+if `f` returns its parameter.
 
 ```scheme
 (static-assert (= (size-of rec) 32) "a record is 32 bytes")
-(if (shared-memory?) (lock! at) (nop))  ; also (interruptible?), (shading?)
-(when (built-for? spirv) (spirv-target!))    ; wasm, wgsl, spirv, msl,
-                                        ; checks
+(static-if (shared-memory?) (lock! at) (nop))
+(static-when (built-for? spirv) (spirv-target!))  ; wasm, wgsl, spirv, msl
 (type-is? x i64)                        ; a form's type, known then
 (unroll (k 0 4) (set! s (+ s (lane v k))))   ; written out four times
 ```
 
+Other queries are `(interruptible?)` and `(shading?)`.
 `(built-for? checks)` is true in a build with checks
 ([tools.md](tools.md)) and false in every other. A library may put tests
 of its own behind it, in a macro too, and other builds have nothing of
@@ -373,8 +415,8 @@ them. It is asked in a function's code only.
 - `body-<field>s` in a template is a name made of what `field` took; so
   is `"the <field>"` in a string. A macro used among definitions writes
   definitions, `export` among them.
-- A macro may use itself, and ends by a rule that fits or a known
-  `if`. It can't run code. See [expansion limits](#expansion-limits).
+- A macro may use itself, and ends by a rule that fits or a
+  `static-if`. It can't run code. See [expansion limits](#expansion-limits).
 
 Use a macro to name a place, to take forms that aren't values, to write
 definitions. For a helper of values use `func inline`: typed, each

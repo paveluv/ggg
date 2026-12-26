@@ -193,7 +193,7 @@ functions. Values: `shader-position`, `shader-front-facing`,
 `dot2/3/4`, `cross3`, `length2/3/4`, `unit2/3/4`, `distance2/3`,
 `reflect2/3`, `mix2/3/4`, and `sin`, `cos`, `asin`, `acos`, `atan2`,
 `ln`, `log2`, `log10`, `exp`, `pow` of `ggg/math`. Write your own twin
-with `(if (shading?) (shader-x ...) (cpu ...))`.
+with `(static-if (shading?) (shader-x ...) (cpu ...))`.
 
 A session reads a function that uses a shader's memory, and what that
 function calls, as a shader would, with `(shading?)` true. So such a

@@ -2,9 +2,111 @@
 
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
-evaluation and bounded expansion (M2), and local presence proofs
-(M3A). See the [language guide](schwa-manual/language.md) and
+evaluation and bounded expansion (M2), local presence proofs (M3A),
+and explicit source selection (M3B). See the
+[language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M3B. Source selection and branch checking
+
+Commit `c1a7bae` makes ordinary branch checking universal. No header
+enables or disables it. The `(checked)` spelling is reserved for M4.
+The [language guide](schwa-manual/language.md#selecting-source) gives
+the source rules and migration examples.
+
+- `if`, `case`, `and` and `or` check source that a constant would have
+  hidden. `br_if` resolves a label even for a false test. Short-circuit
+  evaluation and constant folding still remove code at build time.
+- `static-if` and `static-case` expand only the chosen arm. A false
+  `static-br_if` skips label lookup and returns its carried values.
+  Both outcomes check and evaluate the values in order. `static-when`
+  is a prelude macro for a group of statements.
+- `S3001` rejects runtime values in static decisions, including inline
+  parameters and addresses, even after layout. A type query examines a
+  form in isolation. Target queries allow CPU, shader, threading and
+  instrumentation code to be selected explicitly.
+- All arms see the same expected type. At the join a literal can fit a
+  typed peer on either side. The old rule that passed the first arm's
+  type down into the second is gone. An inner choice of two literals
+  can need an annotation. A value choice keeps its joined type even
+  when its selected arm jumps. A statement that must jump still has
+  no continuation, as in `(while 1 ...)`.
+- An erased arm costs expansion work and can report errors. Its
+  temporary locals, references, jumps, proof uses, writes, function
+  table entries and static layout do not reach the program. Layout
+  rollback nests inside an existing session transaction.
+
+### Verification
+
+- The [selection suite](tests/selection.mjs) runs the same inputs on
+  both compilers. It compares entire binaries to hand-erased controls
+  and executes the results for order, type symmetry and literal versus
+  machine division. It also runs with the memory-checked compiler.
+- The compiler built with the earlier prelude rebuilt the final
+  compiler byte for byte. Both self-builds matched Chez, including the
+  separate high-memory check. The suite passed 37 fixtures, 50 common
+  programs and 13 self-host-only programs. All 400 meta checks, 142
+  unit tests in both modes, 22 expansion cases and cancellation passed.
+- Both compilers agreed on 603 diagnostic cases. All 70 header tests
+  passed. The memory-checked compiler matched 98 modules and all 673
+  diagnostic and header cases, and handled 240 malformed inputs.
+- [Session tests](tests/again.schwa) exercise a failed ordinary edit,
+  a failed static edit and a changed static key. Both sessions kept
+  the earlier definition after failure and rebuilt it after the key
+  changed. Reloads, threaded sessions and forced sweeps passed.
+- All 13 benchmark modules and 37 fixtures kept their M3A bytes. Of 63
+  other programs, 59 matched. Console (+2,744 bytes) and desktop core
+  (+2,473) include compiler code. The unit suite (+357) added tests,
+  and a simpler assertion reduced the heap checks by 9 bytes.
+- Combined WGSL and SPIR-V builds of Starlings and Tailwind matched
+  M3A byte for byte. All 75 SPIR-V shaders passed `spirv-val`. The MSL
+  output checks, 92 shader cases, flock, sky and flight clock passed.
+  Metal and Tint were unavailable.
+
+### Compiler growth
+
+Against `c46dc33` the compiler grew from **351,793 to 354,605 bytes**
+(+2,812 bytes, +0.80%). The REPL grew from 301,628 to 304,103 bytes.
+Changes to `meta/` and `schwa/` added 538 lines and removed 202,
+a net **+336 lines**.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 169.77 → 166.81 | −1.74% | +0.58% | 234.15 → 240.97 |
+| Tailwind | 61.20 → 61.97 | +1.27% | +1.14% | 68.11 → 67.47 |
+| Tiny module | 20.97 → 21.00 | +0.17% | +0.17% | 22.73 → 23.05 |
+
+[Compiler-growth](tools/compiler-growth.mjs) used Node 26.14.0 on CPU 3
+of a Threadripper PRO 9965WX. Each run alternated 61 pairs after three
+warmups. Each build includes fresh process startup. Other suites ran
+on separate cores. The repeat measured 144.90 → 145.74 ms for a
+self-build. The opposite signs and higher first-run p95 give little
+evidence of a consistent change in self-build time.
+
+With 31 pairs, `--inline` kept the same bytes for both inputs. The
+nested case took 55.94 → 56.02 ms and the wide case 24.23 → 24.41 ms.
+Chez bootstrap took 674.87 → 673.20 ms (−0.25%) over 15 alternating
+pairs after two warmups.
+
+To measure the extra checking, a function repeated
+`(set! x (if 1 (+ x 1) (+ x k)))` 2,000 times, with two i32 parameters.
+M3A took 32.99 ms. M3B took 34.05 ms with `if`, 32.15 ms with
+`static-if` and 30.35 ms with just `(+ x 1)` as the right-hand side.
+All four emitted the same **10,065 bytes**. These are medians of 31
+runs on CPU 4 after three warmups, reversing order each time.
+
+A warm [session](tools/session.mjs) redefined the counted-loop function
+from [forever](tests/forever.mjs) in 101 alternating batches of 50 edits
+after 20 warmup batches on CPU 4. Median microseconds per edit were
+12.02 → 11.37 and 11.35 → 11.56 on repeat. These measure compiler
+responses only. Build phase timings, peak arena use and agent repair
+rates were not measured.
+
+Since `acb3890` the core has grown by **9,425 bytes (+2.73%)** and
+**1,259 lines**. Two separate 61-pair runs measured self-build median
+changes of +6.18% and +6.04%, Tailwind +3.98% and +3.82%, and the tiny
+module +1.46% and +0.83%. These stay under the review thresholds of
+5% core growth and a repeated 10% rise in median build time.
 
 ## M3A. Presence across loop turns
 
@@ -723,14 +825,11 @@ These checks establish parity for those specific implementations.
    Preserve branch diagnostics, argument order, local initialization and
    the byte comparisons above. Retire `known-set` when the replacement
    meets those conditions and improves the stress cases.
-2. **Separate source selection from folding (M3B).** Add explicit
-   static selection and audit prelude, generics and shaders. Preserve
-   operand evaluation order and check the reachability of emitted code.
-   The stricter rules for ordinary branches belong to checked code.
-3. **Expose the compiler's decisions (M3C).** Give the read-only tool
-   its own entry point. Compare its checks with actual builds and
-   expose proof origins and invalidations. Use those facts to suggest
-   deletion of redundant assertions.
+2. **Expose the compiler's decisions (M3C).** Give the read-only tool
+   its own entry point. Compare its checks with actual builds. Show
+   static selection, ordinary folding, the arithmetic domain of a
+   literal expression and the origins and invalidations of proofs.
+   Use those facts to suggest deletion of redundant assertions.
 
 Checked views and lifetime checking across calls remain open.
 Single evaluation alone cannot guarantee that an arbitrary delta

@@ -191,8 +191,8 @@ is 23 bytes, and `(- (* x 3) (* y 5))` is 13.
   numbers, constants of a type, vectors, and what an inline function is
   given ("Give an inline function its constants", above). What a call
   leaves is not. [language.md](language.md) has the exceptions. A known
-  `if` leaves one branch: choose with `(shared-memory?)`, `(type-is?
-  ...)` and constants, not with a variable.
+  `if` leaves one branch. Use `static-if` with `(shared-memory?)`,
+  `(type-is? ...)` or a constant to check only the selected branch.
 - **`return_call`** for a loop written as a function: no stack, and
   where the function is `inline` it is a loop in the caller.
 - **A loop that asks first is an `if` in a `loop`**: `(loop top (if

@@ -141,7 +141,7 @@ there (reeds), shade the rest in closed form, as a mist of stems
 A library may have textures and shader memories of its own, and
 export their names for the app to bind (`apps/starlings/sky.schwa`:
 the sky's tables). A function of it that reads a table in a shader
-works the same out the long way on the CPU, `(if (shading?)
+works the same out the long way on the CPU, `(static-if (shading?)
 (shader-sample-level table at 0.0) (the-long-way ...))`: so a test
 holds on the CPU what the GPU reads from tables (`tests/sky.mjs`). A
 table is filled by a pass that draws one rectangle over all of its

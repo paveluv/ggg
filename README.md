@@ -809,9 +809,9 @@ them). A function's body is WAT in folded form:
   instruction as it is: `(i32.load8_u offset=4 p)`. "Libraries" says
   which names a definition may take, and which a variable may.
 - **Types.** Every form has a type, found bottom-up. `+` on two f32s
-  is `f32.add`. A literal takes the type that its place wants: in an
-  `if`'s second branch, the first branch's type, and in a `cond`, the
-  first clause's. There are no implicit conversions between variables.
+  is `f32.add`. Both arms of an `if` see the same expected type.
+  A literal can take the type of the other arm in either order.
+  There are no implicit conversions between variables.
   A mistake is an error at build time, which names the file, the line,
   and the forms around it.
 - **Memory.** `layout` describes a record: each field is an operator
@@ -1254,16 +1254,21 @@ to from n)` copies them to a place, as often as you like: for example,
 the first values of what a program resets to how it began. `(data.drop
 name)` releases them.
 
-An `if` whose test is known at build time compiles to the branch it
-takes, and the other branch is not even checked. So does a `case`
-whose index is known, and a `br_if`. `(static-assert test "message")`,
-in a function or among a library's definitions, stops the build unless
-the test holds.
+`if` and `case` check every arm. When the test is known at build time
+the compiler emits just the chosen arm. A `br_if` needs a label even
+when the jump can never run.
+
+Use [static selection](schwa-manual/language.md#selecting-source) to
+check only the chosen arm. `static-if` and `static-case` require a
+build-time decision. `(static-if 1 42 (missing))` gives 42. A false
+`static-br_if` still evaluates its carried values but needs no label
+in scope. `(static-assert test "message")` stops the build unless the
+test holds, in a function or among a library's definitions.
 
 - `(type-is? form i64)` tells whether a form's value is of a type, and
   is known at build time too. So a macro can do one thing for an i32
-  and another for an i64, with an `if` on it. That is how `for` counts
-  in i64s if either of its ends is one.
+  and another for an i64, with a `static-if` on it. That is how `for`
+  counts in i64s if either of its ends is one.
 - `(unroll (k 0 4) form ...)` writes the forms out once for each
   number, with `k` replaced by that number in each; it is not a
   variable. So it can be a lane's number, `(lane v k)`, or, given to a
@@ -1376,8 +1381,8 @@ the labels that `(break)` and `(continue)` target.
   can't be mistaken for one of the user's, nor for another `while`'s.
   The template's other words mean what they mean in the macro's
   library.
-- A macro may use itself, and a rule that fits or a known `if` is how
-  it ends: `(macro (power x n) (if (> n 0) (* x (power x (- n 1)))
+- A recursive macro can end with a matching rule or a `static-if`,
+  as in `(macro (power x n) (static-if (> n 0) (* x (power x (- n 1)))
   1))`. At most 200 macro uses may be active at once, in both
   expressions and definitions. Exceeding a limit stops the build.
 - A template that begins `(user word ...)` says that those words are
@@ -1418,9 +1423,9 @@ the labels that `(break)` and `(continue)` target.
   definitions, a use of it would be the word, never the macro.
 
 The prelude's macros live in `meta/prelude.schwa`. They include `when`,
-`unless`, `cond`, `while`, `for` and `forever`. A `for` works out its
-start, end and step once in order, counting down for a negative step.
-Its counter is read-only. Use `(break)` to leave early.
+`static-when`, `unless`, `cond`, `while`, `for` and `forever`. A `for`
+works out its start, end and step once in order, counting down for a
+negative step. Its counter is read-only. Use `(break)` to leave early.
 
 The others are `one-of`, which evaluates its subject once, `when-some`,
 `while-some` and `some-or` for places that may be none, `when-is` and
