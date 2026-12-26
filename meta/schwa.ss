@@ -954,7 +954,8 @@
 
 (define-record-type fn
   (fields name
-          (mutable params)      ; ((name . type) ...)
+          (mutable params)      ; ((name . type) ...), ABI order
+          views                 ; source parameters if there are slices
           result                ; a type, or #f
           (mutable body)        ; forms; #f for an import or an unfilled hook
           lib                   ; the library that defines it
@@ -1235,6 +1236,7 @@
 ;; Returns a form as its user would have written it.
 (define (form->datum x)
   (cond [(ident? x) (ident-name x)]
+        [(gensym? x) (string->symbol (symbol->string x))]
         [(pair? x) (cons (form->datum (car x)) (form->datum (cdr x)))]
         [else x]))
 
@@ -2038,6 +2040,8 @@
                    "")))]
     [else
      (case t
+       [(shared) "(slice i32)"]
+       [(exclusive) "(mut (slice i32))"]
        [(str) "a string"]
        [(lit) "a number"]
        [(void) "no value"]
@@ -6847,7 +6851,7 @@
                             (if result (type-label result) 'nothing)))])
         (schwa-error "~s is not of the kind ~s: it ~a, and the kind ~a"
                      (fn-name f) (sigdef-name sig)
-                     (says (fn-params f) (fn-result f))
+                     (says (or (fn-views f) (fn-params f)) (fn-result f))
                      (says (sigdef-params sig) (sigdef-result sig)))))
     (ref! f)
     (hashtable-set! *valued* f #t)
@@ -7541,7 +7545,10 @@
                                     (symbol? (car p)))
                          (schwa-error "a parameter is [name type], not ~s"
                                       p))
-                       (cons (car p) (resolve-type (cadr p))))
+                       (cons (car p)
+                             (or (and *lib* (lib-checked? *lib*)
+                                      (slice-mode (cadr p)))
+                                 (resolve-type (cadr p)))))
                      params)])
     ;; a name is one parameter's: of two, which would it be
     (let each ([names (map car parsed)])
@@ -7593,8 +7600,10 @@
     [else (resolve-type x)]))
 
 (define (make-fn* name params result body import hook?)
-  (make-fn name params result body *lib* *lib* import hook? (next-seq!)
-           *cur-where* #f #f #f '() '()))
+  (let ([views (and (exists slice-param? params) params)])
+    (make-fn name (if views (slice-abi params) params) views
+             result body *lib* *lib* import hook? (next-seq!)
+             *cur-where* #f #f #f '() '())))
 
 ;; The types that a function is written for any of: the names of (any
 ;; T ...), where that is first in its body; none, of most functions.
@@ -9821,7 +9830,10 @@
         (for-each
          (lambda (f)
            (unless (hashtable-ref reached f #f)
-             (probe (lambda () (expand-fn! f)))))
+             ;; Isolate layout changes, but enforce no-checks in
+             ;; the function body. Only erased arms suppress costs.
+             (probe (lambda ()
+                      (fluid-let ([*observed* #f]) (expand-fn! f))))))
          (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
                (filter fn? (vector->list (hashtable-values (lib-defs top))))))))
     (let ([tested (has-tests?)])

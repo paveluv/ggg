@@ -86,6 +86,32 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  const fill = `(module (${dir.replace('/', ' ')} input) (checked))
+(buffer words i32 4)
+(func (fill [xs (mut (slice i32))] [v i32]) (each (p xs) (set! (^ p) v)))
+(func (run [n i32]) (fill (slice-prefix words n) 9))
+(expose "run" run)`;
+  writeFileSync(file, fill);
+  const [signature] = ask(0, 'describe', file, 'fill');
+  assert.deepEqual(signature.params, [
+    { name: 'xs', type: '(mut (slice i32))', mode: 'exclusive',
+      unit: 'elements' },
+    { name: 'v', type: 'i32', mode: 'value', unit: null },
+  ]);
+  const store = explain(file, '(set! (^ p) v)');
+  assert.deepEqual(store.access.root,
+                   { name: 'xs', elements: null, elementBytes: 4 });
+  assert.equal(store.access.permission, 'write');
+  assert.deepEqual(store.access.store,
+                   { op: 'i32.store', offset: 0, width: 4 });
+  assert.equal(store.facts.find(f => f.stride).condition, 'i <u len(xs)');
+  const badFill = fill.replace('(fill (slice-prefix words n) 9)',
+    '(let ([s (slice i32) words]) (fill (slice-prefix s n) 9))');
+  writeFileSync(file, badFill);
+  const [loan] = ask(1, 'check', file);
+  assert.equal(loan.code, 'S6001');
+  assert.equal(badFill.slice(...loan.range), '(slice-prefix s n)');
+
   writeFileSync(file, `(module (${dir.replace('/', ' ')} input) (checked))
 (handle texture i32)
 (alias icon texture)

@@ -60,7 +60,7 @@
 (host-func (see-checked) "inspect" "checked")
 (host-func (see-lowered [form i32] [result i32]) "inspect" "lowered")
 (host-func (see-element [load i32] [name (@ str)] [capacity i32]
-                        [prefix i32] [walk i32])
+                        [prefix i32] [walk i32] [store i32])
   "inspect" "element")
 (host-func (see-rejected [form i32]) "inspect" "rejected")
 (host-func (see-offset [instr i32] [offset i32]) "inspect" "offset")

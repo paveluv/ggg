@@ -28,7 +28,7 @@
    wasm-of written-type unify-types type-fits? types-fit?
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
-   nth-layout nth-word plain-type
+   nth-layout nth-word plain-type slice-mode slice-base
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
@@ -227,7 +227,7 @@
 ;; the size is not kept, the layout's own being asked when it is
 ;; wanted: so a layout's field may be a place of that layout.
 (layout nth-what [layout i32] [word i32] [size i32]
-  [how i32]                             ; 1 a place, 2 a place or none
+  [how i32]                             ; 1 place, 2 nullable, 3/4 slice base
   [of i32]                              ; of a place of a place, the
                                         ; place's type; or 0
   [memory i32]                          ; the memory that a place is in,
@@ -347,6 +347,16 @@
 (func (at-of [layout i32] [word i32] [size i32] [of i32] [maybe i32])
   -> i32
   (counted-of layout word (if layout 0 size) (if maybe 2 1) of 0))
+
+;; An internal slice parameter starts with a non-null i32 base.
+;; Keep its mode in the interned type for exact interface comparisons.
+;; Only checked calls can supply it. After the loan check, a base
+;; takes the same addresses and instructions as an ordinary (@ i32).
+(func (slice-base [mode i32]) -> i32
+  (counted-of 0 w-i32 4 (+ 2 mode) 0 0))
+
+(func (slice-mode [type i32]) -> i32
+  (if (counts? type) (max 0 (- (nth-what.how (what-of type)) 2)) 0))
 
 ;; Returns the type of a place of what t is a place of, that can't be
 ;; none; and that may be.
@@ -766,6 +776,8 @@
                           (else (type-name (nullable-of t)))))
              (text-byte! out #\))])
           (text->str c-who out))]
+       [(slice-mode t)
+        (if (= (slice-mode t) 2) "(mut (slice i32))" "(slice i32)")]
        [(counts? t)
         (string-of (cond
                      [(at-maybe? t) "(@? "]

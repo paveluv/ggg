@@ -1,13 +1,13 @@
 ;;; A closed CPU module. Resolve lexical identities and expand macros
 ;;; before admitting operations to the ordinary expander. Only this
-;;; pass can issue a read. Views never acquire address types.
+;;; pass may issue a load, store or the base and count of a call.
 
 (library (schwa checked)
   (layer 20)
   (import (ggg base) (ggg heap) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro))
   (export checked-definition! checked-body checked-expression checked-number
-          check-public!))
+          check-public! slice-form))
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
@@ -48,6 +48,17 @@
   (let ([d (definition x)])
     (or (is? sig d) (is? alias-def d))))
 
+;; Source types, valid only for direct parameters and lexical views.
+;; A view cannot be returned, exposed or stored in a callback.
+(func (slice-form [x (@? form)]) -> i32
+  (let ([mut (at-head x w-mut)])
+    (when mut
+      (unless (= (form-length x) 2) (return 0))
+      (set! x (second x)))
+    (if (and (at-head x w-slice) (= (form-length x) 2)
+             (form-id? (second x)) (= (form-atom (second x)) w-i32))
+        (+ 1 mut) 0)))
+
 (func (public? [f (@ fn)]) -> i32
   (for (i 0 (fn.params f))
     (let ([t (^ (+ ((@ i32) (fn.param-types f)) i))])
@@ -74,6 +85,8 @@
      (let ([fields (after form)])
        (while fields
          (let ([f (first fields)])
+           (when (and (>= (form-length f) 2) (slice-form (second f)))
+             (refuse f line "S4000: a view cannot be stored"))
            (when (and (= (form-length f) 3)
                       (!= (form-kind (third f)) kind-int))
              (refuse form line "S4000: checked needs a fixed layout")))
@@ -103,7 +116,9 @@
            (let ([p (first params)])
              (unless (and (= (form-length p) 2)
                           (or (simple-type? (second p))
-                              (record-type? (second p))))
+                              (record-type? (second p))
+                              (and (= (form-atom (first form)) w-func)
+                                   (slice-form (second p)))))
                (refuse form line
                         "S4000: expected a checked value type")))
            (set! params (rest params)))
@@ -123,13 +138,28 @@
            (return))))])
   (refuse form line "S4000: definition outside the checked subset"))
 
-;; All offsets and indices count elements in one immutable i32 root.
-;; Only a successful if-some may discharge a pending hit condition.
+;; A root is a buffer definition or a private parameter. Its identity
+;; survives subviews. A view has its own identity for bounds proofs.
+;; Rights: 0 available, 1 shared, 2 exclusive.
 (layout evidence
-  [root (@ konst)] [count (@ form)] [bound i32] [offset (@? form)]
+  [owner i32] [base (@ form)] [capacity i32] [rights i32]
+  [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
   [source (@? form)] [walk (@? form)]
   [view i32] [subject (@? form)])
+
+(func (root [owner i32] [base (@ form)] [n (@ form)] [capacity i32]
+            [mode i32]) -> (@ evidence)
+  (let ([p (mem-new c-who evidence)])
+    (memory.fill p 0 (size-of evidence))
+    (set! (evidence.owner p) owner)
+    (set! (evidence.view p) owner)
+    (set! (evidence.base p) base)
+    (set! (evidence.count p) n)
+    (set! (evidence.capacity p) capacity)
+    (set! (evidence.bound p) (if (< capacity 0) #x1fffffff capacity))
+    (set! (evidence.rights p) mode)
+    p))
 
 (func (copy-proof [v (@ evidence)]) -> (@ evidence)
   (let ([p (mem-new c-who evidence)])
@@ -144,6 +174,8 @@
   -> (@ local)
   (let ([b (mem-new c-who local)])
     (set! (local.name b) name)
+    (when-some (p proof)
+      (when (= (evidence.rights p) 0) (set! (evidence.rights p) 1)))
     (set! (local.proof b) proof)
     (set! (local.outer b) vars)
     (set! (local.asserted b) (and vars (local.asserted vars)))
@@ -158,6 +190,29 @@
 (func (outside [form (@? form)]) -> never
   (observing (see-rule "S4000") (see-rejected (i32 form)))
   (oops "S4000: operation outside the checked subset"))
+
+(func (conflict [x (@? form)] [why (@ str)]) -> never
+  (observing (see-rule "S6001") (see-rejected (i32 x)))
+  (oops (string-of "S6001: " (str why))))
+
+;; Proof bindings are the loan stack. Check newer loans up to the
+;; path being used. A child can use the parent it borrowed from, but
+;; that parent cannot bypass a child when either is exclusive.
+(func (access! [vars (@? local)] [p (@ evidence)] [x (@? form)])
+  (while-some (b vars (local.outer b))
+    (when-some (q (local.proof b))
+      (when (= q p) (return))
+      (when (and (= (evidence.owner p) (evidence.owner q))
+                 (or (= (evidence.rights p) 2) (= (evidence.rights q) 2)))
+        (conflict x "competing access to a borrowed buffer")))))
+
+;; A slice-taking function can only reach buffers through its
+;; parameters. Other calls have no verified contract under a loan.
+(func (loaned? [vars (@? local)] [parameter i32]) -> i32
+  (while-some (b vars (local.outer b))
+    (when-some (p (local.proof b))
+      (when (or (not parameter) (< (evidence.capacity p) 0)) (return 1))))
+  0)
 
 (func (private [name (@ str)]) -> (@ form-id)
   (form-ident (sure c-forms) (name-atom name) 0))
@@ -203,6 +258,15 @@
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code expects an i32 buffer or view"))
     (sure proof)))
+
+(func (borrow [x (@? form)] [vars (@? local)] [mode i32]) -> (@ evidence)
+  (let ([v (view x vars)] [p (copy-proof v)])
+    (set! (evidence.rights p) mode)
+    (when (and (= mode 2) (!= (evidence.rights v) 2))
+      (when (evidence.rights v)
+        (conflict x "a shared view cannot be borrowed for writing"))
+      (access! vars p x))
+    p))
 
 ;; A step is a let with the rest of its body still to be supplied.
 ;; Steps are private to one evaluation. Once captured, all aliases of
@@ -276,11 +340,11 @@
 
 (macro (observe-range x v start test miss)
   (observing
-    (let ([root (evidence.root v)])
+    (let ([root (evidence.base v)])
       (see-guard (i32 x) (i32 (evidence.source v))
                  (form-name (sure c-forms) (first x))
-                 (form-name (sure c-forms) (sym (def.atom root)))
-                 (shr-u (konst.size root) 2)
+                 (form-name (sure c-forms) root)
+                 (evidence.capacity v)
                  (if (literal? (evidence.count v)) (evidence.bound v) -1)
                  start test miss))))
 
@@ -392,10 +456,12 @@
       (let ([b (first bs)] [len (form-length b)])
         (unless (and (one-of len 2 3) (form-id? (first b))) (outside b))
         (let ([name (first b)] [a (second b)]
+              [mode (if (= len 3) (slice-form a) 0)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
             [(and (= len 3) (or (simple-type? a) (record-type? a)))
              (set! init (scalar (third b) vars))]
+            [mode (set! proof (borrow (third b) vars mode))]
             [(= len 3)
              (unless (and (= (form-length a) 2)
                           (or (at-head a w-@) (at-head a w-@?))
@@ -409,6 +475,9 @@
                (outside b))]
             [(and (scalar? a) (not (find vars a))) (set! init a)]
             [else (set! (values init proof) (value a vars))])
+          ;; A new path, even for a plain alias. Preserve the view ID
+          ;; for bounds, but give the loan its own lexical identity.
+          (when (and proof (not mode)) (set! proof (copy-proof (sure proof))))
           (set! vars (remember vars name proof))
           (if-some (v proof)
             (then
@@ -472,27 +541,34 @@
             [start (row (sym w-if) count (row (sym w-then) code))])
         (capture v (row (sym w-let) init start))))))
 
-(func (read-one [x (@? form)] [vars (@? local)]) -> (@ form)
-  (unless (= (form-length x) 2) (outside x))
-  (let ([(code proof) (value (second x) vars)])
-    (unless (and proof (evidence.index (sure proof))
-                 (not (evidence.hit (sure proof))))
-      (observing (see-rule "S4000") (see-rejected (i32 x)))
-      (oops "S4000: checked read needs a proven element"))
-    (let ([p (sure proof)] [root (evidence.root p)]
-          [i (sure (evidence.index p))])
-      ;; Type-check an erased success arm without forming a bad address.
-      (when (= i (sym w-none)) (return (row (sym w-i32) (number 0))))
-      (let ([addr (row (sym w-+) (definition-id root)
-                       (plus (evidence.offset p) i))]
-            [load (row (sym w-i32.load) addr)])
-        (observing
-          (see-lowered (i32 x) (i32 load))
-          (see-element (i32 load) (form-name (sure c-forms)
-                                            (sym (def.atom root)))
-                       (shr-u (konst.size root) 2)
-                       (i32 (evidence.source p)) (i32 (evidence.walk p))))
-        (sure (capture p load))))))
+(func (address [p (@ evidence)] [i (@? form)]) -> (@ form)
+  (let ([base (evidence.base p)])
+    (if i (row (sym w-+) base i) base)))
+
+;; Only a proven element admits a memory operation. In a known miss
+;; still type-check the unreachable store, including its value.
+(func (element [x (@? form)] [vars (@? local)] [store i32]) -> (@ form)
+  (let ([target (if store (second x) x)])
+    (unless (= (form-length target) 2) (outside x))
+    (let ([(code proof) (value (second target) vars)])
+      (unless (and proof (evidence.index (sure proof))
+                   (not (evidence.hit (sure proof))))
+        (observing (see-rule "S4000") (see-rejected (i32 x)))
+        (oops "S4000: checked access needs a proven element"))
+      (let ([p (sure proof)] [i (sure (evidence.index p))]
+            [miss (= i (sym w-none))])
+        (when (and store (!= (evidence.rights p) 2))
+          (conflict x "a shared element is read-only"))
+        (when (and miss (not store)) (return (row (sym w-i32) (number 0))))
+        (let ([at (address p (if miss none (plus (evidence.offset p) i)))]
+              [op (if store (row (sym w-i32.store) at (scalar (third x) vars))
+                      (row (sym w-i32.load) at))])
+          (observing
+            (see-lowered (i32 x) (i32 op))
+            (see-element (i32 op) (form-name (sure c-forms) (evidence.base p))
+                         (evidence.capacity p) (i32 (evidence.source p))
+                         (i32 (evidence.walk p)) store))
+          (sure (capture p op)))))))
 
 ;; Only the new name in the first arm carries a successful proof.
 (func (match-element [x (@? form)] [vars (@? local)]) -> (@? form)
@@ -554,6 +630,41 @@
     (when d (use! (i32 d)))
     d))
 
+;; A slice operand expands at its original position to two values.
+;; Its snapshots and guards execute there, before later arguments.
+;; Temporary loans stay live through the rest of this call only.
+(func (arguments [f (@ fn)] [x (@? form)] [vars (@? local)]) -> (@? form)
+  (let ([types ((@ i32) (fn.param-types f))]
+        [args (rest x)] [list (pair none none)] [last list]
+        [at 0])
+    ;; Ordinary calls keep the scalar checker's arity diagnostics.
+    (while (and (< at (fn.params f)) (not (slice-mode (^ (+ types at)))))
+      (inc! at))
+    (when (= at (fn.params f))
+      (when (loaned? vars 0)
+        (conflict x "call without a slice contract under a loan"))
+      (return (body args vars 0)))
+    (set! at 0)
+    (while args
+      (when (>= at (fn.params f)) (outside x))
+      (let ([a (first args)] [mode (slice-mode (^ (+ types at)))]
+            [code (@? form) none])
+        (if mode
+            (let ([v (borrow a vars mode)]
+                  [base (address v (evidence.offset v))])
+              (set! code (capture v (row (sym w-values) base
+                                         (evidence.count v))))
+              (set! vars (remember vars (private "loan") v))
+              (inc! at))
+            (set! code (scalar a vars)))
+        (let ([p (form-cons (sure c-forms) code none (form-line args))])
+          (form-set-cdr! last p)
+          (set! last p)))
+      (inc! at)
+      (set! args (rest args)))
+    (unless (= at (fn.params f)) (outside x))
+    (rest list)))
+
 (func (operation [x (@? form)] [vars (@? local)])
   -> ((@? form) (@? evidence))
   (unless (form-id? (first x)) (outside x))
@@ -570,6 +681,9 @@
        (values (pair head (pair (scalar (first args) vars)
                                 (body (rest args) vars 1))) none)]
       [(w-set! w-inc! w-dec! w-local.tee)
+       (when (and (= op w-set!) (= (form-length x) 3)
+                  (at-head (second x) w-^))
+         (return (values (element x vars 1) none)))
        (let ([b (if args (find vars (first args)) none)])
          (unless (and b (not (local.proof (sure b))))
            (observing (see-rule "S4000") (see-rejected (i32 x)))
@@ -595,7 +709,7 @@
        (unless (= (form-length x) 2) (outside x))
        (let ([v (view (second x) vars)])
          (values (capture v (row (sym w-i32) (evidence.count v))) none))]
-      [(w-^) (values (read-one x vars) none)]
+      [(w-^) (values (element x vars 0) none)]
       [else
        (let ([d (if (own-word? op) none (definition head))])
          ;; Sealed inputs go through the ordinary typed prefix check.
@@ -635,7 +749,11 @@
                      (and (or (is? fn d) (is? sig d))
                           (= (def.lib (sure d)) (base-lib))))
            (outside x))
-         (let ([code (pair head (body args vars 0))])
+         (when (and (is? sig d) (loaned? vars 0))
+           (conflict x "callback under a loan"))
+         (let ([code (pair head
+                           (if-is (f fn d) (then (arguments f x vars))
+                                  (else (body args vars 0))))])
            (values (if (and (or (is? fn d) (is? sig d))
                             vars (local.asserted vars))
                        (note vars w-call x code none 0)
@@ -647,7 +765,9 @@
   (case (form-kind x)
     [(kind-int kind-float) (values x none)]
     [(kind-symbol kind-ident)
-     (when-some (b (find vars x)) (return (values x (local.proof b))))
+     (when-some (b (find vars x))
+       (when-some (p (local.proof b)) (access! vars p x))
+       (return (values x (local.proof b))))
      (let ([d (definition x)])
        (when (and (not d) (= (form-atom x) w-none))
          (return (values x none)))
@@ -662,13 +782,11 @@
        (unless (and (= (konst.born (sure-is konst d)) konst-buffer)
                     (= (konst.type (sure-is konst d)) (at-of 0 w-i32 4 0 0)))
          (outside x))
+       (when (loaned? vars 1)
+         (conflict x "a slice function must receive buffers as arguments"))
        (let ([k (sure-is konst d)] [n (shr-u (konst.size k) 2)]
-             [v (mem-new c-who evidence)])
-         (memory.fill v 0 (size-of evidence))
-         (set! (evidence.root v) k)
-         (set! (evidence.view v) (i32 k))
-         (set! (evidence.count v) (form-int (sure c-forms) (i64 n)))
-         (set! (evidence.bound v) n)
+             [v (root (i32 k) (definition-id k) (number n) n 0)])
+         (access! vars v x)
          (values none v)))]
     [(kind-pair)
      (let ([depth (form-in! (i32 x))]
@@ -681,10 +799,19 @@
     [else (outside x)]))
 
 (func (checked-body [f (@ fn)] [forms (@? form)]) -> (@? form)
-  (let ([vars (@? local) none])
-    (for (i 0 (fn.params f))
-      (let ([name (^ (+ ((@ (@? form)) (fn.param-names f)) i))])
-        (set! vars (remember vars name none))))
+  (let ([vars (@? local) none] [i 0])
+    (while (< i (fn.params f))
+      (let ([names ((@ (@ form)) (fn.param-names f))]
+            [name (^ (+ names i))]
+            [mode (slice-mode (^ (+ ((@ i32) (fn.param-types f)) i)))])
+        (if mode
+            (begin
+              (inc! i)
+              (set! vars (remember vars (sym (form-atom name))
+                                   (root (i32 name) name (^ (+ names i))
+                                         -1 mode))))
+            (set! vars (remember vars name none))))
+      (inc! i))
     (body forms vars 0)))
 
 (func (checked-expression [form (@? form)]) -> (@? form)

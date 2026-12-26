@@ -2681,6 +2681,18 @@
 (data test-signed-halves i16 -32768 32767 (- six))
 (data test-signed-bytes i8 -128 127 (- six))
 
+;; Independent scalar ABI for the checked call in tests/loans.mjs.
+(func (sum-abi [base (@ i32)] [count i32]) -> i32
+  (let ([s 0])
+    (each (p base count) (inc! s (^ p)))
+    s))
+
+(test slice-call-abi
+  (let ([xs (@ i32) test-words])
+    (check (= (sum-abi xs 3) 5998))
+    (check (= (sum-abi (+ xs 1) 2) 5999))
+    (check (= (sum-abi (+ xs 3) 0) 0))))
+
 (test constants
   (check (= six 6))
   (check (= (/ six 3) 2))

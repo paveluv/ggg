@@ -8211,9 +8211,13 @@
 ;; refusal: so many types, and a result.
 (func (takes-says! [out (@ (vec u8))] [n i32] [types (@ i32)] [result i32])
   (text-str! out "takes (")
-  (for (i 0 n)
-    (when i (text-str! out " "))
-    (text-str! out (type-name (word types i))))
+  (let ([i 0])
+    (while (< i n)
+      (when i (text-str! out " "))
+      (let ([t (word types i)])
+        (text-str! out (type-name t))
+        (when (slice-mode t) (inc! i)))
+      (inc! i)))
   (text-str! out ") and returns ")
   (text-str! out (if result
                      (if (= result t-never) "never" (type-name result))

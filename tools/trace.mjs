@@ -149,7 +149,7 @@ export function trace(index, read, query) {
         id, parent: limits.get(parent), op, limit,
         ambiguous: limits.has(id),
         pending: Boolean(dynamic) && op === 'slice-at?',
-        root: { name: read(name), elements: capacity, elementBytes: 4 },
+        root: checkedRoot(read(name), capacity),
         start: Boolean(start), dynamic: Boolean(dynamic), miss: Boolean(miss),
       });
     },
@@ -167,10 +167,10 @@ export function trace(index, read, query) {
       if (match) Object.assign(match, result);
       if (!match || source.pending || !fact) Object.assign(source, result);
     },
-    element(id, name, capacity, source, walk) {
+    element(id, name, capacity, source, walk, store) {
       if (!explaining) return;
-      const root = { name: read(name), elements: capacity, elementBytes: 4 };
-      elements.set(id, { root, source: limits.get(source), walk });
+      const root = checkedRoot(read(name), capacity);
+      elements.set(id, { root, source: limits.get(source), walk, store });
     },
     match(binding, id) {
       const header = current()?.children[1];
@@ -291,7 +291,7 @@ export function trace(index, read, query) {
     },
     offset(id, bytes) {
       const match = instructions.get(id);
-      if (match?.element) match.loadOffset = bytes >>> 0;
+      if (match?.element) match.accessOffset = bytes >>> 0;
     },
     size(bytes) {
       const fn = order.get(ordinal++);
@@ -301,10 +301,14 @@ export function trace(index, read, query) {
 
   // The checked lowering supplies the declaration and exact view,
   // independent of repeated names and adjacent numeric addresses.
+  function checkedRoot(name, capacity) {
+    return { name, elements: capacity < 0 ? null : capacity, elementBytes: 4 };
+  }
   function checkedRange(root, source, facts, guards) {
     const chain = [];
     for (let v = source; v; v = v.parent) chain.push(v);
-    let count = String(root.elements);
+    let count = root.elements === null ? `len(${root.name})` :
+      String(root.elements);
     const starts = [], explicitChecks = [];
     let lookup;
     for (const v of chain.reverse()) {
@@ -349,17 +353,19 @@ export function trace(index, read, query) {
   }
 
   function checkedAccess(match, facts, guards) {
-    const { root, source, walk } = match.element;
+    const { root, source, walk, store } = match.element;
     const range = checkedRange(root, source, facts, guards);
     if (walk) {
       const loop = index.locate(walk);
       facts.push({ kind: 'index', condition: `i <u ${range.capturedLength}`,
                    stride: 1, used: true, origins: loop ? [loop] : [] });
     }
-    const load = match.loadOffset === undefined ? null :
-      { op: 'i32.load', offset: match.loadOffset, width: root.elementBytes };
-    return { ...range, through: '(@ i32)', permission: 'read',
-             itemGuards: Number(range.lookup?.outcome === 'dynamic'), load };
+    const op = store ? 'store' : 'load';
+    const access = match.accessOffset === undefined ? null :
+      { op: 'i32.' + op, offset: match.accessOffset, width: root.elementBytes };
+    return { ...range, through: '(@ i32)', permission: store ? 'write' : 'read',
+             itemGuards: Number(range.lookup?.outcome === 'dynamic'),
+             [op]: access };
   }
 
   function explanation() {

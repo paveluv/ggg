@@ -1034,6 +1034,15 @@
        (or (= (vec-count a) 0)
            (same-words? (i32 (vec-at a 0)) (i32 (vec-at b 0)) (vec-count a)))))
 
+;; Lowered parameters have private identities even when the same
+;; head is read twice. Their exported spelling is sufficient here.
+(func (same-params? [a i32] [b i32] [n i32]) -> i32
+  (for (i 0 n)
+    (let ([x (^ (+ ((@ (@? form)) a) i))]
+          [y (^ (+ ((@ (@? form)) b) i))])
+      (unless (or (= x y) (= (form-atom x) (form-atom y))) (return 0))))
+  1)
+
 ;; Whether two functions are called the same way: with the same types,
 ;; for the same, and both the host's or neither.
 (func (same-call? [old (@ fn)] [new (@ fn)]) -> i32
@@ -1186,9 +1195,9 @@
            (and (same-call? (sure-is fn old) new)
                 (= (fn.inline (sure-is fn old)) (fn.inline new))))
           0]
-         [(and (same-words? (fn.param-names (sure-is fn old))
-                            (fn.param-names new)
-                            (fn.params new))
+         [(and (same-params? (fn.param-names (sure-is fn old))
+                             (fn.param-names new)
+                             (fn.params new))
                (form-equal? ((@? form) (fn.body (sure-is fn old)))
                             ((@? form) (fn.body new))))
           ;; written as it was, it is the old one, which is built again
@@ -4066,17 +4075,19 @@
 
 ;; Writes parameters as they are written: [name type] and so on.
 (func (params-say! [out (@ (vec u8))] [n i32] [names i32] [types i32])
-  (for (i 0 n)
-    (when i (text-byte! out #\space))
-    (text-byte! out #\[)
-    (when names
-      (text-str! out
-                 (form-name (sure c-forms)
-                            ((@? form)
-                             (i32.load ((@ i32) (+ names (shl i 2)))))))
-      (text-byte! out #\space))
-    (text-str! out (type-name (i32.load ((@ i32) (+ types (shl i 2))))))
-    (text-byte! out #\])))
+  (let ([i 0])
+    (while (< i n)
+      (when i (text-byte! out #\space))
+      (text-byte! out #\[)
+      (when names
+        (text-str! out (form-name (sure c-forms)
+                                  (^ (+ ((@ (@ form)) names) i))))
+        (text-byte! out #\space))
+      (let ([t (^ (+ ((@ i32) types) i))])
+        (text-str! out (type-name t))
+        (when (slice-mode t) (inc! i)))
+      (text-byte! out #\])
+      (inc! i))))
 
 ;; Writes what a definition is, after its name: a function's parameters
 ;; and what it returns, a variable's type, a constant's value.

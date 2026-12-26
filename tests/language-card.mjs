@@ -187,9 +187,9 @@ An empty suffix at the end is valid.
 A required lookup needs \`index <u length\` before computing an address.
 An impossible literal gives \`S4001\`. A dynamic miss traps. An optional
 lookup returns \`none\` on any miss. Use \`if-some\` to bind the element
-before a read. Earlier traps in the operands still stop the call.
+before access. Earlier traps in the operands still stop the call.
 
-A successful \`(<u i (slice-len xs))\` test can prove a later read at
+A successful \`(<u i (slice-len xs))\` test can prove a later access at
 \`i\` in \`xs\`. Writing \`i\` ends that proof. A different view needs its
 own bound. An element already captured keeps its original position.
 
@@ -207,6 +207,18 @@ ${checkedDescription('each').exampleContext}
 ${examples(checkedDescription, ['slice-prefix', 'slice-sub', 'slice-len',
                                'slice-at', 'slice-at?', 'if-some', 'each',
                                '^', 'no-checks'])}
+\`\`\`
+
+Pass a view as one argument. Use \`(slice i32)\` for reads and
+\`(mut (slice i32))\` for exclusive access. Both borrow the whole
+buffer. A shorter loan can keep or weaken permissions. Resume using
+the exclusive parent when the child goes out of scope. Competing
+access gives \`S6001\`. Keep slice parameters internal.
+
+\`\`\`scheme
+${checkedDescription('set!').exampleContext}
+
+${examples(checkedDescription, ['set!'])}
 \`\`\`
 
 ${hostContract.replace('. ', '.\n')}

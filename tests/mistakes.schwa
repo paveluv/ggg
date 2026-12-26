@@ -3197,3 +3197,17 @@
 ;;; a handle cannot come from a literal
 (handle texture i32)
 (func (f) -> texture 0)
+;;; a shared element cannot be cleared
+(checked)
+(func (bad [xs (slice i32)]) (set! (^ (slice-at xs 0)) 0))
+;;; an exclusive parent waits for its alias
+(checked)
+(func (bad [xs (mut (slice i32))]) -> i32 (let ([v xs]) (slice-len xs)))
+;;; a slice result would escape
+(checked)
+(func (bad [xs (slice i32)]) -> (slice i32) xs)
+;;; two writers cannot borrow one buffer
+(checked)
+(buffer words i32 4)
+(func (write [a (mut (slice i32))] [b (mut (slice i32))]) (nop))
+(func (bad) (write words words))

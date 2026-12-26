@@ -220,13 +220,13 @@ add('no-checks', [body],
 add('slice-prefix', [view, elements('n')],
   'Evaluate the view and then n once. Capture the first n elements.',
   '(slice-len (slice-prefix words 2))', 2, {
-    ...checked, returns: 'read-only view',
+    ...checked, returns: 'subview with inherited permissions',
     failure: 'An out-of-range length traps. Impossible literals give S4001.',
   });
 add('slice-sub', [view, elements('start'), elements('count')],
   'Evaluate view, start and count once in order. Capture that interval.',
   '(let ([xs (slice-sub words 1 3)]) (slice-len xs))', 3, {
-    ...checked, returns: 'read-only view',
+    ...checked, returns: 'subview with inherited permissions',
     invalidation: 'The captured start and length stay fixed.',
     failure: 'Require start <=u len, then count <=u len - start. ' +
       'Impossible literals give S4001. A dynamic violation traps.',
@@ -248,7 +248,7 @@ add('slice-at?', [view, index],
       'An earlier trap while evaluating either operand still stops the call.',
   });
 add('if-some', [binding, ['element', 'value', 'address', '(@? i32)'], yes, no],
-  'Test once. Bind a read-only element only in the successful arm.',
+  'Test once. Bind the element only in the successful arm.',
   '(let ([q (slice-at? words 1)]) (if-some (p q) (then (^ p)) (else 7)))',
   0, {
     ...checked, ...snapshot, signature: '(if-some (name element) yes [no])',
@@ -258,9 +258,20 @@ add('if-some', [binding, ['element', 'value', 'address', '(@? i32)'], yes, no],
 add('slice-len', [view], 'Evaluate once and return the captured element count.',
   '(slice-len words)', 4, { ...checked, returns: 'i32', unit: 'elements' });
 add('each', [binding, view, body],
-  'Evaluate the view once. Bind each element read-only in index order.',
+  'Evaluate the view once. Reborrow each element in index order.',
   '(let ([n 0]) (each (p (slice-prefix words 2)) (inc! n)) n)', 2,
   { ...checked, signature: '(each (name view) body ...)' });
+add('set!', [destination, 'value'],
+  'Resolve the destination once, then evaluate the value once and store.',
+  `(let ([xs (mut (slice i32)) words])
+  (set! (^ (slice-at xs 0)) 42)
+  (first xs))`, 42, {
+    ...checked, ...assignment,
+    exampleContext: `(buffer words i32 4)
+(func (first [xs (slice i32)]) -> i32 (^ (slice-at xs 0)))`,
+    mutations: 'Update a writable local or an exclusive i32 element.',
+    failure: 'S6001 for a shared element or competing loan. Bounds can trap.',
+  });
 add('^', [['element', 'value', 'address', '(@ i32)']],
   'Read one i32 through a proven element of a checked view.',
   '(let ([s 0]) (each (p words) (inc! s (+ 1 (^ p)))) s)', 4, {

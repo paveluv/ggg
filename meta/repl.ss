@@ -242,7 +242,7 @@
 
 ;; A function's signature: what a call of it must agree with.
 (define (signature-of f)
-  (cons (map cdr (fn-params f)) (fn-result f)))
+  (cons (map cdr (or (fn-views f) (fn-params f))) (fn-result f)))
 
 ;; Whether a function that is defined again may have the place of the one
 ;; it replaces. It may not, if it is called otherwise and something took

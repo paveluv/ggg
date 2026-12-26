@@ -72,8 +72,11 @@ export function descriptions(read, locate) {
     parameter(n, t) {
       const type = read(t);
       const name = read(n) ?? 'arg' + (params.length + 1);
-      const unit = type.startsWith('(@') ? 'address' : null;
-      params.push({ name, type, mode: 'value', unit });
+      const mode = type === '(slice i32)' ? 'shared' :
+        type === '(mut (slice i32))' ? 'exclusive' : 'value';
+      const unit = mode !== 'value' ? 'elements' :
+        type.startsWith('(@') ? 'address' : null;
+      params.push({ name, type, mode, unit });
     },
     attribute(key, val) {
       const field = read(key), value = read(val);

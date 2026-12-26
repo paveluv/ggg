@@ -16,6 +16,33 @@
            (memq (id-name (car x)) '(@ @?))
            (sealed-tag (layout-named (cadr x))))))
 
+;; Slice types occur only in a checked direct call or lexical binding.
+;; Keep the source permissions for calls and edits. Only the private
+;; base and count are parameters in the machine signature.
+(define (slice-mode t)
+  (define (pair-of? x word)
+    (and (list? x) (= (length x) 2) (named? (car x) word)))
+  (define (slice? x) (and (pair-of? x 'slice) (named? (cadr x) 'i32)))
+  (cond [(slice? t) 'shared]
+        [(and (pair-of? t 'mut) (slice? (cadr t))) 'exclusive]
+        [else #f]))
+
+(define (slice-param? p) (memq (cdr p) '(shared exclusive)))
+
+(define (slice-abi params)
+  (let expand ([ps params])
+    (cond
+      [(null? ps) '()]
+      [(slice-param? (car ps))
+       (let unique ([count (sym (caar ps) ".count")])
+         (if (assq count params)
+             (unique (sym count "_"))
+             (cons* (cons (gensym (symbol->string (caar ps)))
+                          (at-type 'i32 #f))
+                    (cons (gensym (symbol->string count)) 'i32)
+                    (expand (cdr ps)))))]
+      [else (cons (car ps) (expand (cdr ps)))])))
+
 (define (checked-definition! form)
   (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
@@ -30,6 +57,9 @@
      (unless (and (pair? (cdr form)) (symbol? (cadr form))
                   (for-all
                    (lambda (field)
+                     (when (and (pair? field) (pair? (cdr field))
+                                (slice-mode (cadr field)))
+                       (schwa-error "S4000: a view cannot be stored"))
                      (or (not (and (list? field) (= (length field) 3)))
                          (and (integer? (caddr field))
                               (exact? (caddr field)))))
@@ -60,7 +90,9 @@
        (unless (and (null? (anys-of tail))
                     (for-all (lambda (p)
                                (and (list? p) (= (length p) 2)
-                                    (checked-type? (cadr p))))
+                                    (or (checked-type? (cadr p))
+                                        (and (eq? (car form) 'func)
+                                             (slice-mode (cadr p))))))
                              (cdadr form))
                     (or (null? tail) (not (eq? (car tail) '->))
                         (and (pair? (cdr tail))
@@ -80,7 +112,8 @@
 
 ;; Positions count elements from the declaration, never bytes.
 ;; A pending step evaluates its operands before testing the new bound.
-(define-record-type proof (fields root count bound offset index hit steps key))
+(define-record-type proof
+  (fields root count bound offset index hit steps key mode))
 
 ;; Only checked-body issues these. Decide a guard when its code is
 ;; expanded, in execution order, with the ordinary branch facts.
@@ -141,6 +174,7 @@
 
 (define (checked-body forms params)
   (define home (base-lib))
+  (define slices (and *cur-fn* (fn-views *cur-fn*)))
   (define asserted? #f)
   (define (note mode x code id key)
     (make-checked-note mode x code id key asserted?))
@@ -161,6 +195,36 @@
                                 (make-eq-hashtable) '() '())))
   (define (outside)
     (schwa-error "S4000: operation outside the checked subset"))
+  ;; The lexical chain is also the stack of outstanding loans. Look
+  ;; back to the actual binder, even if a later name shadows it. An
+  ;; exclusive loan suspends all earlier paths. Even a shared child
+  ;; suspends its exclusive parent for the lifetime of the reborrow.
+  (define (conflict why)
+    (schwa-error "S6001: ~a" why))
+  (define (access p vars)
+    (let scan ([rest vars])
+      (unless (null? rest)
+        (let ([other (cdar rest)])
+          (unless (eq? p other)
+            (when (and (proof? other)
+                       (eq? (proof-root p) (proof-root other))
+                       (or (eq? (proof-mode p) 'exclusive)
+                           (eq? (proof-mode other) 'exclusive)))
+              (conflict "competing access to a borrowed buffer"))
+            (scan (cdr rest))))))
+    p)
+  (define (inherited p)
+    (if (eq? 'root (proof-mode p)) 'shared (proof-mode p)))
+  (define (borrow v mode vars)
+    (let ([p (make-proof (proof-root v) (proof-count v) (proof-bound v)
+                         (proof-offset v) (proof-index v) (proof-hit v) '()
+                         (proof-key v) (or mode (inherited v)))])
+      (when (eq? mode 'exclusive)
+        (case (proof-mode v)
+          [(root) (access p vars)]
+          [(exclusive) (void)]
+          [else (conflict "a shared view cannot be borrowed for writing")]))
+      p))
   (define (scalar x vars)
     (let ([v (value x vars)])
       (when (proof? v)
@@ -238,7 +302,7 @@
                  (if (pair? tests)
                      (cons (cost 'guard x (car tests)) (cdr tests))
                      tests))
-           (gensym))))))
+           (gensym) (proof-mode v))))))
   (define (lookup-at x vars maybe?)
     (unless (= (length x) 3) (outside))
     (let*-values ([(v) (view (cadr x) vars)]
@@ -266,10 +330,10 @@
                           [(and test? id)
                            (list (note 'snapshot x i id key))]
                           [else '()]))
-                  key)))
+                  key (proof-mode v))))
   (define (element v i)
     (make-proof (proof-root v) (proof-count v) (proof-bound v)
-                (proof-offset v) i #f '() (proof-key v)))
+                (proof-offset v) i #f '() (proof-key v) (inherited v)))
   (define (match-element x vars)
     (unless (and (memv (length x) '(3 4)) (list? (cadr x))
                  (= (length (cadr x)) 2) (id? (caadr x)))
@@ -325,7 +389,7 @@
            [end (if (and a (not (integer? limit))) (private 'end) limit)]
            [init (if a `(,i i32 ,a) `(,i ,(private 'i32)))]
            [p (make-proof (proof-root v) count (proof-bound v) #f i #f '()
-                          (proof-key v))]
+                          (proof-key v) (inherited v))]
            [writes (cons loop-id '())]
            [inner (cons* (cons (caadr x) p) writes vars)]
            [bs (if (eq? end limit) (list init)
@@ -336,16 +400,57 @@
            [loop (if (null? (cdr writes)) turn
                      (note 'loop x turn (cdr writes) #f))])
       (car (capture v (list `(let ,bs (if ,count (then ,loop))))))))
-  (define (read-one x vars)
+  (define (base p)
+    (let ([root (proof-root p)])
+      (if (konst? root) (private (konst-name root)) root)))
+  (define (at p offset)
+    (if offset `(+ ,(base p) ,offset) (base p)))
+  (define (access-one x vars store)
     (unless (= (length x) 2) (outside))
     (let ([p (value (cadr x) vars)])
       (unless (and (proof? p) (proof-index p) (not (proof-hit p)))
-        (schwa-error "S4000: checked read needs a proven element"))
-      (if (eq? (proof-index p) 'none)
-          '(i32 0)
-          (let ([root (private (konst-name (proof-root p)))]
-                [i (plus (proof-offset p) (proof-index p))])
-            (car (capture p (list `(i32.load (+ ,root ,i)))))))))
+        (schwa-error "S4000: checked access needs a proven element"))
+      (when (and store (not (eq? (proof-mode p) 'exclusive)))
+        (conflict "a shared element is read-only"))
+      (let* ([i (proof-index p)]
+             [miss? (eq? i 'none)]
+             [offset (and (not miss?) (plus (proof-offset p) i))]
+             [code (cond
+                     [store `(i32.store ,(at p offset)
+                                       ,(scalar (caddr store) vars))]
+                     [miss? '(i32 0)]
+                     [else `(i32.load ,(at p offset))])])
+        (car (capture p (list code))))))
+  ;; One source argument may give two ABI words. Keep both inside a
+  ;; single capture, exactly where this operand is evaluated. Only the
+  ;; compile-time loan survives while checking subsequent arguments.
+  (define (call x vars f)
+    (define (operands ps args vars)
+      (cond
+        [(null? ps) '()]
+        [(slice-param? (car ps))
+         (let* ([v (view (car args) vars)]
+                [p (borrow v (cdar ps) vars)]
+                [pair `(values ,(at p (proof-offset p)) ,(proof-count p))])
+           (cons (car (capture v (list pair)))
+                 (operands (cdr ps) (cdr args) (cons (cons #f p) vars))))]
+        [else
+         (let ([arg (scalar (car args) vars)])
+           (cons arg (operands (cdr ps) (cdr args) vars)))]))
+    (let ([ps (and (fn? f) (fn-views f))])
+      (cost 'call x
+            (cons (car x)
+                  (cond
+                    [ps
+                     (unless (= (length (cdr x)) (length ps)) (outside))
+                     (operands ps (cdr x) vars)]
+                    [else
+                     (when (exists (lambda (b) (proof? (cdr b))) vars)
+                       (if (sigdef? f)
+                           (conflict "callback under a loan")
+                           (conflict
+                            "call without a slice contract under a loan")))
+                     (body (cdr x) vars)])))))
   ;; Keep scalar bindings flat. Views and elements live only here, in a
   ;; lexical environment keyed by the same identifiers as the expander.
   (define (bindings x vars)
@@ -363,9 +468,11 @@
            (unless (and (list? b) (<= 2 (length b) 3) (id? (car b)))
              (outside))
            (let* ([name (car b)] [a (cadr b)] [typed? (pair? (cddr b))]
+                  [mode (and typed? (slice-mode a))]
                   [bare? (and (not typed?) (checked-scalar? a)
                               (not (assq a vars)))]
                   [init (cond
+                          [mode (view (caddr b) vars)]
                           [(and typed? (checked-type? a))
                            (scalar (caddr b) vars)]
                           [typed?
@@ -389,13 +496,9 @@
                          (+ depth 1) depth)))
              (cond
                [(proof? init)
-                (if (null? (proof-steps init))
-                    (go init bs)
-                    (let ([saved
-                           (make-proof (proof-root init) (proof-count init)
-                                       (proof-bound init) (proof-offset init)
-                                       (proof-index init)
-                                       (proof-hit init) '() (proof-key init))])
+                (let ([saved (borrow init mode vars)])
+                  (if (null? (proof-steps init))
+                      (go saved bs)
                       (wrap bs (capture init (go saved '())))))]
                [else
                 (go 'scalar (cons (if typed? (list name a init)
@@ -429,12 +532,18 @@
          (cons* 'if (scalar (cadr x) vars)
                 (map (lambda (b) (branch b vars)) (cddr x)))]
         [(set! inc! dec! local.tee)
-         (unless (and (pair? (cdr x)) (id? (cadr x))
-                      (let ([p (assq (cadr x) vars)])
-                        (and p (eq? (cdr p) 'scalar))))
-           (schwa-error "S4000: checked code permits only scalar locals here"))
-         (mark-writes! vars (cadr x))
-         (cons* head (cadr x) (body (cddr x) vars))]
+         (cond
+           [(and (eq? head 'set!) (= (length x) 3) (pair? (cadr x))
+                 (named? (caadr x) '^))
+            (access-one (cadr x) vars x)]
+           [else
+            (unless (and (pair? (cdr x)) (id? (cadr x))
+                         (let ([p (assq (cadr x) vars)])
+                           (and p (eq? (cdr p) 'scalar))))
+              (schwa-error
+               "S4000: checked code permits only scalar locals here"))
+            (mark-writes! vars (cadr x))
+            (cons* head (cadr x) (body (cddr x) vars))])]
         [(slice-prefix slice-sub) (subview x vars (eq? head 'slice-sub))]
         [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
         [(if-some) (match-element x vars)]
@@ -456,7 +565,7 @@
                             (eq? (id-name (car out)) 'each-view))
                  (outside))
                (each out vars))))]
-        [(^) (read-one x vars)]
+        [(^) (access-one x vars #f)]
         [else
          (let ([d (lookup (car x))])
            (cond
@@ -482,14 +591,14 @@
                            (list (car x) (private (id-name (cadr x))))))))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
+             [(and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home))
+              (call x vars d)]
              [(or (memq head alike-ops)
                   (memq head '(begin drop return select nop unreachable
                                i32 i64 f32 f64 i64-u f32-u not and or
-                               abs sqrt floor ceil trunc nearest))
-                  (and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home)))
+                               abs sqrt floor ceil trunc nearest)))
               (let ([code (cons (car x) (body (cdr x) vars))])
                 (cond
-                  [(or (fn? d) (sigdef? d)) (cost 'call x code)]
                   [(and (memq head '(<u >u <=u >=u)) (= (length x) 3))
                    (comparison x vars head code)]
                   [else code]))]
@@ -501,7 +610,7 @@
       [(id? x)
        (let-values ([(d lib) (resolve x vars)])
          (cond
-           [(pair? d) (if (eq? (cdr d) 'scalar) x (cdr d))]
+           [(pair? d) (if (eq? (cdr d) 'scalar) x (access (cdr d) vars))]
            [(and (not d) (named? x 'none)) x]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])
@@ -512,8 +621,11 @@
                        (place-of (hashtable-ref *konst-types* d #f))))
                  (private (konst-name d))]
                 [(eq? (hashtable-ref *konst-types* d #f) (at-type 'i32 #f))
+                 (when slices
+                   (conflict
+                    "a slice function must receive buffers as arguments"))
                  (let ([n (quotient bytes 4)])
-                   (make-proof d n n #f #f #f '() d))]
+                   (access (make-proof d n n #f #f #f '() d 'root) vars))]
                 [else (outside)]))]
            [else (outside)]))]
       [(pair? x)
@@ -521,4 +633,16 @@
                                    (cons x *cur-forms*))])
          (operation x vars))]
       [else (outside)]))
-  (body forms (map (lambda (p) (cons (car p) 'scalar)) params)))
+  ;; A slice-taking function sees only the roots its caller proved
+  ;; compatible. No reference to an ambient buffer may alias them.
+  (define (bindings-of ps abi)
+    (cond
+      [(null? ps) '()]
+      [(slice-param? (car ps))
+       (let* ([root (caar abi)] [count (caadr abi)]
+              [v (make-proof root count #x1fffffff #f #f #f '()
+                             root (cdar ps))])
+         (cons (cons (caar ps) v) (bindings-of (cdr ps) (cddr abi))))]
+      [else
+       (cons (cons (caar ps) 'scalar) (bindings-of (cdr ps) (cdr abi)))]))
+  (body forms (bindings-of (or slices params) params)))

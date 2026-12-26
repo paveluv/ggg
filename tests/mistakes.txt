@@ -2030,3 +2030,15 @@ line 5: f: S5004: nominal values only support equality of one type
   in (= a b)
 > a handle cannot come from a literal
 line 4: f: S5004: a literal is not texture
+> a shared element cannot be cleared
+line 4: bad: S6001: a shared element is read-only
+  in (set! (^ (slice-at xs 0)) 0)
+> an exclusive parent waits for its alias
+line 4: bad: S6001: competing access to a borrowed buffer
+  in (slice-len xs)
+  in (let ((v xs)) (slice-len xs))
+> a slice result would escape
+line 4: S4000: expected a checked value type
+> two writers cannot borrow one buffer
+line 6: bad: S6001: competing access to a borrowed buffer
+  in (write words words)

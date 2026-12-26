@@ -163,7 +163,8 @@
         [code (instr-code op)])
     (observing
       (see-op (i32 i) (instr-name op) (text-size out))
-      (when (= op op-i32.load) (see-offset (i32 i) (i32 (instr.a i)))))
+      (when (one-of op op-i32.load op-i32.store)
+        (see-offset (i32 i) (i32 (instr.a i)))))
     (if (>u code 255)
         (begin
           (text-byte! out (shr-u code 16))

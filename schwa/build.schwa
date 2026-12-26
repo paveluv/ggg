@@ -65,7 +65,8 @@
 ;; Returns what a function returns, from what is written after its ->:
 ;; a type; several, as (i32 i32); or never, of a function that doesn't
 ;; return: a call of that one can stand where any value is wanted, as a
-;; jump can.
+;; jump can. In checked code checked-definition! has already
+;; rejected slice results before this multi-result grammar applies.
 (func (result-named [type (@? form)] [line i32]) -> i32
   (cond
     [(= type none) 0]
@@ -87,6 +88,32 @@
        (several-of types n))]
     [else (type-named type line)]))
 
+;; Both physical names must be private. A scalar shadow of xs or
+;; xs.count cannot change the address or length of a saved view.
+(func (lower-slices [params i32] [names (@ (@ form))] [types (@ i32)]
+                    [extra i32]) -> (i32 i32 i32)
+  (let ([n (+ params extra)] [ids (mem-new c-who (@ form) n)]
+        [ts (mem-new c-who i32 n)] [at 0])
+    (for (i 0 params)
+      (let ([name (^ (+ names i))] [t (^ (+ types i))])
+        (set! (^ (+ ts at)) t)
+        (when (slice-mode t)
+          (set! (^ (+ ids at)) (form-ident (sure c-forms) (form-atom name) 0))
+          (inc! at)
+          (set! (^ (+ ts at)) t-i32)
+          (let ([s (string-of (str (form-name (sure c-forms) name)) ".count")]
+                [id (name-atom s)] [j 0])
+            (while (< j params)
+              (if (= (form-atom (^ (+ names j))) id)
+                  (begin (set! s (string-of (str s) "_"))
+                         (set! id (name-atom s))
+                         (set! j 0))
+                  (inc! j)))
+            (set! name (form-ident (sure c-forms) id 0))))
+        (set! (^ (+ ids at)) name)
+        (inc! at)))
+    (values n (i32 ids) (i32 ts))))
+
 ;; Reads the head that a function, a hook and a signature have, (word
 ;; (name [parameter type] ...) -> type form ...), and returns the name,
 ;; a form; how many parameters, their names and their types; the
@@ -104,6 +131,7 @@
           [names (mem-alloc c-who (max 4 (shl params 2)))]
           [types (mem-alloc c-who (max 4 (shl params 2)))]
           [p (form-cdr head)]
+          [extra 0]
           [result 0])
       (for (i 0 params)
         (let ([one (form-car p)])
@@ -121,9 +149,15 @@
                                   (str (form-name (sure c-forms)
                                                   (form-car one)))))))
           (i32.store ((@ i32) (+ names (shl i 2))) (i32 (form-car one)))
-          (i32.store ((@ i32) (+ types (shl i 2)))
-                     (type-named (form-car (form-cdr one)) line)))
+          (let ([x (form-car (form-cdr one))]
+                [mode (if (lib.checked (sure c-lib)) (slice-form x) 0)])
+            (i32.store ((@ i32) (+ types (shl i 2)))
+                       (if mode (begin (inc! extra) (slice-base mode))
+                           (type-named x line)))))
         (set! p (form-cdr p)))
+      (when extra
+        (set! (values params names types)
+              (lower-slices params ((@ (@ form)) names) ((@ i32) types) extra)))
       ;; -> type, and then the body
       (when (and rest (= (form-kind (form-car rest)) kind-symbol)
                  (= (form-atom (form-car rest)) w-->) (form-cdr rest))

@@ -22,11 +22,11 @@ for (const line of readFileSync('tests/mistakes.schwa', 'utf8')
 let said = '';
 parts.forEach((part, i) => {
   const path = `out/mistakes/m${i}.schwa`;
-  // a part whose first line is an import imports that, in the header,
-  // and its line there is left empty, so that the lines are the same
+  // Move an initial import or checked clause to the module header
+  // and leave a blank line so line numbers stay the same.
   const forms = [...part.forms];
   let imports = '(import (ggg base))';
-  if (forms[0]?.startsWith('(import ')) {
+  if (forms[0]?.startsWith('(import ') || forms[0] === '(checked)') {
     imports = forms[0];
     forms[0] = '';
   }

@@ -147,19 +147,15 @@ function decode() {
   // a validated pair in a constructed private row. Never reinterpret the
   // input buffer as a sealed value, even for the duration of one call.
   const e = instantiate(build('(buffer words i32 2)\n' + family + rows +
-    read + `(func (intern [tag i32] [payload i32]) -> (@? expr)
-  (if (= tag 1)
-    (then (if (= payload 42) literals none))
-    (else (if (= tag 2) (if (= payload 7) indices none) none))))
+    read + `(func (intern [xs (slice i32)]) -> (@? expr)
+  (let ([tag (if-some (p (slice-at? xs 0)) (then (^ p)) (else (return none)))]
+        [v (if-some (p (slice-at? xs 1)) (then (^ p)) (else (return none)))])
+    (if (= tag 1)
+      (then (if (= v 42) literals none))
+      (else (if (= tag 2) (if (= v 7) indices none) none)))))
 (func (decode [n i32]) -> i32
   (if (>u n 2) (then (return -1)))
-  (let ([xs (slice-prefix words n)])
-    (if-some (tag (slice-at? xs 0))
-      (then
-        (if-some (payload (slice-at? xs 1))
-          (then (if-some (e (intern (^ tag) (^ payload))) (read e) -1))
-          (else -1)))
-      (else -1))))
+  (if-some (e (intern (slice-prefix words n))) (read e) -1))
 (expose "decode" decode)`));
   const input = new Int32Array(e.memory.buffer, 16, 2);
   for (const tag of [-1, 0, 1, 2, 3, 256]) {
