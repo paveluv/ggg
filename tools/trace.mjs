@@ -303,6 +303,9 @@ export function trace(index, read, query) {
   // independent of repeated names and adjacent numeric addresses.
   function checkedRoot(name, capacity) {
     if (capacity === -2) name = 'frame-zeroed';
+    if (capacity === -3) {
+      return { name, storage: 'vector', elements: null, elementBytes: 4 };
+    }
     return { name, elements: capacity < 0 ? null : capacity, elementBytes: 4 };
   }
   function checkedRange(root, source, facts, guards) {
@@ -310,6 +313,7 @@ export function trace(index, read, query) {
     for (let v = source; v; v = v.parent) chain.push(v);
     let count = root.elements === null ? `len(${root.name})` :
       String(root.elements);
+    if (root.storage === 'vector') count = `vec-count(${root.name})`;
     const starts = [], explicitChecks = [];
     let lookup;
     for (const v of chain.reverse()) {

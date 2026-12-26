@@ -123,6 +123,10 @@
 (define-record-type proof
   (fields root count bound offset index hit steps key mode))
 
+;; Every view of a vector captures its own base, but all those views
+;; borrow the same owner. Only the latter identifies competing paths.
+(define-record-type vector-source (fields owner base))
+
 ;; Only checked-body issues these. Decide a guard when its code is
 ;; expanded, in execution order, with the ordinary branch facts.
 (define-record-type checked-note (fields mode source code id key assert?))
@@ -203,8 +207,10 @@
                                 (make-eq-hashtable) '() '())))
   (define (private name) (private-in name home))
   (define (runtime name)
-    (private-in name (def-lib (hashtable-ref *prelude* 'for #f))))
-  (define (scoped? v) (and (proof? v) (layout-def? (proof-mode v))))
+    (private-in name (hashtable-ref *libs* '(meta checked-runtime) #f)))
+  (define (owner? v) (and (proof? v) (eq? (proof-mode v) 'vector)))
+  (define (scoped? v)
+    (and (proof? v) (or (layout-def? (proof-mode v)) (owner? v))))
   (define (loaned? vars)
     (exists (lambda (b) (and (proof? (cdr b)) (not (scoped? (cdr b)))))
             vars))
@@ -218,17 +224,22 @@
   ;; suspends its exclusive parent for the lifetime of the reborrow.
   (define (conflict why)
     (schwa-error "S6001: ~a" why))
-  (define (access p vars)
+  (define (owner p)
+    (let ([r (proof-root p)])
+      (if (vector-source? r) (vector-source-owner r) r)))
+  (define (access! root mode vars stop)
     (let scan ([rest vars])
       (unless (null? rest)
         (let ([other (cdar rest)])
-          (unless (eq? p other)
-            (when (and (proof? other)
-                       (eq? (proof-root p) (proof-root other))
-                       (or (eq? (proof-mode p) 'exclusive)
+          (unless (eq? stop other)
+            (when (and (proof? other) (not (scoped? other))
+                       (eq? root (owner other))
+                       (or (eq? mode 'exclusive)
                            (eq? (proof-mode other) 'exclusive)))
               (conflict "competing access to a borrowed buffer"))
-            (scan (cdr rest))))))
+            (scan (cdr rest)))))))
+  (define (access p vars)
+    (unless (scoped? p) (access! (owner p) (proof-mode p) vars p))
     p)
   (define (inherited p)
     (if (eq? 'root (proof-mode p)) 'shared (proof-mode p)))
@@ -421,7 +432,9 @@
       (car (capture v (list `(let ,bs (if ,count (then ,loop))))))))
   (define (base p)
     (let ([root (proof-root p)])
-      (if (konst? root) (private (konst-name root)) root)))
+      (cond [(konst? root) (private (konst-name root))]
+            [(vector-source? root) (vector-source-base root)]
+            [else root])))
   (define (at p offset)
     (if offset `(+ ,(base p) ,offset) (base p)))
   (define (access-one x vars store)
@@ -540,11 +553,12 @@
           code)))
   ;; Only the top frame can allocate. Consequently a scoped object
   ;; used as a field was allocated here or in an enclosing frame.
+  (define (top-region vars)
+    (find (lambda (b) (eq? (cdr b) 'region)) vars))
   (define (check-region! name vars)
     (let ([found (and (id? name) (assq name vars))])
-      (unless (and found
-                   (eq? found (find (lambda (b) (eq? (cdr b) 'region)) vars)))
-        (lifetime))))
+      (unless (and found (eq? found (top-region vars))) (lifetime))
+      found))
   (define (region x vars)
     (unless (and (pair? (cdr x)) (list? (cadr x))
                  (= (length (cadr x)) 1) (id? (caadr x)))
@@ -570,6 +584,42 @@
         (make-proof p n (if (integer? n) n 16384) #f #f #f
                     (if (null? bs) (list take) (list take (list 'let bs)))
                     p 'exclusive))))
+  ;; Only the header is stable across growth. Retain its allocating
+  ;; region on every alias so reserve cannot leave a younger base in it.
+  (define (new-owner x vars)
+    (unless (and (= (length x) 3) (named? (caddr x) 'i32)) (outside))
+    (let* ([r (check-region! (cadr x) vars)]
+           [v (private 'vector)]
+           [make (cost 'call x (list (runtime 'vector-make)))])
+      (make-proof v #f 0 #f #f #f (list `(let ([,v ,make]))) r 'vector)))
+  (define (vector-operand id vars mode grows?)
+    (let ([b (and (id? id) (assq id vars))])
+      (unless (and b (owner? (cdr b))) (outside))
+      (let* ([p (cdr b)] [v (proof-root p)])
+        (access! v mode vars #f)
+        (when (and grows? (not (eq? (proof-key p) (top-region vars))))
+          (lifetime))
+        v)))
+  (define (vector-view x vars mode)
+    (unless (and (pair? (cdr x)) (list? (cadr x))
+                 (= (length (cadr x)) 2) (id? (caadr x)))
+      (outside))
+    (let* ([v (vector-operand (cadadr x) vars mode #f)]
+           [base (private (id-name (cadadr x)))] [count (private 'count)]
+           [p (make-proof (make-vector-source v base) count 8192
+                          #f #f #f '() base mode)])
+      `(let ([,base (,(runtime 'vector-base) ,v)]
+             [,count (,(runtime 'vector-length) ,v)])
+         ,@(body (cddr x) (cons (cons (caadr x) p) vars)))))
+  (define (vector-op x vars name)
+    (let* ([read? (eq? name 'vector-length)]
+           [grows? (memq name '(vector-reserve! vector-try-reserve!
+                                vector-append!))])
+      (unless (= (length x) (if grows? 3 2)) (outside))
+      (let* ([mode (if read? 'shared 'exclusive)]
+             [v (vector-operand (cadr x) vars mode grows?)]
+             [code (cons* (runtime name) v (body (cddr x) vars))])
+        (if (or read? (eq? name 'vector-clear!)) code (cost 'call x code)))))
   (define (scoped layout place steps)
     (make-proof place #f 0 #f #f #f steps place layout))
   ;; Use the static row planner's field resolution, completeness and
@@ -686,6 +736,15 @@
         [(offset-of function) x]
         [(with-frame) (region x vars)]
         [(frame-zeroed) (zeroed x vars)]
+        [(vec-of) (new-owner x vars)]
+        [(with-view) (vector-view x vars 'shared)]
+        [(with-view!) (vector-view x vars 'exclusive)]
+        [(vec-count) (vector-op x vars 'vector-length)]
+        [(vec-reserve!) (vector-op x vars 'vector-reserve!)]
+        [(vec-try-reserve!) (vector-op x vars 'vector-try-reserve!)]
+        [(vec-append-one!) (vector-op x vars 'vector-append!)]
+        [(vec-pop!) (vector-op x vars 'vector-pop!)]
+        [(vec-clear!) (vector-op x vars 'vector-clear!)]
         [(new) (construct x vars)]
         [(block loop br throw return_call)
          (unless (and (pair? (cdr x)) (id? (cadr x))) (outside))

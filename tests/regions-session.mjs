@@ -19,6 +19,16 @@ const lines = [
   '(all)',
   '(func (scratch [n i32]) -> i32 (with-frame (r) (new r point [x n])))',
   '(scratch 11)',
+  '(func (last [n i32]) -> i32 (with-frame (r) ' +
+    '(let ([v (vec-of r i32)]) (vec-reserve! v n) ' +
+    '(vec-append-one! v n) (with-view (xs v) (^ (slice-at xs 0))))))',
+  '(last 33)',
+  '(func (last [n i32]) -> i32 (with-frame (r) ' +
+    '(let ([v (vec-of r i32)] [a v]) ' +
+    '(with-view (xs v) (vec-append-one! a n) (slice-len xs)))))',
+  '(last 8193)',
+  '(all)',
+  '(last 77)',
 ];
 
 for (const flags of [[], ['--chez']]) {
@@ -28,8 +38,10 @@ for (const flags of [[], ['--chez']]) {
   if (r.error) throw r.error;
   const log = r.stdout + r.stderr;
   assert.equal(r.status, 0, log);
-  assert.equal(log.match(/it stopped: unreachable/g)?.length, 1, log);
+  assert.equal(log.match(/it stopped: unreachable/g)?.length, 2, log);
+  assert.equal(log.match(/S6001/g)?.length, 1, log);
   assert.equal(log.match(/S6002/g)?.length, 1, log);
-  assert.deepEqual(log.match(/^\d+$/gm), ['42', '16384', '16384', '11'], log);
+  assert.deepEqual(log.match(/^\d+$/gm),
+    ['42', '16384', '16384', '11', '33', '16384', '77'], log);
 }
 console.log('both sessions recover the arena and preserve valid definitions');

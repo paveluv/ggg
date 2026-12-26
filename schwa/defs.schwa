@@ -56,6 +56,7 @@
    ;; libraries
    lib lib-new lib-label lib-own-label
    c-lib c-libs c-prelude prelude! in-lib! code-lib in-code!
+   c-runtime runtime!
    schwas? lib-below? below-has below-said lib-live? lib-session open-now
    lent? unlend! unlent unlent! unlent-def
    open-of loads-kept loads-keep loads-back!
@@ -857,6 +858,7 @@
   (set! c-rerun 0)
   (set! c-loaded (vec-of who i32))
   (set! c-prelude (map-of who i32))
+  (set! c-runtime none)
   (set! c-table-fns (vec-of who i32))
   (set! ended-fn none)
   (set! slots-free 0)
@@ -1057,6 +1059,10 @@
 (var c-libs (@? (vec i32)) none)        ; all of them, a vector
 (var c-prelude (@? (map i32)) none)     ; what every library can name
                                         ; unasked: atom -> definition
+
+(var c-runtime (@? lib) none)           ; private checked helpers
+(func (runtime! [l (@ lib)])
+  (set! c-runtime l))
 
 (func (prelude! [l (@ lib)])
   (set! c-prelude (lib.exports l)))
@@ -3486,6 +3492,6 @@
 (roots (defs-roots!)
   any-names any-env c-who c-atoms c-forms c-path c-loaded c-exports
   c-segments c-strings valued ended-fn c-lib c-libs c-prelude c-placed
-  c-promised start-fn shaders c-table-fns cur-fn code-lib cur-forms
+  c-runtime c-promised start-fn shaders c-table-fns cur-fn code-lib cur-forms
   shade-for shade-reach unlent cur-unit c-session-defs
   words-were cur-uses layout-in-hand)

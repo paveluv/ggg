@@ -2,6 +2,9 @@
   (memory (export "memory") 2)
   (global $used (mut i32) (i32.const 0))
   (tag $lost)
+  (func $visit (param i32) (param $n i32) (result i32)
+    (if (i32.eqz (local.get $n)) (then (throw $lost)))
+    (local.get $n))
   ;; Independent arena. Reserve an even number of words, clear the
   ;; requested words and pass address and count to the callee.
   (func $reserve (param $size i32) (result i32)
@@ -21,9 +24,6 @@
     (memory.fill (local.get $p) (i32.const 0)
                  (i32.mul (local.get $n) (i32.const 4)))
     (local.get $p))
-  (func $visit (param i32) (param $n i32) (result i32)
-    (if (i32.eqz (local.get $n)) (then (throw $lost)))
-    (local.get $n))
   ;; Keep the result or exception on the stack across the restore.
   (func $run (param $n i32) (result i32)
     (local $saved i32)

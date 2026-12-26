@@ -3225,3 +3225,23 @@
 (checked)
 (func (bad) -> i32
   (with-frame (r) (no-checks (slice-len (frame-zeroed r i32 1)))))
+;;; a vector alias cannot grow under a view
+(checked)
+(func (bad)
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [a v])
+      (with-view (xs v) (vec-append-one! a 7)))))
+;;; vector storage cannot outlive a younger mark
+(checked)
+(func (bad)
+  (with-frame (r)
+    (let ([v (vec-of r i32)])
+      (with-frame (s) (vec-reserve! v 8)))))
+;;; an owner is not a raw address
+(checked)
+(func (bad) -> i32 (with-frame (r) (let ([v (vec-of r i32)]) v)))
+;;; a vector view cannot escape
+(checked)
+(func (bad) -> i32
+  (with-frame (r)
+    (let ([v (vec-of r i32)]) (with-view (xs v) xs))))

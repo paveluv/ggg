@@ -230,6 +230,59 @@ add('new', ['region', 'layout', ['fields ...', 'body']],
   (let ([p (new r point [y 2] [x 40])]) (+ (point.x p) (point.y p))))`, 42, {
     ...frames, mutations: 'Advance the frame mark and write the fields.',
   });
+const vectors = {
+  ...checked, exampleContext: '', hostContract,
+  constraints: 'Use a local i32 vector owner or alias. Growth needs its ' +
+    'allocating region on top. No structural changes under a view.',
+  invalidation: 'A new view needs fresh bounds proofs.',
+  failure: 'S6001 for competing access. S6002 for a lifetime violation.',
+};
+const vec = ['vector', 'owner'];
+const scratch = code => `(with-frame (r)
+  (let ([v (vec-of r i32)])
+    ${code}))`;
+add('vec-of', ['region', 'i32'],
+  'Create an empty frame vector. A local alias shares its identity.',
+  scratch('(vec-count v)'), 0, {
+    ...vectors, mutations: 'Reserve and initialize a private header.',
+    failure: 'S6002 outside the region. Insufficient frame space traps.',
+  });
+add('vec-count', [vec], 'Read the number of initialized elements.',
+  scratch('(vec-append-one! v 9) (vec-count v)'), 1, vectors);
+add('vec-append-one!', [vec, 'value'],
+  'Evaluate the value, reserve, write the word, then increase count.',
+  scratch('(vec-append-one! v 42) (vec-pop! v)'), 42, {
+    ...vectors, mutations: 'May relocate the data. Appends one i32.',
+    failure: 'S6001 under a view. Insufficient space traps.',
+  });
+add('with-view', [binding, body],
+  'Borrow the initialized prefix for reading until the body ends.',
+  scratch(`(vec-append-one! v 12)
+    (with-view (xs v) (^ (slice-at xs 0)))`), 12, {
+    ...vectors, signature: '(with-view (name vector) body ...)',
+  });
+add('with-view!', [binding, body],
+  'Lend the prefix exclusively. Elements can change within the body.',
+  scratch(`(vec-append-one! v 2)
+    (with-view! (xs v) (set! (^ (slice-at xs 0)) 7))
+    (vec-pop! v)`), 7, {
+    ...vectors, signature: '(with-view! (name vector) body ...)',
+  });
+const reserve = {
+  ...vectors, mutations: 'May relocate the data. Keeps count and elements.',
+};
+add('vec-reserve!', [vec, elements('extra')],
+  'Reserve space for additional elements. Trap on failure.',
+  scratch('(vec-reserve! v 16) (vec-count v)'), 0, reserve);
+add('vec-try-reserve!', [vec, elements('extra')],
+  'Return 1 on success or 0 without changing the vector on failure.',
+  scratch('(vec-try-reserve! v 8193)'), 0, reserve);
+add('vec-pop!', [vec], 'Remove and return the last word. Empty traps.',
+  scratch('(vec-append-one! v 3) (vec-pop! v)'), 3,
+  { ...vectors, mutations: 'Decrease count by one.' });
+add('vec-clear!', [vec], 'Forget all elements and retain the allocation.',
+  scratch('(vec-append-one! v 3) (vec-clear! v) (vec-count v)'), 0,
+  { ...vectors, mutations: 'Set count to zero.' });
 add('no-checks', [body],
   'Run the body in order. Require no implicit guards and no opaque calls.',
   `(let ([i 2])

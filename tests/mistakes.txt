@@ -2056,3 +2056,19 @@ line 5: bad: S6002: invalid use of a frame region or scoped value
 line 4: bad: S4002: no-checks: (frame-zeroed r i32 1) is an opaque call
   in (let ((base (frame-zeroed r i32 1))) (i32 1))
   in (begin (let ((base (frame-zeroed r i32 1))) (i32 1)))
+> a vector alias cannot grow under a view
+line 7: bad: S6001: competing access to a borrowed buffer
+  in (vec-append-one! a 7)
+  in (with-view (xs v) (vec-append-one! a 7))
+> vector storage cannot outlive a younger mark
+line 7: bad: S6002: invalid use of a frame region or scoped value
+  in (vec-reserve! v 8)
+  in (with-frame (s) (vec-reserve! v 8))
+> an owner is not a raw address
+line 4: bad: S6002: invalid use of a frame region or scoped value
+  in (let ((v (vec-of r i32))) v)
+  in (with-frame (r) (let ((v (vec-of r i32))) v))
+> a vector view cannot escape
+line 6: bad: S4000: checked code needs a scalar value
+  in (with-view (xs v) xs)
+  in (let ((v (vec-of r i32))) (with-view (xs v) xs))

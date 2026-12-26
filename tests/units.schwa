@@ -11,6 +11,7 @@
 (module (tests units)
   (import (internals (ggg base))
           (internals (ggg heap))
+          (internals (meta checked-runtime))
           (ggg vec)
           (ggg text)
           (ggg map)
@@ -519,6 +520,25 @@
   (for (i 0 n)
     (map-put! m (+ i 1000) i))
   77)
+
+;; Observe actual relocation and the unchanged header and mark on
+;; failed reserve. Only the test can look behind a checked view.
+(test a-frame-vector
+  (let ([mark (region-mark)] [v (vector-make)])
+    (check (= (vector-length v) 0))
+    (for (i 0 8) (vector-append! v i))
+    (let ([old (vector-base v)])
+      (vector-append! v 42)
+      (check (!= old (vector-base v))))
+    (let ([now (region-mark)] [base (vector-base v)])
+      (check (= (vector-try-reserve! v -1) 0))
+      (check (= (region-mark) now))
+      (check (= (vector-base v) base))
+      (check (= (vector-header.room v) 16))
+      (check (= (vector-length v) 9))
+      (check (= (vector-pop! v) 42))
+      (for (i 0 8) (check (= (^ (+ base i)) i))))
+    (region-restore! mark)))
 
 ;; What is added may be the vector's own, which moves as it grows, and
 ;; may be worked out by what adds to it.

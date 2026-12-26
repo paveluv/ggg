@@ -280,10 +280,10 @@ export function session(host) {
   // and with `thread`, that a thread stopped. A session without threads
   // may have a lock all the same.
   async function mend(thread) {
-    // The checked prelude has no host calls or escaped frame addresses.
+    // The checked runtime has no host calls or escaped frame addresses.
     // After a trap the stack is empty. Only the private mark survives.
     // Future allocations zero their slices or initialize every field.
-    const restore = kept['(meta prelude)']?.['region-restore!'];
+    const restore = kept['(meta checked-runtime)']?.['region-restore!'];
     if (restore) restore(0);
     mending = true;
     try {

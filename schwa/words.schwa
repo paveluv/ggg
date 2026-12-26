@@ -83,7 +83,9 @@
   ;; Contextual in the checked module. No new global reservations.
   checked no-checks slice-prefix slice-len slice-sub slice-at slice-at?
   each each-view nop unreachable i32.load sealed wrap unwrap slice i32.store
-  with-frame frame-zeroed new)
+  with-frame frame-zeroed new
+  vec-of with-view with-view! vec-count vec-reserve! vec-try-reserve!
+  vec-append-one! vec-pop! vec-clear!)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

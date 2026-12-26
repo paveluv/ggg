@@ -67,13 +67,14 @@ for (const rows of groups.values()) {
 // Catch drift beyond the few forms shown on the short card. Pin the
 // words inventory, prelude templates and the complete evaluation records.
 const prelude = words('meta/prelude.schwa');
+const runtime = words('meta/checked-runtime.schwa');
 const exported = prelude.match(/\(export ([^)]+)\)/)[1].split(' ');
 for (const symbol of exported) {
   if (symbol !== 'str') assert.ok(description(symbol), symbol);
 }
 const digest = createHash('sha256')
   .update(JSON.stringify([vocabulary.at(-1), instructions, prelude,
-                          records, numeric]))
+                          runtime, records, numeric]))
   .digest('hex').slice(0, 16);
 
 const show = (...names) => examples(description, names);
@@ -229,6 +230,15 @@ An escaping record or invalid region gives \`S6002\`.
 ${checkedDescription('new').exampleContext}
 
 ${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
+\`\`\`
+
+A vector stores initialized words. End its view before changing
+the length or reserving space, even through another name. A second
+vector in the frame can grow while the first is borrowed.
+
+\`\`\`scheme
+${examples(checkedDescription, ['vec-of', 'vec-append-one!', 'with-view',
+                               'with-view!', 'vec-try-reserve!'])}
 \`\`\`
 
 ${hostContract.replaceAll('. ', '.\n')}

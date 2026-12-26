@@ -149,9 +149,10 @@
            (return))))])
   (refuse form line "S4000: definition outside the checked subset"))
 
-;; A root is a buffer definition or a private parameter. Its identity
+;; A root is a buffer, private parameter or allocation. Its identity
 ;; survives subviews. A view has its own identity for bounds proofs.
-;; Rights: 0 available, 1 shared, 2 exclusive.
+;; Rights: 0 available, 1 shared, 2 exclusive, 3 vector owner.
+;; For owners the view slot holds the declaring region's identity.
 (layout evidence
   [record (@? layout-def)]              ; immutable scoped object
   [owner i32] [base (@ form)] [capacity i32] [rights i32]
@@ -212,23 +213,31 @@
   (observing (see-rule "S6001") (see-rejected (i32 x)))
   (oops (string-of "S6001: " (str why))))
 
+(macro (owner? p) (= (evidence.rights p) 3))
+(macro (scoped? p) (or (evidence.record p) (owner? p)))
+
 ;; Proof bindings are the loan stack. Check newer loans up to the
 ;; path being used. A child can use the parent it borrowed from, but
 ;; that parent cannot bypass a child when either is exclusive.
-(func (access! [vars (@? local)] [p (@ evidence)] [x (@? form)])
+(func (access-path! [vars (@? local)] [id i32] [mode i32] [stop (@? evidence)]
+                    [x (@? form)])
   (while-some (b vars (local.outer b))
     (when-some (q (local.proof b))
-      (when (= q p) (return))
-      (when (and (= (evidence.owner p) (evidence.owner q))
-                 (or (= (evidence.rights p) 2) (= (evidence.rights q) 2)))
+      (when (= q stop) (return))
+      (when (and (= id (evidence.owner q)) (not (owner? q))
+                 (or (= mode 2) (= (evidence.rights q) 2)))
         (conflict x "competing access to a borrowed buffer")))))
+
+(func (access! [vars (@? local)] [p (@ evidence)] [x (@? form)])
+  (unless (scoped? p)
+    (access-path! vars (evidence.owner p) (evidence.rights p) p x)))
 
 ;; A slice-taking function can only reach buffers through its
 ;; parameters. Other calls have no verified contract under a loan.
 (func (loaned? [vars (@? local)] [parameter i32]) -> i32
   (while-some (b vars (local.outer b))
     (when-some (p (local.proof b))
-      (unless (evidence.record p)
+      (unless (scoped? p)
         (when (or (not parameter) (= (evidence.capacity p) -1)) (return 1)))))
   0)
 
@@ -266,14 +275,14 @@
 (func (scalar [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([(code proof) (value x vars)])
     (when proof
-      (when (evidence.record (sure proof)) (lifetime x))
+      (when (scoped? (sure proof)) (lifetime x))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code needs a scalar value"))
     code))
 
 (func (view [x (@? form)] [vars (@? local)]) -> (@ evidence)
   (let ([(code proof) (value x vars)])
-    (when (and proof (evidence.record (sure proof))) (lifetime x))
+    (when (and proof (scoped? (sure proof))) (lifetime x))
     (unless (and proof (not (evidence.index (sure proof))))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code expects an i32 buffer or view"))
@@ -665,17 +674,19 @@
 ;; A region token is a binder, never an address. Only the innermost
 ;; mark can allocate, so every reference in a fresh object comes from
 ;; its own region or a longer-lived enclosing scope.
-(func (require-region! [name (@? form)] [vars (@? local)])
+(func (top-region [vars (@? local)]) -> (@? local)
   (while-some (b vars (local.outer b))
-    (when (or (local.region b) (= (local.name b) name))
-      (when (and (local.region b) (= (local.name b) name)) (return))
-      (break)))
-  (lifetime name))
+    (when (local.region b) (return b)))
+  none)
 
-;; Resolve helpers in the trusted prelude even under user shadowing.
+(func (require-region [name (@? form)] [vars (@? local)]) -> (@ local)
+  (let ([r (top-region vars)])
+    (unless (and r (form-id? name) (= r (find vars name))) (lifetime name))
+    (sure r)))
+
+;; Resolve runtime helpers privately even under user shadowing.
 (func (runtime [name (@ str)]) -> (@ form)
-  (let ([lib (def.lib (sure (lib-ref none (name-atom "for"))))])
-    (definition-id (sure (lib-ref lib (name-atom name))))))
+  (definition-id (sure (lib-ref c-runtime (name-atom name)))))
 
 (func (region [x (@? form)] [vars (@? local)]) -> (@ form)
   (unless (and (rest x) (= (form-length (second x)) 1)
@@ -688,17 +699,18 @@
     (row (sym w-let) (row (row mark (row (runtime "region-mark"))))
          (pair (sym w-frame-scope) (pair restore (body (after x) scope 0))))))
 
-(func (allocation [x (@? form)] [vars (@? local)] [name (@ str)] [n (@ form)])
-  -> (@ form)
-  (let ([code (row (runtime name) n)])
-    (if (and vars (local.asserted vars)) (note vars w-call x code none 0)
-        code)))
+(func (cost [vars (@? local)] [x (@? form)] [code (@ form)]) -> (@ form)
+  (if (and vars (local.asserted vars)) (note vars w-call x code none 0)
+      code))
+
+(macro (allocation x vars name n)
+  (cost vars x (row (runtime name) n)))
 
 (func (zeroed [x (@? form)] [vars (@? local)]) -> (@ evidence)
   (unless (and (= (form-length x) 4) (form-id? (third x))
                (= (form-atom (third x)) w-i32))
     (outside x))
-  (require-region! (second x) vars)
+  (drop (require-region (second x) vars))
   (let ([(n bs) (snap (third (rest x)) vars none)] [base (private "base")])
     ;; An excessive constant must still trap at the allocation. It
     ;; cannot establish a static bound for a later lookup.
@@ -713,6 +725,62 @@
       (step! v x bs none)
       (step! v x (row (row base code)) none)
       v)))
+
+;; An owner alias keeps the same stable header and allocating region.
+;; Its backing store may move only while that region is innermost.
+(func (new-owner [x (@? form)] [vars (@? local)]) -> (@ evidence)
+  (unless (and (= (form-length x) 3) (form-id? (third x))
+               (= (form-atom (third x)) w-i32))
+    (outside x))
+  (let ([r (require-region (second x) vars)] [v (private "vector")]
+        [p (root (i32 v) v v 0 3)]
+        [make (row (runtime "vector-make"))])
+    (set! (evidence.view p) (i32 r))
+    (step! p x (row (row v (cost vars x make))) none)
+    p))
+
+;; Check all active loans, including those older than the alias.
+(func (vector-operand [id (@? form)] [vars (@? local)] [mode i32] [grows i32]
+                      [x (@? form)]) -> (@ form)
+  (let ([b (if (form-id? id) (find vars id) none)]
+        [p (if b (local.proof (sure b)) none)])
+    (unless (and p (owner? (sure p))) (outside x))
+    (access-path! vars (evidence.owner (sure p)) mode none x)
+    (when (and grows (!= (evidence.view (sure p)) (i32 (top-region vars))))
+      (lifetime x))
+    (evidence.base (sure p))))
+
+;; Capture base and count together. A new loan of the same vector
+;; gets a fresh view identity, so earlier bounds cannot apply.
+(func (vector-view [x (@? form)] [vars (@? local)] [mode i32]) -> (@ form)
+  (unless (and (rest x) (= (form-length (second x)) 2)
+               (form-id? (first (second x))))
+    (outside x))
+  (let ([head (second x)] [id (second head)]
+        [v (vector-operand id vars mode 0 x)]
+        [base (private (form-name (sure c-forms) id))] [n (private "count")]
+        [p (root (i32 v) base n -3 mode)]
+        [bs (row (row base (row (runtime "vector-base") v))
+                 (row n (row (runtime "vector-length") v)))])
+    (set! (evidence.bound p) 8192)
+    (set! (evidence.view p) (i32 base))
+    (let ([scope (remember vars (first head) p)])
+      (pair (sym w-let) (pair bs (body (after x) scope 0))))))
+
+(func (vector-op [x (@? form)] [vars (@? local)] [op i32]) -> (@ form)
+  (let ([read (= op w-vec-count)]
+        [grow (one-of op w-vec-reserve! w-vec-try-reserve! w-vec-append-one!)])
+    (unless (= (form-length x) (if grow 3 2)) (outside x))
+    (let ([v (vector-operand (second x) vars (if read 1 2) grow x)]
+          [name (case op
+                  [(w-vec-count) "vector-length"]
+                  [(w-vec-reserve!) "vector-reserve!"]
+                  [(w-vec-try-reserve!) "vector-try-reserve!"]
+                  [(w-vec-append-one!) "vector-append!"]
+                  [(w-vec-pop!) "vector-pop!"]
+                  [else "vector-clear!"])]
+          [code (pair (runtime name) (pair v (body (after x) vars 0)))])
+      (if (or read (= op w-vec-clear!)) code (cost vars x code)))))
 
 ;; The M5 row walker supplies the same checked fields, including
 ;; embedded records, and visits initializers once in source order.
@@ -735,7 +803,7 @@
 
 (func (construct [x (@? form)] [vars (@? local)]) -> (@ evidence)
   (unless (and (>= (form-length x) 3) (form-id? (third x))) (outside x))
-  (require-region! (second x) vars)
+  (drop (require-region (second x) vars))
   (let ([d (definition (third x))])
     (unless (and (is? layout-def d) (= (def.lib (sure d)) (base-lib)))
       (outside x))
@@ -830,6 +898,12 @@
       [(w-with-frame) (values (region x vars) none)]
       [(w-frame-zeroed) (values none (zeroed x vars))]
       [(w-new) (values none (construct x vars))]
+      [(w-vec-of) (values none (new-owner x vars))]
+      [(w-with-view w-with-view!)
+       (values (vector-view x vars (if (= op w-with-view!) 2 1)) none)]
+      [(w-vec-count w-vec-reserve! w-vec-try-reserve! w-vec-append-one!
+        w-vec-pop! w-vec-clear!)
+       (values (vector-op x vars op) none)]
       [(w-try) (values (pair head (body args vars 3)) none)]
       [(w-break w-continue w-rethrow)
        (when args (outside x))
@@ -852,8 +926,7 @@
            [(and (= op w-loop) (local.writes (sure scope)))
             (values (note vars w-loop x code (local.writes (sure scope)) 0)
                     none)]
-           [(and (= op w-return_call) vars (local.asserted vars))
-            (values (note vars w-call x code none 0) none)]
+           [(= op w-return_call) (values (cost vars x code) none)]
            [else (values code none)]))]
       [(w-let) (values (bindings x vars) none)]
       [(w-no-checks)
@@ -923,9 +996,8 @@
          (let ([code (pair head
                            (if-is (f fn d) (then (arguments f x vars))
                                   (else (body args vars 0))))])
-           (values (if (and (or (is? fn d) (is? sig d))
-                            vars (local.asserted vars))
-                       (note vars w-call x code none 0)
+           (values (if (or (is? fn d) (is? sig d))
+                       (cost vars x code)
                        (comparison vars x op code))
                    none)))])))
 

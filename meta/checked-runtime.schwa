@@ -1,0 +1,82 @@
+;;; Private CPU storage for checked modules. User code sees only
+;;; the operations admitted by the checked pass, never these names.
+
+(library (meta checked-runtime)
+  (layer 0))
+
+;; The low sixteen bytes are reserved, so zero can report failure.
+;; Check available bytes before rounding to eight. Both offsets and
+;; the limit are aligned. The arena is laid out only when reached.
+(buffer region-space i64 8192)
+(var region-used i32 0)
+
+(func inline (region-mark) -> i32 region-used)
+(func inline (region-restore! [mark i32]) (set! region-used mark))
+
+(macro (region-take size failure)
+  (let ([bytes size] [at region-used])
+    (when (>u bytes (- 65536 at)) failure)
+    (set! region-used (bit-and (+ at bytes 7) -8))
+    (+ (i32 region-space) at)))
+
+(func (region-object [bytes i32]) -> i32
+  (region-take bytes (unreachable)))
+
+(func (region-words [count i32]) -> (@ i32)
+  (when (>u count 16384) (unreachable))
+  (let ([bytes (shl count 2)] [base (region-object bytes)])
+    (memory.fill ((@ u8) base) 0 bytes)
+    ((@ i32) base)))
+
+;; An owner keeps one stable header. Its empty base is never read.
+;; Growth copies only the initialized prefix. All backing allocations
+;; expire with the frame, including the ones superseded by a reserve.
+(layout vector-header [data (@ i32)] [count i32] [room i32])
+
+(func (vector-make) -> (@ vector-header)
+  (let ([v ((@ vector-header) (region-object (size-of vector-header)))])
+    (set! (vector-header.data v) ((@ i32) (i32 v)))
+    (set! (vector-header.count v) 0)
+    (set! (vector-header.room v) 0)
+    v))
+
+(func inline (vector-length [v (@ vector-header)]) -> i32
+  (vector-header.count v))
+
+(func inline (vector-base [v (@ vector-header)]) -> (@ i32)
+  (vector-header.data v))
+
+;; The header takes at least one byte, leaving less than 16384 words.
+;; Thus 8192 is the last power of two that fits. Test before adding.
+;; Round up in one step to a power of two in [8,8192], then scale.
+(func (vector-try-reserve! [v (@ vector-header)] [n i32]) -> i32
+  (let ([used (vector-header.count v)])
+    (when (>u n (- 8192 used)) (return 0))
+    (let ([want (+ used n)])
+      (when (>u want (vector-header.room v))
+        (let ([room (shl 1 (- 32 (i32.clz (bit-or 7 (- want 1)))))]
+              [base (region-take (shl room 2) (return 0))])
+          (memory.copy ((@ i32) base) (vector-header.data v) (shl used 2))
+          (set! (vector-header.data v) ((@ i32) base))
+          (set! (vector-header.room v) room))))
+    1))
+
+(func (vector-reserve! [v (@ vector-header)] [n i32])
+  (unless (vector-try-reserve! v n) (unreachable)))
+
+;; The value has already been evaluated, including any nested writes.
+;; Load the base after reserve. Publish only after writing the word.
+(func inline (vector-append! [v (@ vector-header)] [value i32])
+  (let ([n (vector-header.count v)])
+    (when (= n (vector-header.room v)) (vector-reserve! v 1))
+    (set! (^ (+ (vector-header.data v) n)) value)
+    (set! (vector-header.count v) (+ n 1))))
+
+(func inline (vector-pop! [v (@ vector-header)]) -> i32
+  (let ([n (vector-header.count v)])
+    (unless n (unreachable))
+    (set! (vector-header.count v) (- n 1))
+    (^ (+ (vector-header.data v) (- n 1)))))
+
+(func inline (vector-clear! [v (@ vector-header)])
+  (set! (vector-header.count v) 0))

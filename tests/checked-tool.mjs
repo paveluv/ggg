@@ -63,6 +63,9 @@ assert.deepEqual(part.guards.map(g => g.condition),
 for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
                     'wrap', 'unwrap', 'function',
                     'slice-len', '^', 'with-frame', 'frame-zeroed', 'new',
+                    'vec-of', 'with-view', 'with-view!', 'vec-count',
+                    'vec-reserve!', 'vec-try-reserve!', 'vec-append-one!',
+                    'vec-pop!', 'vec-clear!',
                     'slice-sub', 'slice-at', 'slice-at?', 'if-some']) {
   const [d] = ask(0, 'describe', sum, name);
   assert.equal(d.checked, true);
@@ -98,6 +101,25 @@ try {
   const [region] = ask(1, 'check', file);
   assert.equal(region.code, 'S6002');
   assert.match(readFileSync(file, 'utf8').slice(...region.range), /missing/);
+
+  source(`(with-frame (r)
+            (let ([v (vec-of r i32)])
+              (vec-append-one! v 5)
+              (with-view! (xs v) (set! (^ (slice-at xs n)) 7))))`);
+  const edit = explain(file, '(set! (^ (slice-at xs n)) 7)');
+  assert.deepEqual(edit.access.root, {
+    name: 'v', storage: 'vector', elements: null, elementBytes: 4,
+  });
+  assert.equal(edit.access.capturedLength, 'vec-count(v)');
+  assert.equal(edit.access.permission, 'write');
+  assert.deepEqual(edit.guards.map(g => g.condition), ['n <u len(xs)']);
+  source(`(with-frame (r)
+            (let ([v (vec-of r i32)] [a v])
+              (with-view (xs v) (vec-append-one! a n))))`);
+  const [resize] = ask(1, 'check', file);
+  assert.equal(resize.code, 'S6001');
+  assert.equal(readFileSync(file, 'utf8').slice(...resize.range),
+               '(vec-append-one! a n)');
 
   const fill = `(module (${dir.replace('/', ' ')} input) (checked))
 (buffer words i32 4)

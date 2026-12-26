@@ -482,7 +482,18 @@
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         ;; what a session is typed later is no file's
         (hashtable-delete! *own-names* lib)
-        (for-each (lambda (x) (load-form! lib x)) (cdr forms))
+        (for-each
+         (lambda (x)
+           ;; A macro can synthesize the name of the frame form.
+           (when (and (lib-checked? lib)
+                      (not (hashtable-ref *libs* '(meta checked-runtime) #f))
+                      (let needs? ([v (form-datum x)])
+                        (if (pair? v)
+                            (or (needs? (car v)) (needs? (cdr v)))
+                            (memq v '(with-frame macro)))))
+             (load-library! '(meta checked-runtime)))
+           (load-form! lib x))
+         (cdr forms))
         ;; a layout that a field named a place of, and nothing defined
         (let ([p (find (lambda (p) (eq? (layout-def-lib (car p)) lib))
                        *promised*)])

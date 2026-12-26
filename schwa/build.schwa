@@ -3203,6 +3203,9 @@
             ;; a library that was loaded for it left its own file here
             (in-lib! l))
           (for (i 0 (vec-count forms) 2)
+            (when (and (lib.checked l) (not c-runtime)
+                       (needs-runtime? ((@? form) (vec-i32 forms i))))
+              (runtime! (load-meta "checked-runtime")))
             (definition-begins!)
             ;; what a bracket too many left outside is said with that
             ;; bracket, at the end
@@ -3292,19 +3295,19 @@
           (return (values path source)))))
     (fail-at c-path line (no-library name (sure named)))))
 
-;; Loads schwa's own macros, the ones that are written in schwa, and
-;; gives their names to every library.
-(func (load-prelude!)
-  (let
-    ([name (form-cons (sure c-forms) (form-symbol-named (sure c-forms) "meta")
-                      (form-cons (sure c-forms)
-                                 (form-symbol-named (sure c-forms) "prelude")
-                                 none 0)
-                      0)]
-     [l (load-library! name 0)])
-    (prelude! l)
-    ;; they are no library of a program's, and none of a session's
-    (vec-shorten! (sure c-loaded) 0)))
+(func (load-meta [part (@ str)]) -> (@ lib)
+  (let ([fs (sure c-forms)])
+    (load-library! (list2 (form-symbol-named fs "meta")
+                          (form-symbol-named fs part) 0) 0)))
+
+;; Only a frame can create storage. A macro can construct that name
+;; by joining words, so include the runtime for any checked macro.
+;; Resolve before expanding functions, like an ordinary dependency.
+(func (needs-runtime? [x (@? form)]) -> i32
+  (while (= (form-kind x) kind-pair)
+    (when (needs-runtime? (form-car x)) (return 1))
+    (set! x (form-cdr x)))
+  (and (form-id? x) (one-of (form-atom x) w-with-frame w-macro)))
 
 ;;; ---------------------------------------------------------------- mistakes
 ;;; A build that is asked to may go on after a mistake, and say more
@@ -3573,9 +3576,8 @@
     (for (k 0 (vec-count (sure c-libs)))
       (let ([l ((@ lib) (vec-i32 (sure c-libs) k))]
             [defs (lib.defs l)] [i (map-next defs 0)])
-        ;; Only reachable prelude helpers belong to this program.
-        ;; Never lay out the unused arena in a full address space.
-        (when (= (lib.exports l) c-prelude) (continue))
+        ;; Never lay out an unused runtime arena in a full address space.
+        (when (= l c-runtime) (continue))
         (while (>= i 0)
           (let ([d ((@ def) (map-value-at defs i))])
             (when (and (= (def.kind d) def-fn) (fn.body (sure-is fn d))
@@ -3627,7 +3629,9 @@
     (expand-new!)
     (expansion-reset!)
     (observing (units-noted! (see-describing?)))
-    (load-prelude!)))
+    (prelude! (load-meta "prelude"))
+    ;; Macros are available by default and need no session piece.
+    (vec-shorten! (sure c-loaded) 0)))
 
 ;; Returns a session's own library: a module's top file that has no
 ;; file, and is written as it is used. `imports` is the libraries it
@@ -3649,8 +3653,9 @@
         (fail "S4000: a checked session has no child"))
       (when (checked-header? imports (not above) 0)
         (set! (lib.checked l) 1)
-        ;; Give private frame helpers a piece without importing them.
-        (lib-loaded! (sure (def.lib (sure (lib-ref none (name-atom "for"))))))
+        ;; A later statement can open a frame. Give private helpers
+        ;; a shared piece now, without importing any names.
+        (runtime! (load-meta "checked-runtime"))
         (set! imports none))
       (while imports
         (let ([form (form-car imports)])
