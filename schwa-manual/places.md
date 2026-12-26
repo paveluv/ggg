@@ -247,6 +247,15 @@ For a cursor that changes, test the current value on each turn. The
     sum))
 ```
 
+## Nominal fields
+
+A checked row can hold [a handle or a callback
+value](language.md#handles-and-checked-callbacks) in a four-byte field.
+Reading it preserves its declared type. Its address is private. A
+read-only record can widen to a sealed base while retaining the same
+field types. A writable slot for a particular subtype cannot widen to
+a slot that accepts any base value.
+
 ## Records of several kinds
 
 A checked module uses [sealed sums](language.md#sealed-sums). The

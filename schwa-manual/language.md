@@ -57,9 +57,11 @@ in order. The sum wraps like `i32.add`. See
 
 The header must contain only `(checked)`. Exposed functions take scalar
 parameters and return a scalar or no value. Internal functions can also
-pass and return [sealed records](#sealed-sums). The scalar types are
-`i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
-`let`, `begin`, `if`, `select`, `return`, `drop` and scalar local updates.
+pass and return [sealed records](#sealed-sums),
+[handles and callbacks](#handles-and-checked-callbacks). The scalar
+types are `i32`, `i64`, `f32` and `f64`. Use local calls, numeric
+expressions, `let`, `begin`, `if`, `select`, `return`, `drop` and local
+updates.
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
 raw addresses and loads, stores, shared memory and the three-part
@@ -75,8 +77,8 @@ trap, exhaust resources, loop forever or compute a wrong answer.
 
 Checked modules also accept [static records](#static-rows-and-field-offsets).
 The host must leave record bytes untouched between calls, including
-private tags. The exported Wasm memory gives a host the power to break
-this contract.
+private tags, handles and callback indices. The exported Wasm memory
+gives a host the power to break this contract.
 
 ### Subviews and indexed reads
 
@@ -298,8 +300,9 @@ read requires a named, nonempty buffer or table of the field's exact
 layout. It selects the first record. Address arithmetic, writing a
 field and following a stored place are outside the checked subset.
 Only `i32` buffers supply views.
-Checked `const` accepts `offset-of`. Checked buffer counts and field
-counts must be integer literals.
+Checked `const` accepts `offset-of`, `function` and `wrap` with an
+integer literal. Checked buffer counts and field counts must be
+integer literals.
 
 A checked `buffer` is valid only when all its elements can start out
 zero. Numbers and nullable places allow zero. Check inherited fields,
@@ -375,6 +378,68 @@ earlier result. General runtime construction is still future work.
 Ordinary modules retain the
 [computed discriminator](places.md#records-of-several-kinds).
 Their authors maintain the tag and storage invariants themselves.
+
+### Handles and checked callbacks
+
+A `handle` gives an `i32` a distinct type. Only the defining library
+or module may convert it to and from an integer. In this checked
+module the owner issues a texture and chooses a visitor at build time.
+
+```scheme
+(module (examples textures) (checked))
+(handle texture i32)
+(handle sampler i32)
+(alias image texture)
+
+(signature (visitor [t texture]) -> i32)
+(func (read-id [t image]) -> i32 (unwrap texture t))
+(layout job [target texture] [action visitor])
+(data next job
+  (row [target (wrap texture 42)]
+       [action (function visitor read-id)]))
+
+(func (run) -> i32 (visitor (job.action next) (job.target next)))
+(expose "run" run)
+```
+
+`(run)` returns 42. The row contains two four-byte words. The call
+loads the table index and the handle and performs a Wasm indirect
+call. Neither conversion adds an instruction.
+
+- **Identity.** `image` and `texture` mean the same type. A `sampler`
+  with the very same bits fails where `texture` is required. Compare
+  two handles of the same type with `=` or `!=`. Use explicit initial
+  values, even for zero. Arithmetic, casts, truth tests and assigning
+  a bare integer all fail. A handle alone says nothing about whether
+  a resource still exists or who can use it after release.
+- **Ownership.** Ordinary libraries can export a handle type and
+  functions that issue or consume it. Neither importing the type,
+  giving it another name nor expanding an exported macro transfers
+  conversion rights. Use `(wrap texture n)` and `(unwrap texture t)`
+  inside the owner. Both forms evaluate their value once. Local
+  definitions of `wrap` or `unwrap` take precedence.
+- **Callbacks.** In checked code `(function visitor read-id)` checks
+  the exact parameter and result types and returns a `visitor`. A
+  second signature with the same parameters and result is distinct.
+  Keep the same signature across assignments, arguments, results,
+  branches and fields. `(visitor f x)` evaluates `f` before `x` and
+  calls that saved value. A literal index, even zero, is invalid.
+- **Storage.** Use initialized locals, constants and internal calls.
+  Checked rows can also store handles and callbacks in individual
+  fields. A buffer of such records would skip construction and fails
+  with `S5002`, including through an embedded record. There is no
+  mutable slot, raw address or host parameter for these values.
+- **Effects.** Every checked target belongs to the same closed CPU
+  module. The same restrictions apply to direct and indirect calls.
+  Imports, table operations and raw stores are unavailable. A call
+  can still trap or diverge. `no-checks` rejects both kinds of calls.
+  The standalone module keeps its table private. A session depends
+  on its host to maintain the table.
+
+Ordinary signatures retain their low-level `i32` index convention for
+host, thread and shader code. Keep handle types out of raw signatures,
+tables, globals, host interfaces and addressable storage. Use ordinary
+typed functions for access across library boundaries.
 
 ### Other definitions
 
@@ -541,7 +606,7 @@ not. There are no implicit conversions between variables: `(f32 n)`,
 (one-of x 1 4 5)                               ; x worked out once
 (select a b test)                              ; both worked out, no jump
 (visitor v node)                               ; a call through a value
-(function visitor f)                           ; f's value, an i32
+(function visitor f)                           ; visitor in checked code
 ```
 
 `(inc! place by)` works out the place once, reads it, works out

@@ -5,9 +5,158 @@ tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
-rows and checked zero initialization (M5A) and sealed sums (M5B). See the
+rows and checked zero initialization (M5A), sealed sums (M5B) and
+nominal handles and checked callbacks (M5C). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M5C. Handles and checked callbacks
+
+[Nominal types](schwa-manual/language.md#handles-and-checked-callbacks)
+ship in `0038c2c`. Measurements compare with M5B at `8e06cba`.
+
+### Design decisions
+
+- [Type identity](schwa/defs.schwa) comes from the original declaration.
+  A handle uses the existing type-name machinery and points to itself.
+  An alias copies its target's identity. A checked signature names
+  itself too. A spare tag on the compiler's definition pointer keeps
+  these types disjoint from places, GC references and tuples. The
+  [Chez implementation](meta/schwa.ss) uses the declaration object.
+  Both erase to `i32` when emitting the machine types.
+- [The expander](schwa/expand.schwa) checks `wrap` and `unwrap` against
+  the library implementing the code. A captured name in an exported
+  macro grants no privilege. Literals, omitted initializers, casts,
+  truth tests and arithmetic cannot create or expose a handle. Both
+  operands of an equality must have the same type. A handle describes
+  the kind of resource. It carries no proof of lifetime or ownership.
+- [The checked pass](schwa/checked.schwa) admits signatures, constants
+  and initialized fields. A callback keeps its signature through
+  local mutation, argument evaluation, returns and branch joins.
+  The function and signature must agree on all types. Both must
+  belong to the same closed checked module. All targets share its
+  CPU effect restrictions. There are no unreviewed imports or table
+  writes. `no-checks` still refuses opaque calls. More precise
+  per-function effects belong to M6D.
+- The standalone table is private. The host must preserve static
+  records, including their callback slots. A session also trusts its
+  host to maintain the table. [Session edits](tests/nominal-session.mjs)
+  compare types even if the old and new constants have identical bits.
+  Incompatible changes invalidate their users and roll back. A body
+  edit that keeps the signature updates the existing callback.
+- Ordinary libraries can share handles through typed calls. Ordinary
+  signatures keep raw indices for existing low-level protocols such
+  as shader dispatch and thread entry. Functions with nominal inputs
+  or results cannot cross a raw interface, including `ref.func` and
+  element segments. A stored checked handle or callback requires an
+  explicit row initializer. There is no public writable slot.
+
+### Verification
+
+- [The gate](tests/nominal.mjs) compares both compilers with
+  [hand-written WAT](tests/reference-nominal.wat). The entire 143-byte
+  module matches, including the nine-byte indirect call body, table
+  contents and four-byte field. No runtime tag, conversion or extra
+  load is needed. The gate runs a visitor over a sealed record and
+  checks evaluation order. Both compilers and the instrumented build
+  reject 79 invalid uses, including a writable covariant slot.
+- Ran all sections of `tests/compile.sh`, split after an interrupted
+  run. Chez, two self-builds and the high-memory build agreed. All
+  37 fixtures and 50 shared programs matched. Another 13 programs
+  require the self-hosted compiler. Both modes passed 145 units.
+  There were 400 meta checks, 615 diagnostic cases and 70 headers.
+  An instrumented run caught a read past a short alias declaration.
+  After checking arity first, the instrumented compiler matched 98
+  programs and 685 diagnostic and header results. All 240 malformed
+  inputs completed without an internal trap.
+- The language card ran 124 examples and 366 numeric instructions.
+  The manual's texture example returned 42 with both compilers.
+  Tool tests distinguish handles from aliases and locate an invalid
+  callback index. Both session engines passed incompatible edits and
+  rollback. The ordinary session suite, long runs, forced sweeps and
+  thread tests passed. There is no held-out agent repair rate for M5C.
+- All 117 fixed-input modules and 54 shader builds matched M5B byte
+  for byte. On updated sources, 60 of 63 programs retained their
+  bytes. Console (+2,537) and desktop core (+2,438) embed compiler
+  code. The new unit test added 264 bytes. Tailwind stayed at 63,447
+  bytes. Its 11 games and 6,178 shots produced the same transcript.
+  All 75 SPIR-V shaders passed `spirv-val`. Tint and Apple's Metal
+  compiler were unavailable.
+
+### Compiler cost
+
+| Measure | M5B | M5C | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 361,174 | 363,495 | +0.64% |
+| REPL bytes | 310,585 | 312,981 | +0.77% |
+| Tool backend bytes | 371,283 | 373,870 | +0.70% |
+| Self-build requests | 1,224,801 | 1,230,434 | +0.46% |
+| Requested bytes | 38,234,925 | 38,403,910 | +0.44% |
+| Peak arena bytes | 39,702,280 | 39,904,352 | +0.51% |
+
+The core added 2,321 bytes, including 1,727 code, 474 data, 112
+names and eight function declarations. The net source change in
+`meta/` and `schwa/` was +248 lines (+363, −115). On fixed compiler
+input, [arena use](tools/compiler-arena.mjs) grew by two requests and
+20 bytes. Peak storage stayed unchanged for that input and Tailwind.
+
+[Fresh builds](tools/compiler-growth.mjs) used Node 26.14.0 on CPU 3
+of a Threadripper PRO 9965WX. Each compiler built its own sources.
+Each run used three warmups and 61 alternating pairs with startup
+and file output. Other suites used separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 136.22 → 137.27 | +0.77% | +0.57% | 151.04 → 204.05 |
+| Tailwind | 58.65 → 58.96 | +0.53% | +0.20% | 60.60 → 61.01 |
+| Tiny | 21.96 → 22.21 | +1.15% | +0.17% | 29.81 → 30.24 |
+
+The repeat self-build median was 142.70 → 143.51 ms. The p95 moved
+in the opposite direction, 179.38 → 155.17 ms. With other suites
+finished, 101 pairs gave 137.87 → 138.51 ms (+0.46%) and a p95
+of 143.51 → 150.29 ms (+4.72%). Tailwind took 57.17 → 57.35 ms
+and the tiny file took 19.86 → 19.67 ms in that run.
+
+In 31 pairs nested calls took 55.52 → 56.49 ms and wide calls took
+25.35 → 25.63 ms. Outputs stayed at 1,976 and 531 bytes. Chez took
+758.47 → 761.69 ms over 15 pairs on CPU 4.
+
+Warm edits took 15.38 → 15.71 and 12.98 → 14.32 microseconds in
+101 paired batches of 50 after 20 warmups on CPU 4. The second
+result rose 10.36%. In two longer runs of 1,001 batches after 100
+warmups the medians were 7.90 → 7.82 and 7.91 → 7.85 microseconds.
+The short-run increase did not persist.
+
+Temporary phase probes used 61 alternating pairs after five warmups,
+fresh instances and `--no-liftoff` on CPU 8. Every output matched the
+ordinary build. Neither compiler uses checked bodies in its own code.
+Phase medians need not sum to the total.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M5B |
+|---|---:|---:|
+| Setup, files and definitions | 6.39 → 6.43 | 6.44 → 6.38 |
+| Reading forms | 8.62 → 8.67 | 8.71 → 8.70 |
+| Expansion and typing | 29.08 → 29.39 | 28.86 → 29.16 |
+| Link and trim outside expansion | 10.37 → 10.45 | 10.35 → 10.50 |
+| Encoding | 6.76 → 6.87 | 6.66 → 6.78 |
+| Checking remaining definitions | 2.79 → 2.81 | 2.77 → 2.78 |
+| Whole interval | 64.46 → 64.76 | 64.00 → 64.48 |
+
+**Size review.** The core is 18,315 bytes above M0 (+5.31%).
+Cumulative growth includes 13,578 bytes of code, 2,797 of data and
+1,693 of names. The largest new bodies since M0 check operations
+(1,372 bytes), check definitions (1,001) and plan rows (704).
+M5C's largest body increases were handle conversion (172), definition
+checking (165) and operator checks (139). Sharing declaration parsing,
+type lowering and soft keyword handling brought the 363,735-byte
+first draft down to 363,495 bytes while closing raw table escapes.
+Fresh self-build medians rose 3.13% and 3.46% since M0.
+
+**Decision.** Keep M5C. The added code enforces module boundaries,
+construction and call identity. The dispatch example matches WAT and
+the fixed programs show no code growth. Keep profiling both baselines
+during M6. Start with the checked pass if it grows further, especially
+duplicate syntax and type checks.
 
 ## M5B. Sealed sums
 

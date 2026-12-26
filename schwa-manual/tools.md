@@ -187,6 +187,15 @@ field, direct subtypes and tag numbers. Put the declaration before
 storage and offset queries. Use `case-is` to read a variant. Supplying
 its tag in a row gives `S5001`. A zeroed buffer gives `S5002`.
 
+For [handles and callbacks](language.md#handles-and-checked-callbacks),
+`describe` distinguishes a `handle` with representation `i32` from a
+transparent `alias`. A callback constant shows its declared signature.
+Use `describe` on `function`, `wrap` or `unwrap` in a checked module
+for executable examples. `S5004` marks invalid declarations, illegal
+conversions, literal indices and operations such as arithmetic on a
+handle. For a mismatched argument, check the reported expected and
+actual types. An invalid initializer inside a row gives `S5001`.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
