@@ -63,5 +63,7 @@
   "inspect" "element")
 (host-func (see-rejected [form i32]) "inspect" "rejected")
 (host-func (see-offset [instr i32] [offset i32]) "inspect" "offset")
-(host-func (see-guard [prefix i32] [parent i32] [limit i32] [dynamic i32])
+(host-func (see-guard [source i32] [parent i32] [op (@ str)]
+                      [name (@ str)] [capacity i32] [limit i32]
+                      [start i32] [dynamic i32] [miss i32])
   "inspect" "guard")

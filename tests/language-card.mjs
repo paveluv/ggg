@@ -138,18 +138,27 @@ Dynamic addresses need independent bounds and lifetime checks.
 \`sure\` and \`sure-is\` make unchecked assumptions. Prefer a guard or a
 match. \`inc!\` and \`dec!\` perform non-atomic updates.
 
-## Checked prefix
+## Checked views and elements
 
 The [prefix sum](../examples/prefix-sum.schwa) uses a \`(checked)\` header.
 One unsigned guard checks its dynamic count before the walk.
-The view retains that count even if the original local changes.
+A view retains its bounds even if the original locals change. For a
+subview, check \`start <=u length\` before \`count <=u length - start\`.
+An empty suffix at the end is valid.
+
+A required lookup checks \`index <u length\` before computing an address.
+An impossible literal gives \`S4001\`. A dynamic miss traps. An optional
+lookup returns \`none\` on any miss. Use \`if-some\` to bind the element
+before a read. Earlier traps in the operands still stop the call.
 
 These function bodies use a zeroed buffer in a checked module.
 
 \`\`\`scheme
 ${checkedDescription('each').exampleContext}
 
-${examples(checkedDescription, ['slice-prefix', 'slice-len', 'each', '^'])}
+${examples(checkedDescription, ['slice-prefix', 'slice-sub', 'slice-len',
+                               'slice-at', 'slice-at?', 'if-some', 'each',
+                               '^'])}
 \`\`\`
 
 ${hostContract.replace('. ', '.\n')}

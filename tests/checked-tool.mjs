@@ -44,7 +44,24 @@ assert.equal(loop.condition, 'i <u n');
 assert.equal(loop.stride, 1);
 assert.equal(loop.origins[0].source, '(each (p xs) (inc! s (^ p)))');
 
-for (const name of ['checked', 'each', 'slice-prefix', 'slice-len', '^']) {
+const slices = 'examples/slices.schwa';
+const get = explain(slices, '(^ (slice-at words i))');
+assert.equal(get.access.lookup.optional, false);
+assert.equal(get.guards[0].condition, 'i <u 4096');
+assert.equal(get.guards[0].onFailure, 'trap');
+assert.equal(get.access.itemGuards, 1);
+const maybe = explain(slices, '(^ p)');
+assert.equal(maybe.guards[0].onFailure, 'none');
+assert.equal(maybe.access.lookup.optional, true);
+assert.equal(maybe.facts.some(f => f.stride), false);
+assert.equal(explain(slices, '(slice-at? words i)').type, '(@? i32)');
+const part = explain(slices, '(slice-sub words start count)');
+assert.deepEqual(part.view.starts, ['start']);
+assert.deepEqual(part.guards.map(g => g.condition),
+                 ['start <=u 4096', 'count <=u 4096 - start']);
+
+for (const name of ['checked', 'each', 'slice-prefix', 'slice-len', '^',
+                    'slice-sub', 'slice-at', 'slice-at?', 'if-some']) {
   const [d] = ask(0, 'describe', sum, name);
   assert.equal(d.checked, true);
   assert.equal(d.exampleKind, 'tested expression');
@@ -87,17 +104,38 @@ try {
   assert.deepEqual(nested.guards.map(g => g.condition),
                    ['n <=u 2', '1 <=u len(xs)']);
 
+  source(`(let ([xs (slice-sub a n 1)] [ys (slice-sub b 0 n)])
+            (each (x xs) (inc! s (^ x)))
+            (inc! s (^ (slice-at ys 1))))`);
+  const window = explain(file, '(^ x)');
+  assert.equal(window.access.itemGuards, 0);
+  assert.deepEqual(window.access.starts, ['n']);
+  assert.deepEqual(window.guards.map(g => g.condition),
+                   ['n <=u 4', '1 <=u 4 - n']);
+  const other = explain(file, '(^ (slice-at ys 1))');
+  assert.equal(other.access.root.name, 'b');
+  assert.equal(other.guards.at(-1).condition, '1 <u len(ys)');
+  source('(if-some (p (slice-at? b (+ 1 1))) (then (inc! s (^ p))))');
+  const miss = explain(file, '(slice-at? b (+ 1 1))');
+  assert.equal(miss.view.lookup.outcome, 'none');
+  assert.deepEqual(miss.guards, []);
+
   writeFileSync(file, readFileSync(file, 'utf8').replace('b i32', 'b i64'));
   assert.equal(ask(1, 'check', file)[0].code, 'S4000');
 
-  for (const [expr, code] of [['(slice-len (slice-prefix b 3))', 'S4001'],
-                              ['(i32.load 16)', 'S4000']]) {
+  for (const [expr, code, blame = expr] of [
+    ['(slice-len (slice-prefix b 3))', 'S4001', '(slice-prefix b 3)'],
+    ['(slice-len (slice-sub b 1 2))', 'S4001', '(slice-sub b 1 2)'],
+    ['(^ (slice-at b (+ 1 1)))', 'S4001', '(slice-at b (+ 1 1))'],
+    ['(^ (slice-at? b 1))', 'S4000'],
+    ['(i32.load 16)', 'S4000'],
+  ]) {
     source(`(inc! s ${expr})`);
     const [bad] = ask(1, 'check', file);
     assert.equal(bad.code, code);
     assert.deepEqual(bad.edits, []);
     const why = readFileSync(file).subarray(...bad.range).toString();
-    assert.equal(why, code === 'S4001' ? '(slice-prefix b 3)' : expr);
+    assert.equal(why, blame);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

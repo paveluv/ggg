@@ -1,0 +1,19 @@
+(module (examples slices) (checked))
+(buffer words i32 4096)
+
+(func (get [i i32]) -> i32
+  (^ (slice-at words i)))
+
+(func (get-or [i i32] [fallback i32]) -> i32
+  (if-some (p (slice-at? words i))
+    (then (^ p))
+    (else fallback)))
+
+(func (sum-window [start i32] [count i32]) -> i32
+  (let ([part (slice-sub words start count)] [sum 0])
+    (each (p part) (inc! sum (^ p)))
+    sum))
+
+(expose "get" get)
+(expose "get-or" get-or)
+(expose "sum-window" sum-window)

@@ -6,7 +6,7 @@
   (layer 20)
   (import (ggg base) (ggg heap) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro))
-  (export checked-definition! checked-body checked-expression))
+  (export checked-definition! checked-body checked-expression checked-number))
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
@@ -55,12 +55,17 @@
          (when (and (is? fn d) (= (def.lib (sure d)) c-lib)) (return))))])
   (refuse form line "S4000: definition outside the checked subset"))
 
-;; A view keeps the definition and captured element count. There is
-;; one memory with four-byte elements and read access. An element adds
-;; a private index whose loop establishes the bound on every entry.
+;; All offsets and indices count elements in one immutable i32 root.
+;; Only a successful if-some may discharge a pending hit condition.
 (layout evidence
-  [root (@ konst)] [count (@ form)] [bound i32] [prefix (@? form)]
-  [index (@? form)] [walk (@? form)] [steps (@? form)])
+  [root (@ konst)] [count (@ form)] [bound i32] [offset (@? form)]
+  [index (@? form)] [hit (@? form)] [steps (@? form)]
+  [source (@? form)] [walk (@? form)])
+
+(func (copy-proof [v (@ evidence)]) -> (@ evidence)
+  (let ([p (mem-new c-who evidence)])
+    (memory.copy p v (size-of evidence))
+    p))
 
 (layout local
   [name (@? form)] [proof (@? evidence)] [outer (@? local)])
@@ -120,39 +125,126 @@
 (func (capture [v (@ evidence)] [code (@? form)]) -> (@? form)
   (first (wrap (evidence.steps v) (row code))))
 
-;; A constant outside the upper bound is impossible even if an earlier
-;; prefix was dynamic. Check each parent before evaluating the next
-;; count. Use unsigned comparisons so a negative count also traps.
-(func (prefix-view [x (@? form)] [vars (@? local)]) -> (@ evidence)
-  (unless (= (form-length x) 3) (outside x))
-  (let ([v (view (second x) vars)] [n (scalar (third x) vars)]
-        [limit (evidence.count v)] [bound (evidence.bound v)]
-        [key (private "count")] [test 1]
-        [result (mem-new c-who evidence)])
-    (when (= (form-kind n) kind-int)
-      (when (>u (form-int-value n) (i64 bound))
-        (observing (see-rule "S4001") (see-rejected (i32 x)))
-        (oops "S4001: slice-prefix count is outside the source view"))
-      (set! bound (i32 (form-int-value n)))
-      (when (or (= bound 0) (= (form-kind limit) kind-int))
-        (set! test 0)))
-    (observing
-      (see-guard (i32 x) (i32 (evidence.prefix v))
-                 (if (= (form-kind limit) kind-int)
-                     (i32 (form-int-value limit)) -1) test))
-    (memory.copy result v (size-of evidence))
-    (set! (evidence.count result) key)
-    (set! (evidence.bound result) bound)
-    (set! (evidence.prefix result) x)
-    (let ([guard (if test
-                     (row (row (sym w-if) (row (sym w->u) key limit)
-                               (row (sym w-then) (row (sym w-unreachable)))))
-                     none)]
-          [step (pair (sym w-let)
-                      (pair (row (row key (sym w-i32) n)) guard))])
+(macro (literal? x) (= (form-kind x) kind-int))
+(macro (number n) (form-int (sure c-forms) (i64 n)))
+
+(hook (checked-number [x (@? form)]) -> (@? form))
+
+;; Only closed arithmetic goes to the ordinary constant folder. Never
+;; duplicate a call, a local read, a guard or a write to find a bound.
+(func (arithmetic? [x (@? form)]) -> i32
+  (when (!= (form-kind x) kind-pair) (return (literal? x)))
+  (let ([op (form-atom (first x))] [args (rest x)])
+    (unless (or (and (>= op w-+) (<= op w-shr-u)) (= op w-i32))
+      (return 0))
+    (while args
+      (unless (arithmetic? (first args)) (return 0))
+      (set! args (rest args)))
+    1))
+
+;; A literal needs no local. All other operands are bound as i32,
+;; including on an optional miss. There are at most two per step.
+(func (snap [x (@? form)] [vars (@? local)] [bs (@? form)])
+  -> ((@ form) (@? form))
+  (let ([code (scalar x vars)])
+    (when (and (= (form-kind code) kind-pair) (arithmetic? code))
+      (set! code (checked-number code)))
+    (when (literal? code)
+      (let ([n (form-int-value code)])
+        (when (and (>= n -2147483648) (<= n 4294967295))
+          (return (values (sure code) bs)))))
+    (let ([key (private "index")] [one (row (row key (sym w-i32) code))])
+      (if bs (form-set-cdr! bs one) (set! bs one))
+      (values key bs))))
+
+(func (impossible [x (@? form)]) -> never
+  (observing (see-rule "S4001") (see-rejected (i32 x)))
+  (oops "S4001: range or index is outside the source view"))
+
+(func (guard [op i32] [a (@ form)] [b (@ form)] [tail (@? form)])
+  -> (@ form)
+  (pair (row (sym w-if) (row (sym op) a b)
+             (row (sym w-then) (row (sym w-unreachable)))) tail))
+
+(func (step! [p (@ evidence)] [x (@? form)] [bs (@? form)] [tests (@? form)])
+  (set! (evidence.source p) x)
+  (when (or bs tests)
+    (let ([step (pair (sym w-let) (pair bs tests))])
       (observing (see-lowered (i32 x) (i32 step)))
-      (set! (evidence.steps result) (pair step (evidence.steps v))))
-    result))
+      (set! (evidence.steps p) (pair step (evidence.steps p))))))
+
+(func (plus [a (@? form)] [b (@ form)]) -> (@ form)
+  (cond
+    [(not a) b]
+    [(and (literal? a) (literal? b))
+     (form-int (sure c-forms) (+ (form-int-value a) (form-int-value b)))]
+    [else (row (sym w-+) a b)]))
+
+(macro (observe-range x v start test miss)
+  (observing
+    (let ([root (evidence.root v)])
+      (see-guard (i32 x) (i32 (evidence.source v))
+                 (form-name (sure c-forms) (first x))
+                 (form-name (sure c-forms) (sym (def.atom root)))
+                 (shr-u (konst.size root) 2)
+                 (if (literal? (evidence.count v)) (evidence.bound v) -1)
+                 start test miss))))
+
+;; Capture both operands before either test. Once a <=u limit is
+;; established, limit - a cannot wrap. A dynamic parent's upper
+;; bound can disprove an access but cannot prove one.
+(func (subview [x (@? form)] [vars (@? local)] [sub i32]) -> (@ evidence)
+  (unless (= (form-length x) (+ 3 sub)) (outside x))
+  (let ([v (view (second x) vars)] [p (copy-proof v)]
+        [limit (evidence.count v)] [bound (evidence.bound v)]
+        [bs (@? form) none] [a (@ form) (number 0)]
+        [check 0] [tail (after x)])
+    (when sub
+      (set! (values a bs) (snap (first tail) vars none))
+      (set! tail (rest tail))
+      (when (literal? a)
+        (when (>u (form-int-value a) (i64 bound)) (impossible x))
+        (dec! bound (i32 (form-int-value a))))
+      (unless (and (literal? a) (= (form-int-value a) 0))
+        (set! check (not (and (literal? a) (literal? limit))))
+        (set! limit (if check (row (sym w--) limit a) (number bound)))
+        (set! (evidence.offset p) (plus (evidence.offset v) a))))
+    (let ([(n bindings) (snap (first tail) vars bs)]
+          [tests (@? form) none])
+      (when (literal? n)
+        (when (>u (form-int-value n) (i64 bound)) (impossible x))
+        (set! bound (i32 (form-int-value n))))
+      (unless (and (literal? n) (or (= bound 0) (literal? limit)))
+        (set! tests (guard w->u n limit none)))
+      (observe-range x v check (!= tests none) 0)
+      (when check (set! tests (guard w->u a (evidence.count v) tests)))
+      (set! (evidence.count p) n)
+      (set! (evidence.bound p) bound)
+      (step! p x bindings tests)
+      p)))
+
+;; A required lookup traps at construction, even if unused. For an
+;; optional one retain the predicate on the captured values. No raw
+;; address, including the one-past address, is formed on a miss.
+(func (lookup-at [x (@? form)] [vars (@? local)] [maybe i32]) -> (@ evidence)
+  (unless (= (form-length x) 3) (outside x))
+  (let ([v (view (second x) vars)] [p (copy-proof v)]
+        [(i bs) (snap (third x) vars none)]
+        [limit (evidence.count v)] [bound (evidence.bound v)]
+        [miss (or (= bound 0)
+                  (and (literal? i) (>=u (form-int-value i) (i64 bound))))]
+        [test (not (or miss (and (literal? i) (literal? limit))))]
+        [tests (@? form) none])
+    (set! (evidence.index p) i)
+    (cond
+      [maybe
+       (set! (evidence.hit p) (if test (row (sym w-<u) i limit)
+                                  (number (not miss))))]
+      [miss (impossible x)]
+      [test (set! tests (guard w->=u i limit none))])
+    (observe-range x v 0 test miss)
+    (step! p x bs tests)
+    p))
 
 ;; The expression forms of a body or argument list. Preserve the
 ;; original locations on the new list spine.
@@ -171,7 +263,7 @@
     start))
 
 ;; Scalar locals still go through let-one and its borrowing rules.
-;; Split their list only where a prefix needs to run before the next
+;; Split their list only where a proof needs to run before the next
 ;; initializer. A copied proof introduces no Wasm local.
 (func (bindings [x (@? form)] [vars (@? local)]) -> (@ form)
   (unless (and (rest x) (form-list? (second x))) (outside x))
@@ -183,9 +275,18 @@
         (let ([name (first b)] [a (second b)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
+            [(and (= len 3) (scalar? a)) (set! init (scalar (third b) vars))]
             [(= len 3)
-             (unless (scalar? a) (outside b))
-             (set! init (scalar (third b) vars))]
+             (unless (and (= (form-length a) 2)
+                          (or (at-head a w-@) (at-head a w-@?))
+                          (form-id? (second a))
+                          (= (form-atom (second a)) w-i32))
+               (outside b))
+             (set! (values init proof) (value (third b) vars))
+             (unless (and proof (evidence.index (sure proof))
+                          (= (at-head a w-@?)
+                             (!= (evidence.hit (sure proof)) none)))
+               (outside b))]
             [(and (scalar? a) (not (find vars a))) (set! init a)]
             [else (set! (values init proof) (value a vars))])
           (set! vars (remember vars name proof))
@@ -209,9 +310,9 @@
       (set! bs (rest bs)))
     (pair (sym w-begin) (wrap steps (body (after x) vars 0)))))
 
-;; i starts at zero on every execution. let-one may reuse the
-;; function's initial zero only outside a loop. The maximum count is
-;; below 2^29, so the unit step cannot wrap.
+;; Walk in root-relative indices. The checks have already proved
+;; offset + count <= root count < 2^29. Compute that end once before
+;; entering the loop, keeping offset arithmetic out of every read.
 (func (walk [x (@? form)] [vars (@? local)] [source (@? form)])
   -> (@? form)
   (unless (and (rest x) (= (form-length (second x)) 2)
@@ -219,8 +320,16 @@
     (outside x))
   (let ([head (second x)] [v (view (second head) vars)]
         [count (evidence.count v)] [i (private "index")]
-        [more (private "more")] [p (mem-new c-who evidence)])
-    (memory.copy p v (size-of evidence))
+        [more (private "more")] [p (copy-proof v)]
+        [limit count] [init (row (row i (private "i32")))])
+    (when-some (a (evidence.offset v))
+      (set! init (row (row i (sym w-i32) a)))
+      (set! limit (plus a count))
+      (unless (literal? limit)
+        (let ([end (private "end")])
+          (form-set-cdr! init (row (row end (sym w-i32) (plus i count))))
+          (set! limit end)))
+      (set! (evidence.offset p) none))
     (set! (evidence.index p) i)
     (set! (evidence.walk p) source)
     (set! (evidence.steps p) none)
@@ -228,7 +337,7 @@
           [forms (body (after x) vars 0)]
           [add (row (sym w-+) i (form-int (sure c-forms) 1))]
           [next (row (sym w-local.tee) i add)]
-          [again (row (sym w-br_if) more (row (sym w-<u) next count))]
+          [again (row (sym w-br_if) more (row (sym w-<u) next limit))]
           [end forms])
       (if end
           (begin
@@ -236,25 +345,48 @@
             (form-set-cdr! end (row again)))
           (set! forms (row again)))
       (let ([looping (pair (sym w-loop) (pair more forms))]
-            [start (row (sym w-if) count (row (sym w-then) looping))]
-            [init (row i (private "i32"))])
-        (capture v (row (sym w-let) (row init) start))))))
+            [start (row (sym w-if) count (row (sym w-then) looping))])
+        (capture v (row (sym w-let) init start))))))
 
 (func (read-one [x (@? form)] [vars (@? local)]) -> (@ form)
   (unless (= (form-length x) 2) (outside x))
   (let ([(code proof) (value (second x) vars)])
-    (unless (and proof (evidence.index (sure proof)))
+    (unless (and proof (evidence.index (sure proof))
+                 (not (evidence.hit (sure proof))))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
-      (oops "S4000: checked code requires an each element"))
+      (oops "S4000: checked read needs a proven element"))
     (let ([p (sure proof)] [root (evidence.root p)]
-          [addr (row (sym w-+) (definition-id root) (evidence.index p))]
-          [load (row (sym w-i32.load) addr)])
-      (observing
-        (see-element (i32 load) (form-name (sure c-forms)
-                                          (sym (def.atom root)))
-                     (shr-u (konst.size root) 2)
-                     (i32 (evidence.prefix p)) (i32 (evidence.walk p))))
-      load)))
+          [i (sure (evidence.index p))])
+      ;; Type-check an erased success arm without forming a bad address.
+      (when (= i (sym w-none)) (return (row (sym w-i32) (number 0))))
+      (let ([addr (row (sym w-+) (definition-id root)
+                       (plus (evidence.offset p) i))]
+            [load (row (sym w-i32.load) addr)])
+        (observing
+          (see-lowered (i32 x) (i32 load))
+          (see-element (i32 load) (form-name (sure c-forms)
+                                            (sym (def.atom root)))
+                       (shr-u (konst.size root) 2)
+                       (i32 (evidence.source p)) (i32 (evidence.walk p))))
+        (sure (capture p load))))))
+
+;; Only the new name in the first arm carries a successful proof.
+(func (match-element [x (@? form)] [vars (@? local)]) -> (@? form)
+  (unless (and (one-of (form-length x) 3 4)
+               (= (form-length (second x)) 2) (form-id? (first (second x))))
+    (outside x))
+  (let ([head (second x)] [(code proof) (value (second head) vars)])
+    (unless (and proof (evidence.hit (sure proof))) (outside x))
+    (let ([v (sure proof)] [p (copy-proof v)] [hit (sure (evidence.hit v))]
+          [yes (remember vars (first head) p)])
+      (set! (evidence.hit p) none)
+      (set! (evidence.steps p) none)
+      (when (and (literal? hit) (= (form-int-value hit) 0))
+        (set! (evidence.index p) (sym w-none)))
+      (let ([then (body (row (third x)) yes 1)]
+            [arms (rest (after x))])
+        (form-set-cdr! then (body arms vars 1))
+        (capture v (pair (sym w-if) (pair hit then)))))))
 
 ;; The ordinary resolver will recheck signatures and scalar types.
 ;; Record dependencies here too, including uses erased by this pass.
@@ -281,7 +413,11 @@
            (observing (see-rule "S4000") (see-rejected (i32 x)))
            (oops "S4000: checked code permits only scalar locals here")))
        (values (pair head (pair (first args) (body (rest args) vars 0))) none)]
-      [(w-slice-prefix) (values none (prefix-view x vars))]
+      [(w-slice-prefix w-slice-sub)
+       (values none (subview x vars (= op w-slice-sub)))]
+      [(w-slice-at w-slice-at?)
+       (values none (lookup-at x vars (= op w-slice-at?)))]
+      [(w-if-some) (values (match-element x vars) none)]
       [(w-slice-len)
        (unless (= (form-length x) 2) (outside x))
        (let ([v (view (second x) vars)])

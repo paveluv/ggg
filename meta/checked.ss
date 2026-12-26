@@ -1,6 +1,5 @@
-;;; meta/checked.ss — the closed, checked CPU subset. The only source
-;;; of a load is an element of a bounded walk. No unchecked operation,
-;;; user-supplied address or address type passes through this elaboration.
+;;; meta/checked.ss — the closed, checked CPU subset. Every load needs
+;;; a bounded index, either from a lookup or from a walk.
 
 (define (checked-scalar? x)
   (and (id? x) (memq (id-name x) '(i32 i64 f32 f64))))
@@ -36,11 +35,9 @@
     [(macro) (void)]
     [else (outside)]))
 
-;; Identity is the buffer definition, never its address. The length
-;; is either the declared count or a private immutable let binding.
-;; A pending step captures its operand before testing the new bound.
-(define-record-type checked-view (fields root count bound steps))
-(define-record-type checked-element (fields root index))
+;; Positions count elements from the declaration, never bytes.
+;; A pending step evaluates its operands before testing the new bound.
+(define-record-type proof (fields root count bound offset index hit steps))
 
 (define (checked-body forms params)
   (define home (base-lib))
@@ -52,64 +49,140 @@
     (schwa-error "S4000: operation outside the checked subset"))
   (define (scalar x vars)
     (let ([v (value x vars)])
-      (when (or (checked-view? v) (checked-element? v))
+      (when (proof? v)
         (schwa-error "S4000: checked code needs a scalar value"))
       v))
   (define (body xs vars)
     (map (lambda (x) (scalar x vars)) xs))
   (define (view x vars)
     (let ([v (value x vars)])
-      (unless (checked-view? v)
+      (unless (and (proof? v) (not (proof-index v)))
         (schwa-error "S4000: checked code expects an i32 buffer or view"))
       v))
 
-  ;; Work inward from the last prefix. The outermost binding is the
-  ;; first one evaluated. A failed guard prevents all later operands.
   (define (capture v code)
-    (fold-left
-     (lambda (code step)
-       (let ([name (car step)] [x (cadr step)] [limit (caddr step)])
-         (list `(let ([,name i32 ,x])
-                  ,@(if limit `((if (>u ,name ,limit) (then (unreachable))))
-                        '())
-                  ,@code))))
-     code (checked-view-steps v)))
-  (define (prefix x vars)
+    (fold-left (lambda (code step) (list (append step code)))
+               code (proof-steps v)))
+  (define (step v bs tests)
+    (if (and (null? bs) (null? tests)) (proof-steps v)
+        (cons (cons* 'let bs tests) (proof-steps v))))
+  (define (arithmetic? x)
+    (if (pair? x)
+        (and (id? (car x))
+             (let ([op (id-name (car x))])
+               (or (memq op alike-ops)
+                   (memq op '(not and or abs sqrt floor ceil trunc nearest
+                              i32))))
+             (for-all arithmetic? (cdr x)))
+        (or (boolean? x) (char? x) (and (integer? x) (exact? x)))))
+  (define (fold-number code)
+    (let* ([n (ask-form code '() 'i32)]
+           [v (if (eq? (node-type n) 'i32) (untyped n #f) n)])
+      (and (lit? v) (integer? (lit-value v)) (exact? (lit-value v))
+           (lit-value v))))
+  (define (snap x vars)
+    (let* ([code (scalar x vars)]
+           [n (cond [(boolean? code) (if code 1 0)]
+                    [(char? code) (char->integer code)]
+                    [(and (integer? code) (exact? code)) code]
+                    [(and (pair? code) (arithmetic? code)) (fold-number code)]
+                    [else #f])])
+      (if (and n (<= -2147483648 n 4294967295))
+          (values n '())
+          (let ([key (private 'index)])
+            (values key (list (list key 'i32 code)))))))
+  (define (impossible)
+    (schwa-error "S4001: range or index is outside the source view"))
+  (define (plus a b)
+    (cond [(not a) b]
+          [(and (integer? a) (integer? b)) (+ a b)]
+          [else `(+ ,a ,b)]))
+  (define (subview x vars sub?)
+    (unless (= (length x) (if sub? 4 3)) (outside))
+    (let*-values ([(v) (view (cadr x) vars)]
+                  [(a as) (if sub? (snap (caddr x) vars) (values 0 '()))]
+                  [(size) (proof-count v)]
+                  [(max) (proof-bound v)])
+      (when (and (integer? a) (not (<= 0 a max))) (impossible))
+      (let-values ([(n ns) (snap (if sub? (cadddr x) (caddr x)) vars)])
+        (let* ([bound (if (integer? a) (- max a) max)]
+               [shift? (not (eqv? a 0))]
+               [check? (and shift? (not (and (integer? a) (integer? size))))]
+               [limit (cond [check? `(- ,size ,a)] [shift? bound] [else size])]
+               [offset (proof-offset v)])
+          (when (and (integer? n) (not (<= 0 n bound))) (impossible))
+          (make-proof
+           (proof-root v) n (if (integer? n) n bound)
+           (if shift? (plus offset a) offset) #f #f
+           (step v (append as ns)
+                 `(,@(if check? `((if (>u ,a ,size) (then (unreachable)))) '())
+                   ,@(if (and (integer? n) (or (= n 0) (integer? limit))) '()
+                         `((if (>u ,n ,limit) (then (unreachable))))))))))))
+  (define (lookup-at x vars maybe?)
     (unless (= (length x) 3) (outside))
-    (let* ([v (view (cadr x) vars)] [n (scalar (caddr x) vars)]
-           [known (and (integer? n) (exact? n) n)]
-           [limit (checked-view-count v)] [bound (checked-view-bound v)]
-           [name (private 'count)])
-      (when (and known (not (<= 0 known bound)))
-        (schwa-error "S4001: slice-prefix count is outside the source view"))
-      (let ([test (and (not (and known (or (= known 0) (integer? limit))))
-                       limit)])
-        (make-checked-view (checked-view-root v) name (or known bound)
-                           (cons (list name n test) (checked-view-steps v))))))
+    (let*-values ([(v) (view (cadr x) vars)]
+                  [(i bs) (snap (caddr x) vars)]
+                  [(limit) (proof-count v)]
+                  [(bound) (proof-bound v)]
+                  [(miss?) (or (= bound 0)
+                               (and (integer? i) (not (and (<= 0 i)
+                                                          (< i bound)))))]
+                  [(test?) (not (or miss? (and (integer? i)
+                                              (integer? limit))))])
+      (when (and miss? (not maybe?)) (impossible))
+      (make-proof (proof-root v) limit bound (proof-offset v) i
+                  (and maybe? (cond [miss? 0] [test? `(<u ,i ,limit)] [else 1]))
+                  (step v bs (if (and test? (not maybe?))
+                                 `((if (>=u ,i ,limit) (then (unreachable))))
+                                 '())))))
+  (define (element v i)
+    (make-proof (proof-root v) (proof-count v) (proof-bound v)
+                (proof-offset v) i #f '()))
+  (define (match-element x vars)
+    (unless (and (memv (length x) '(3 4)) (list? (cadr x))
+                 (= (length (cadr x)) 2) (id? (caadr x)))
+      (outside))
+    (let ([v (value (cadadr x) vars)])
+      (unless (and (proof? v) (proof-hit v)) (outside))
+      (let* ([hit (proof-hit v)]
+             [p (element v (if (eqv? hit 0) 'none (proof-index v)))]
+             [inner (cons (cons (caadr x) p) vars)]
+             [yes (branch (caddr x) inner)]
+             [no (map (lambda (b) (branch b vars)) (cdddr x))])
+        (car (capture v (list `(if ,hit ,yes ,@no)))))))
   (define (each x vars)
     (unless (and (pair? (cdr x)) (list? (cadr x)) (= (length (cadr x)) 2)
                  (id? (caadr x)))
       (outside))
     (let* ([v (view (cadadr x) vars)]
-           [count (checked-view-count v)] [i (private 'index)]
+           [count (proof-count v)] [i (private 'index)]
            [more (private 'more)]
-           [p (make-checked-element (checked-view-root v) i)]
+           [a (proof-offset v)]
+           [limit (plus a count)]
+           [end (if (and a (not (integer? limit))) (private 'end) limit)]
+           [init (if a `(,i i32 ,a) `(,i ,(private 'i32)))]
+           [p (make-proof (proof-root v) count (proof-bound v) #f i #f '())]
            [inner (cons (cons (caadr x) p) vars)]
-           [loop `(let ([,i ,(private 'i32)])
+           [bs (if (eq? end limit) (list init)
+                   (list init `(,end i32 (+ ,i ,count))))]
+           [loop `(let ,bs
                     (if ,count
                       (then
                         (loop ,more
                           ,@(body (cddr x) inner)
                           (br_if ,more
-                            (<u (local.tee ,i (+ ,i 1)) ,count))))))])
+                            (<u (local.tee ,i (+ ,i 1)) ,end))))))])
       (car (capture v (list loop)))))
   (define (read-one x vars)
     (unless (= (length x) 2) (outside))
     (let ([p (value (cadr x) vars)])
-      (unless (checked-element? p)
-        (schwa-error "S4000: checked code requires an each element"))
-      (let ([base (private (konst-name (checked-element-root p)))])
-        `(i32.load (+ ,base ,(checked-element-index p))))))
+      (unless (and (proof? p) (proof-index p) (not (proof-hit p)))
+        (schwa-error "S4000: checked read needs a proven element"))
+      (if (eq? (proof-index p) 'none)
+          '(i32 0)
+          (let ([root (private (konst-name (proof-root p)))]
+                [i (plus (proof-offset p) (proof-index p))])
+            (car (capture p (list `(i32.load (+ ,root ,i)))))))))
   ;; Keep scalar bindings flat. Views and elements live only here, in a
   ;; lexical environment keyed by the same identifiers as the expander.
   (define (bindings x vars)
@@ -130,25 +203,37 @@
                   [bare? (and (not typed?) (checked-scalar? a)
                               (not (assq a vars)))]
                   [init (cond
-                          [typed?
-                           (unless (checked-scalar? a) (outside))
+                          [(and typed? (checked-scalar? a))
                            (scalar (caddr b) vars)]
+                          [typed?
+                           (unless (and (list? a) (= (length a) 2)
+                                        (for-all id? a)
+                                        (memq (id-name (car a)) '(@ @?))
+                                        (eq? (id-name (cadr a)) 'i32))
+                             (outside))
+                           (let ([p (value (caddr b) vars)])
+                             (unless (and (proof? p) (proof-index p)
+                                          (eq? (eq? (id-name (car a)) '@?)
+                                               (and (proof-hit p) #t)))
+                               (outside))
+                             p)]
                           [bare? a]
                           [else (value a vars)])])
              (define (go meaning bs)
                (next (cdr rest) (cons (cons name meaning) vars) bs
-                     (if (and (checked-view? init)
-                              (pair? (checked-view-steps init)))
+                     (if (and (proof? init)
+                              (pair? (proof-steps init)))
                          (+ depth 1) depth)))
              (cond
-               [(checked-view? init)
-                (let ([saved (make-checked-view (checked-view-root init)
-                                               (checked-view-count init)
-                                               (checked-view-bound init) '())])
-                  (if (null? (checked-view-steps init))
-                      (go saved bs)
+               [(proof? init)
+                (if (null? (proof-steps init))
+                    (go init bs)
+                    (let ([saved
+                           (make-proof (proof-root init) (proof-count init)
+                                       (proof-bound init) (proof-offset init)
+                                       (proof-index init)
+                                       (proof-hit init) '())])
                       (wrap bs (capture init (go saved '())))))]
-               [(checked-element? init) (go init bs)]
                [else
                 (go 'scalar (cons (if typed? (list name a init)
                                      (list name init))
@@ -172,11 +257,13 @@
                         (and p (eq? (cdr p) 'scalar))))
            (schwa-error "S4000: checked code permits only scalar locals here"))
          (cons* head (cadr x) (body (cddr x) vars))]
-        [(slice-prefix) (prefix x vars)]
+        [(slice-prefix slice-sub) (subview x vars (eq? head 'slice-sub))]
+        [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
+        [(if-some) (match-element x vars)]
         [(slice-len)
          (unless (= (length x) 2) (outside))
          (let ([v (view (cadr x) vars)])
-           (car (capture v (list `(i32 ,(checked-view-count v))))))]
+           (car (capture v (list `(i32 ,(proof-count v))))))]
         [(each)
          (let ([m (lookup (car x))])
            (unless (macro? m) (outside))
@@ -209,7 +296,7 @@
            [(pair? d) (if (eq? (cdr d) 'scalar) x (cdr d))]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([n (quotient (hashtable-ref *data-sizes* d #f) 4)])
-              (make-checked-view d n n '()))]
+              (make-proof d n n #f #f #f '()))]
            [else (outside)]))]
       [(pair? x)
        (fluid-let ([*cur-forms* (if (prelude-id? (car x)) *cur-forms*

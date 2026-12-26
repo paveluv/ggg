@@ -192,15 +192,50 @@ const checked = {
   constraints: 'Closed checked CPU module with unshared Wasm32 memory.',
 };
 const view = ['view', 'value', 'elements'];
+const elements = name => [name, 'value', 'elements', 'i32'];
+const index = elements('index');
+const frozen = {
+  ...checked,
+  invalidation: 'Reassigning an operand leaves the captured position fixed.',
+};
 add('checked', [], 'Select the checked subset for the module.',
   '(slice-len words)', 4, {
     ...checked, hostContract, failure: 'S4000 for an unsupported operation.',
   });
-add('slice-prefix', [view, ['n', 'value', 'elements', 'i32']],
+add('slice-prefix', [view, elements('n')],
   'Evaluate the view and then n once. Capture the first n elements.',
   '(slice-len (slice-prefix words 2))', 2, {
     ...checked, returns: 'read-only view',
-    failure: 'An out-of-range length traps. A known violation gives S4001.',
+    failure: 'An out-of-range length traps. Impossible literals give S4001.',
+  });
+add('slice-sub', [view, elements('start'), elements('count')],
+  'Evaluate view, start and count once in order. Capture that interval.',
+  '(let ([xs (slice-sub words 1 3)]) (slice-len xs))', 3, {
+    ...checked, returns: 'read-only view',
+    invalidation: 'The captured start and length stay fixed.',
+    failure: 'Require start <=u len, then count <=u len - start. ' +
+      'Impossible literals give S4001. A dynamic violation traps.',
+  });
+add('slice-at', [view, index],
+  'Evaluate the view and index once in order. Require index <u length.',
+  '(let ([p (slice-at words 2)] [q p]) (^ q))', 0, {
+    ...frozen, returns: '(@ i32)',
+    failure: 'An impossible literal gives S4001. A dynamic miss traps.',
+  });
+add('slice-at?', [view, index],
+  'Evaluate the view and index once in order. Return none on a miss.',
+  '(let ([i -1]) (if-some (p (slice-at? words i)) (then (^ p)) (else 7)))',
+  7, {
+    ...frozen, returns: '(@? i32)',
+    failure: 'An unsigned index outside the view yields none. ' +
+      'An earlier trap while evaluating either operand still stops the call.',
+  });
+add('if-some', [binding, ['element', 'value', 'address', '(@? i32)'], yes, no],
+  'Test once. Bind a read-only element only in the successful arm.',
+  '(let ([q (slice-at? words 1)]) (if-some (p q) (then (^ p)) (else 7)))',
+  0, {
+    ...checked, ...snapshot, signature: '(if-some (name element) yes [no])',
+    failure: 'On none, run only the else arm if supplied.',
   });
 add('slice-len', [view], 'Evaluate once and return the captured element count.',
   '(slice-len words)', 4, { ...checked, returns: 'i32', unit: 'elements' });
@@ -209,10 +244,11 @@ add('each', [binding, view, body],
   '(let ([n 0]) (each (p (slice-prefix words 2)) (inc! n)) n)', 2,
   { ...checked, signature: '(each (name view) body ...)' });
 add('^', [['element', 'value', 'address', '(@ i32)']],
-  'Read one i32 through the element proven by each.',
+  'Read one i32 through a proven element of a checked view.',
   '(let ([s 0]) (each (p words) (inc! s (+ 1 (^ p)))) s)', 4, {
     ...checked, returns: 'i32',
-    failure: 'S4000 without an each element in the checked subset.',
+    failure: 'S4000 unless each, slice-at or a successful slice-at? match ' +
+      'proves this element.',
   });
 
 add('is?', [kind, place], 'Evaluate once and test the tag. None fails.',

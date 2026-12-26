@@ -3101,6 +3101,14 @@
       (node-whole (instr.a (sure (node.first n))))
       n))
 
+;; Reuse the normal operator semantics for closed checked operands.
+;; Do not strip a non-i32 type or a computation that could trap.
+(impl (checked-number [x (@? form)]) -> (@? form)
+  (let ([n (ex-probe x none t-i32)])
+    (when (= (node.type n) t-i32) (set! n (untyped n 0)))
+    (if (and (lit? n) (node.whole n))
+        (form-int (sure c-forms) (node.value n)) x)))
+
 ;; Returns what a form is as the module is built, as const-node does,
 ;; and with it the type of the place that it is: what is made of a
 ;; place is a place, of a buffer that says what it holds. -1 of none,

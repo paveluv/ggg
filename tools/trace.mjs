@@ -108,15 +108,17 @@ export function trace(index, read, query) {
     },
     rule(code) { rule = read(code); },
     rejected(id) { blame = forms.get(id) ?? occurrence(id); },
-    guard(id, parent, limit, dynamic) {
+    guard(id, parent, op, name, capacity, limit, start, dynamic, miss) {
       if (explaining) limits.set(id, {
-        id, parent: limits.get(parent), limit, dynamic: Boolean(dynamic),
+        id, parent: limits.get(parent), op: read(op), limit,
+        root: { name: read(name), elements: capacity, elementBytes: 4 },
+        start: Boolean(start), dynamic: Boolean(dynamic), miss: Boolean(miss),
       });
     },
-    element(id, name, capacity, prefix, walk) {
+    element(id, name, capacity, source, walk) {
       if (!explaining) return;
       const root = { name: read(name), elements: capacity, elementBytes: 4 };
-      elements.set(id, { root, prefix: limits.get(prefix), walk });
+      elements.set(id, { root, source: limits.get(source), walk });
     },
     match(binding, id) {
       const header = current()?.children[1];
@@ -247,29 +249,59 @@ export function trace(index, read, query) {
 
   // The checked lowering supplies the declaration and exact view,
   // independent of repeated names and adjacent numeric addresses.
-  function checkedAccess(match, facts, guards) {
-    const { root, prefix, walk } = match.element;
+  function checkedRange(root, source, facts, guards) {
     const chain = [];
-    for (let v = prefix; v; v = v.parent) chain.push(v);
+    for (let v = source; v; v = v.parent) chain.push(v);
     let count = String(root.elements);
-    for (const { id, limit, dynamic } of chain.reverse()) {
+    const starts = [];
+    let lookup;
+    for (const v of chain.reverse()) {
+      const { id, op, limit, start, dynamic, miss } = v;
       const form = forms.get(id);
-      count = syntax(form?.children[2])?.source ?? 'count';
+      const operand = n => syntax(form?.children[n])?.source;
       const origin = syntax(form);
-      const from = syntax(form?.children[1])?.source ?? 'source';
+      const from = operand(1) ?? 'source';
       const bound = limit < 0 ? `len(${from})` : String(limit);
-      const condition = `${count} <=u ${bound}`;
-      facts.push({ kind: 'bounds', condition, dynamic, used: true,
-                   origins: origin ? [origin] : [] });
-      if (dynamic) guards.push({ ...origin, kind: 'bounds', condition });
+      function check(condition, dynamic, onFailure = 'trap') {
+        facts.push({ kind: 'bounds', condition, dynamic, used: true,
+                     origins: origin ? [origin] : [] });
+        if (dynamic) guards.push({
+          ...origin, kind: 'bounds', condition, onFailure,
+        });
+      }
+      if (op === 'slice-at' || op === 'slice-at?') {
+        const index = operand(2) ?? 'index';
+        const optional = op === 'slice-at?';
+        lookup = { index, optional, outcome: miss ? 'none' :
+          dynamic ? 'dynamic' : 'hit' };
+        check(`${index} ${miss ? '>=u' : '<u'} ${bound}`, dynamic,
+              optional ? 'none' : 'trap');
+      } else if (op === 'slice-sub') {
+        const offset = operand(2) ?? 'start';
+        starts.push(offset);
+        count = operand(3) ?? 'count';
+        check(`${offset} <=u ${bound}`, start);
+        check(`${count} <=u ${bound} - ${offset}`, dynamic);
+      } else {
+        count = operand(2) ?? 'count';
+        check(`${count} <=u ${bound}`, dynamic);
+      }
     }
-    const loop = index.locate(walk);
-    facts.push({ kind: 'index', condition: `i <u ${count}`, stride: 1,
-                 used: true, origins: loop ? [loop] : [] });
+    return { root, capturedLength: count, starts, lookup };
+  }
+
+  function checkedAccess(match, facts, guards) {
+    const { root, source, walk } = match.element;
+    const range = checkedRange(root, source, facts, guards);
+    if (walk) {
+      const loop = index.locate(walk);
+      facts.push({ kind: 'index', condition: `i <u ${range.capturedLength}`,
+                   stride: 1, used: true, origins: loop ? [loop] : [] });
+    }
     const load = match.loadOffset === undefined ? null :
       { op: 'i32.load', offset: match.loadOffset, width: root.elementBytes };
-    return { root, through: '(@ i32)', permission: 'read',
-             capturedLength: count, itemGuards: 0, load };
+    return { ...range, through: '(@ i32)', permission: 'read',
+             itemGuards: Number(range.lookup?.outcome === 'dynamic'), load };
   }
 
   function explanation() {
@@ -285,7 +317,17 @@ export function trace(index, read, query) {
     const result = { kind: 'explanation', ...syntax(item),
       expansion: [], type: null, facts: [], guards: [], instructions: [],
       function: null, functionBytes: null, erased: false };
-    if (!best) {
+    // An erased view or optional lookup has no independent instruction.
+    // Its source proof still belongs to the requested expression.
+    const source = limits.get(item.id);
+    if (source) {
+      result.view = checkedRange(source.root, source, result.facts,
+                                 result.guards);
+      const { lookup } = result.view;
+      result.type = lookup ?
+        (lookup.optional ? '(@? i32)' : '(@ i32)') : 'view';
+    }
+    if (!best || source) {
       for (const [id, scope] of scopes) {
         if (!contains(scope)) continue;
         const fn = functions.get(id);

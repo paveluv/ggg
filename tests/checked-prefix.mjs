@@ -2,84 +2,9 @@
 // Both compilers build the actual example. Compare its single body, including
 // local declarations, with an independently assembled WAT implementation.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
-} from 'node:fs';
-
-const args = process.argv.slice(2);
-const compiler = args.find(a => !a.startsWith('--')) ?? 'out/schwac.wasm';
-const dir = mkdtempSync('out/checked-');
-const input = dir + '/sample.schwa';
-const output = dir + '/sample.wasm';
-const name = dir.replace('/', ' ') + ' sample';
-
-function run(cmd, args, input) {
-  const r = spawnSync(cmd, args, { input, encoding: 'utf8', timeout: 30000 });
-  if (r.error) throw r.error;
-  return r;
-}
-
-function compile(path, error) {
-  let first;
-  for (const [cmd, ...args] of [
-    [process.execPath, 'tools/run.mjs', compiler, path, output],
-    ['scheme', '--script', 'meta/build.ss', path, output.slice(4, -5)],
-  ]) {
-    const r = run(cmd, args);
-    const text = r.stdout + r.stderr;
-    const why = cmd + '\n' + readFileSync(path, 'utf8') + '\n' + text;
-    assert.equal(r.status, error ? 1 : 0, why);
-    if (error) {
-      assert.match(text, error, why);
-      assert.ok(!existsSync(output), why);
-    } else {
-      const bytes = readFileSync(output);
-      if (first) assert.deepEqual(bytes, first, why);
-      first = bytes;
-    }
-  }
-  return first;
-}
-
-function build(body, error, clauses = '(checked)') {
-  writeFileSync(input, `(module (${name}) ${clauses})\n${body}\n`);
-  return compile(input, error);
-}
-
-function soleBody(bytes) {
-  let p = 8;
-  function uint() {
-    let x = 0;
-    for (let k = 0; k < 5; k++) {
-      const b = bytes[p++];
-      x += (b & 127) * 2 ** (7 * k);
-      if (b < 128) return x;
-    }
-    throw Error('bad length');
-  }
-  while (p < bytes.length) {
-    const section = bytes[p++];
-    const end = uint() + p;
-    if (section === 10) {
-      assert.equal(uint(), 1, 'expected only the sum function');
-      const size = uint();
-      assert.equal(p + size, end);
-      return bytes.subarray(p, end);
-    }
-    p = end;
-  }
-  throw Error('missing code section');
-}
-
-function instantiate(bytes) {
-  const mod = new WebAssembly.Module(bytes);
-  assert.deepEqual(WebAssembly.Module.imports(mod), []);
-  const exports = new WebAssembly.Instance(mod).exports;
-  assert.ok(exports.memory instanceof WebAssembly.Memory);
-  assert.ok(!(exports.memory.buffer instanceof SharedArrayBuffer));
-  return exports;
-}
+  args, assemble, bodies, build, cleanup, compile, instantiate,
+} from './checked-build.mjs';
 
 function checkSum(bytes) {
   const { sum, memory } = instantiate(bytes);
@@ -98,17 +23,9 @@ function checkSum(bytes) {
     assert.throws(() => sum(n), WebAssembly.RuntimeError);
   }
   assert.deepEqual(Buffer.from(memory.buffer), initial);
-  return soleBody(bytes);
-}
-
-function assemble(name) {
-  const control = dir + '/reference.wasm';
-  const r = run('scheme', ['-q'], `(load "meta/load.ss")
-(assemble-file "tests/reference-${name}.wat" "${control}")
-`);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(existsSync(control), r.stdout + r.stderr);
-  return readFileSync(control);
+  const code = bodies(bytes);
+  assert.equal(code.length, 1, 'expected only the sum function');
+  return code[0];
 }
 
 function parity() {
@@ -328,5 +245,5 @@ try {
   }
   if (!args.includes('--positive') && !args.includes('--time')) diagnostics();
 } finally {
-  rmSync(dir, { recursive: true, force: true });
+  cleanup();
 }
