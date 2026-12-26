@@ -1976,3 +1976,24 @@ line 7: f: ^: (@? i32) may be none: the loop assigns p. Test it inside the loop
 > an early exit may run after a write on a previous turn
 line 10: f: ^: (@? i32) may be none: the loop assigns p. Test it inside the loop
   in (^ p)
+> a constant test still checks both branches
+line 3: f: missing is not defined
+  in (missing)
+  in (if 1 42 (missing))
+> a case still checks an unselected clause
+line 3: f: missing is not defined
+  in (missing)
+  in (case 2 ((1) (missing)) (else 42))
+> a false jump still needs a target
+line 3: f: br_if: there is no block absent around this
+  in (br_if absent 42 0)
+> a static test cannot read a parameter
+line 3: f: S3001: static-if needs a build-time constant
+  in (static-if k 42 0)
+> a static case cannot depend on a local
+line 3: f: S3001: static-case needs a build-time constant
+  in (static-case k ((1) 42) (else 0))
+> a static jump cannot depend on a parameter
+line 3: f: S3001: static-br_if needs a build-time constant
+  in (static-br_if out 42 k)
+  in (block out (static-br_if out 42 k))

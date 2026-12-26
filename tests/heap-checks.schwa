@@ -701,7 +701,7 @@
 ;;; --------------------------------------------------------------- what doesn't
 
 (test it-is-built-with-checks
-  (check (if (built-for? checks) 1 0)))
+  (check (built-for? checks)))
 
 ;; Numbers that were never set are no numbers that a program goes on
 ;; with: 2 times 1 less nothing much would be 2.

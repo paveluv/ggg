@@ -57,7 +57,7 @@
 (var text-stop i32 0)                   ; where it ends
 
 (func (json-in! [bytes (@ u8)] [n i32])
-  (when (built-for? checks) (must-be-set n))
+  (static-when (built-for? checks) (must-be-set n))
   (set! text-from (i32 bytes))
   (set! text-stop (+ (i32 bytes) (max n 0))))
 

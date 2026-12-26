@@ -100,7 +100,7 @@
 ;; have no end.
 (func (map-find [m (@ (map V))] [key i32]) -> (@ map-slot)
   (any V)
-  (when (built-for? checks) (must-be-set (map.room m)))
+  (static-when (built-for? checks) (must-be-set (map.room m)))
   (let ([slots (map.slots m)]
         [mask (- (map.room m) 1)]
         [i (bit-and (map-hash key) mask)])
@@ -131,7 +131,7 @@
       (let ([from (+ old i)]
             [key (map-slot.key from)])
         (when (!= key map-none)
-          (set! (slot-word (if (interruptible?)
+          (set! (slot-word (static-if (interruptible?)
                                (inline map-find m key)
                                (map-find m key)))
                 (slot-word from)))))
@@ -171,7 +171,8 @@
   (any V)
   (when (= key map-none)
     (set! (map.has-none m) 0)
-    (when (built-for? checks) (value-unset! (place-of (map.none-value m))))
+    (static-when (built-for? checks)
+      (value-unset! (place-of (map.none-value m))))
     (return))
   (let ([mask (- (map.room m) 1)]
         [gap (map-find m key)])
@@ -187,7 +188,7 @@
               [after (map-slot.key slot)])
           (when (= after map-none)
             (set! (map-slot.key (map-slot-at m i)) map-none)
-            (when (built-for? checks)
+            (static-when (built-for? checks)
               (value-unset! (place-of (map-slot.value (map-slot-at m i)))))
             (return))
           (let ([home (bit-and (map-hash after) mask)])
@@ -211,13 +212,13 @@
 
 (func (map-count [m (@ (map V))]) -> i32
   (any V)
-  (when (built-for? checks) (must-be-set (map.count m)))
+  (static-when (built-for? checks) (must-be-set (map.count m)))
   (+ (map.count m) (map.has-none m)))
 
 ;; Returns the first place at or after i that holds a key, or -1.
 (func (map-next [m (@ (map V))] [i i32]) -> i32
   (any V)
-  (when (built-for? checks) (must-be-set (map.room m)))
+  (static-when (built-for? checks) (must-be-set (map.room m)))
   (while (<u i (map.room m))
     (when (!= (map-slot.key (map-slot-at m i)) map-none) (return i))
     (inc! i))

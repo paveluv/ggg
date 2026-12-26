@@ -227,9 +227,9 @@
 
 ;; type-is?: a macro does one thing for one type and another for another
 (macro (halve x)
-  (if (type-is? x f32)
+  (static-if (type-is? x f32)
       (* x 0.5)
-      (if (type-is? x i64) (i64.shr_s x 1) (i32.shr_s x 1))))
+      (static-if (type-is? x i64) (i64.shr_s x 1) (i32.shr_s x 1))))
 
 (func (halves [a i32] [b f32] [c i64]) -> f32
   (f32.add (halve b)

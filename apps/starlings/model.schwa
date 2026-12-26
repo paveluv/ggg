@@ -230,7 +230,7 @@
 
 ;; e to the power of less than nothing, x of it.
 (func (fall [x f32]) -> f32
-  (if (shading?) (shader-exp (- x)) (exp2 (* x (/ -1.0 ln-2)))))
+  (static-if (shading?) (shader-exp (- x)) (exp2 (* x (/ -1.0 ln-2)))))
 
 ;; The height that birds keep to at a place and a time: it is another
 ;; some hundreds of metres on and a minute later, so a flock climbs and

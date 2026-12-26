@@ -347,24 +347,24 @@
 ;; and on the CPU among the module's own, where an image's head is the
 ;; first of what is kept of it.
 (func inline (head-of [k i32]) -> i32
-  (* k (if (shading?) head-words (/ (size-of image-kept) 4))))
+  (* k (static-if (shading?) head-words (/ (size-of image-kept) 4))))
 
 ;; Word i of the head that is at `head`.
 (func inline (head-word [head i32] [i i32]) -> i32
-  (if (shading?)
+  (static-if (shading?)
       (^ (+ image-pool (+ head i)))
       (^ (+ ((@ i32) images) (+ head i)))))
 
 ;; Pixel i of the image in place k, which the pool has from `at` on.
 (func inline (pixel-word [k i32] [at i32] [i i32]) -> i32
-  (if (shading?)
+  (static-if (shading?)
       (^ (+ image-pool (+ at i)))
       (^ (+ (sure (image-kept.pixels (+ images k))) i))))
 
 ;; A color word, #xAARRGGBB, as red, green, blue and alpha, the first
 ;; three by the alpha: colors so are mixed as they are to be seen.
 (func (texel [word i32]) -> f32x4
-  (let ([c (if (shading?)
+  (let ([c (static-if (shading?)
                (shader-unpack4x8unorm word)     ; blue, green, red, alpha
                (/ (f32x4 (f32 (bit-and word 255))
                          (f32 (bit-and (shr-u word 8) 255))

@@ -5,7 +5,7 @@
 
 (library (meta prelude)
   (layer 0)
-  (export when unless cond while for forever one-of
+  (export when static-when unless cond while for forever one-of
           check-near when-some while-some some-or each when-is while-is str))
 
 ;; A string: its length, and then its bytes. One that is written out is
@@ -16,6 +16,9 @@
 
 (macro (when test body ...)
   (if test (then body ...)))
+
+(macro (static-when test body ...)
+  (static-if test (then body ...)))
 
 (macro (unless test body ...)
   (if (not test) (then body ...)))
@@ -56,9 +59,9 @@
   [(for (i from to) body ...)
    (for (i from to 1) body ...)]
   [(for (i from to step) body ...)
-   (if (or (type-is? from i64) (type-is? to i64))
-       (then (for-as i64 (i from to step) body ...))
-       (else (for-as i32 (i from to step) body ...)))])
+   (static-if (or (type-is? from i64) (type-is? to i64))
+              (then (for-as i64 (i from to step) body ...))
+              (else (for-as i32 (i from to step) body ...)))])
 
 (macro for-as
   [(for-as type (i from to 1) body ...)
@@ -66,7 +69,7 @@
   [(for-as type (i from to -1) body ...)
    (for-unit type i from to > -1 body ...)]
   [(for-as type (i from to step) body ...)
-   (case (for-step step type)
+   (static-case (for-step step type)
      [(1) (for-unit type i from to < 1 body ...)]
      [(-1) (for-unit type i from to > -1 body ...)]
      [(2) (for-fixed type i from to step 1 body ...)]
@@ -86,12 +89,12 @@
 ;; the subtraction, and work out the step's magnitude.
 (macro (for-fixed type i from to step up body ...)
   (let ([here type from] [end type to])
-    (when (if up (< here end) (> here end))
+    (when (static-if up (< here end) (> here end))
       (block break
         (loop top
           (block continue (for-turn i here body ... (begin)))
-          (when (<u (if up (type step) (- (type 0) step))
-                    (if up (- end here) (- here end)))
+          (when (<u (static-if up (type step) (- (type 0) step))
+                    (static-if up (- end here) (- here end)))
             (set! here (+ here step))
             (br top)))))))
 

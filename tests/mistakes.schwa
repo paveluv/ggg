@@ -3140,3 +3140,16 @@
       (set! p none)
       (br top k 1)))
   (^ p))
+
+;;; a constant test still checks both branches
+(func (f) -> i32 (if 1 42 (missing)))
+;;; a case still checks an unselected clause
+(func (f) -> i32 (case 2 [(1) (missing)] [else 42]))
+;;; a false jump still needs a target
+(func (f) -> i32 (br_if absent 42 0))
+;;; a static test cannot read a parameter
+(func (f [k i32]) -> i32 (static-if k 42 0))
+;;; a static case cannot depend on a local
+(func (f [k i32]) -> i32 (static-case k [(1) 42] [else 0]))
+;;; a static jump cannot depend on a parameter
+(func (f [k i32]) -> i32 (block out (static-br_if out 42 k)))

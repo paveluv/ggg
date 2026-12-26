@@ -153,3 +153,17 @@
     (then (set! source (+ snap-cells 1)) (^ (sure source)))
     (else 0)))
 (= (snap-call) 23)
+
+;; A failed edit in a folded arm leaves the old definition intact.
+;; A change to the static key then switches the live definition.
+(const choose-left 1)
+(func (picked-value) -> i32 (static-if choose-left 42 7))
+(= (picked-value) 42)
+(func (picked-value) -> i32 (if 1 99 (missing)))
+(= (picked-value) 42)
+(func (picked-value) -> i32 (static-if (picked-value) 99 7))
+(= (picked-value) 42)
+(const choose-left 0)
+(= (picked-value) 7)
+(func (picked-value) -> i32 (static-case choose-left [(0) 5] [else (missing)]))
+(= (picked-value) 5)

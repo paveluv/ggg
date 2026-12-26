@@ -46,7 +46,7 @@
 (func (sleep-while [at (@ i32)] [value i32])
   (when may-sleep
     (drop (memory.atomic.wait32 at value
-                                (if (interruptible?) 20000000 -1)))))
+                                (static-if (interruptible?) 20000000 -1)))))
 
 ;; Wakes up to `count` of the threads that sleep on the number at `at`:
 ;; -1 is all of them.
@@ -75,7 +75,7 @@
   ;; if it was waited for, one of those asleep is woken to take it
   (when (!= (i32.atomic.rmw.sub at 1) 1)
     (i32.atomic.store at 0)
-    (if (interruptible?)
+    (static-if (interruptible?)
         (then (inline wake at 1))
         (else (wake at 1)))))
 
@@ -85,8 +85,8 @@
 ;; would take a second. The loop looks for a stop at its top, where the
 ;; lock isn't this thread's yet.
 (macro (own-lock! at)
-  (if (shared-memory?)
-      (if (interruptible?)
+  (static-if (shared-memory?)
+      (static-if (interruptible?)
           (then (let ([lock at])
                   (when (i32.atomic.rmw.cmpxchg lock 0 1)
                     (while (lock-turn lock)))))
@@ -97,8 +97,8 @@
 ;; module giving up a lock calls nothing, and nothing can end the code
 ;; between that and what comes after it (heap-let-go! in heap.schwa).
 (macro (own-unlock! at)
-  (if (shared-memory?)
-      (if (interruptible?)
+  (static-if (shared-memory?)
+      (static-if (interruptible?)
           (then (inline lock-give at))
           (else (lock-give at)))))
 
@@ -107,14 +107,14 @@
 (var held (@? i32) none)
 
 (macro (lock! at)
-  (if (and (shared-memory?) (interruptible?))
+  (static-if (and (shared-memory?) (interruptible?))
       (then (let ([taken at])
               (own-lock! taken)
               (set! held taken)))
       (else (own-lock! at))))
 
 (macro (unlock! at)
-  (if (and (shared-memory?) (interruptible?)) (set! held none))
+  (static-if (and (shared-memory?) (interruptible?)) (set! held none))
   (own-unlock! at))
 
 ;; Gives up the lock that what was broken off had. A session's host

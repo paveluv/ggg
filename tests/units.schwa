@@ -1061,10 +1061,9 @@
     [(1) (values 3 4)]
     [else (values 0 0)]))
 
-;; Where the index is known as the module is built, a case is the clause
-;; that it picks.
+;; The macro requires a build-time key.
 (macro (word-for n)
-  (case n
+  (static-case n
     [(1) 111]
     [(2) 222]
     [else 0]))
@@ -1525,7 +1524,7 @@
     (lock! sum)
     (check (= (i32.load sum) 10100))
     (unlock! sum)
-    (check (if (shared-memory?) 0 1))))
+    (check (not (shared-memory?)))))
 
 ;; A reference is to what isn't in memory: here a thing of the host's,
 ;; which the module holds and hands back, and can't look inside. It is
@@ -2204,6 +2203,12 @@
 
 (data three-names (@ str) "one" "three" "eleven")
 
+(test static-selection
+  (check (= (static-if (= (+ 1 2) 3) 42 (missing)) 42))
+  (check (= (static-case (i32 5) [(5) 42] [else (missing)]) 42))
+  (check (= (static-br_if absent 42 0) 42))
+  (check (= (block out (static-br_if out 42 1)) 42)))
+
 (test known-as-built
   (let ([n 5] [w (i64 5)] [sum 0] [far (i64 0)])
     (check (and (wide? w) (not (wide? n)) (not (wide? (+ n 1)))))
@@ -2788,10 +2793,9 @@
   [(sum-rows) 0]
   [(sum-rows (n more ...) row ...) (+ n more ... (sum-rows row ...))])
 
-;; An if whose test is known is the branch it takes, so a macro that
-;; uses itself ends where its number does.
+;; Static choice stops expansion at the base of the recursion.
 (macro (count-down n)
-  (if (> n 0)
+  (static-if (> n 0)
       (+ 1 (count-down (- n 1)))
       0))
 
@@ -4258,10 +4262,10 @@
 (buffer walk walked 3)
 (buffer walk-from (@? walked) 1)
 
-;; a choice between numbers in an if's second branch takes the first
-;; branch's type, as an operand after another does
+;; The declared result constrains the literals on both sides of
+;; a nested choice before either defaults to f32.
 (func (chosen-f64 [sun i32] [area i32]) -> f64
-  (let ([x (if sun (f64 1) (if area (* 2 pi) (* 4 pi)))])
+  (let ([x f64 (if sun (f64 1) (if area (* 2 pi) (* 4 pi)))])
     x))
 
 ;; none among several values takes the type of its place

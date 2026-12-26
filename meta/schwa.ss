@@ -2380,9 +2380,7 @@
                   (cons n done)))))))
 
 ;; Whether an operand is a number that settles an and or an or: a 0 the
-;; first, and any other the second. What comes after it is not expanded,
-;; as an if's branch that is never taken isn't: what it names would be
-;; in the module, though nothing there does it.
+;; first, and any other the second. Check the suffix without emitting it.
 (define (settles? name n)
   (and (memq name '(and or))
        (lit? n)
@@ -2448,9 +2446,12 @@
                 loop"
                who (type-label (cddr b)) (id-name (car b))))
 
+(define *observed* #f)                  ; marks to undo after a discarded arm
+
 (define (rely-on! proof who b)
   (when (and (watch? proof) (not (watch-user proof)))
     (when (watch-written? proof) (loop-write-error who b))
+    (when *observed* (set! *observed* (cons proof *observed*)))
     (watch-user-set! proof who)
     (rely-on! (watch-left proof) who b)
     (rely-on! (watch-right proof) who b)))
@@ -2534,6 +2535,17 @@
         (cond
           [(eq? name 'not) (test-result (apply-meta proc done) next other)]
           [(or (not more?) stop?)
+           (when stop?
+             (let ([decision *static-test*])
+               (probe
+                (lambda ()
+                  (fluid-let ([*static-test* decision])
+                    (for-each
+                     (lambda (form)
+                       (let ([n (ex form vars #f)])
+                         (co (as-truth n name) 'i32 name)
+                         (set! *facts* ((if and? car cdr) (test-paths n)))))
+                     (cdr forms)))))))
            (set! *facts* (join-facts next other))
            ;; A nonfinal truth still has a suffix, so (or 7 ...) is 1.
            (let* ([args (if stop? (cons (car done) done) done)]
@@ -2567,6 +2579,9 @@
 ;; or #f, which only literals with no other clue use.
 (define (ex form vars hint)
   (expansion-charge! 3 1)
+  (when (and *static-test* (or (string? form)
+                               (and (pair? form) (pair? (car form)))))
+    (not-static))
   (cond
     [(number? form) (make-node form 'lit)]
     [(boolean? form) (make-node (if form 1 0) 'lit)]
@@ -2600,6 +2615,11 @@
 
 (define (ex-id id vars)
   (let-values ([(what lib) (resolve id vars)])
+    (when (and *static-test* what
+               (or (not (konst? what)) (string? (konst-value what))
+                   (hashtable-ref *data-sizes* what #f)
+                   (hashtable-ref *lazy-konsts* what #f)))
+      (not-static))
     (cond
       [(pair? what) (read-variable what)]
       [(konst? what)
@@ -2830,6 +2850,14 @@
     ;; a head is never a variable, so the variables are left out
     (let-values ([(what lib) (resolve head '())])
       (let ([name (id-name head)])
+        (when (and *static-test*
+                   (not (or (macro? what) (memq name alike-ops)
+                            (memq name '(abs sqrt floor ceil trunc nearest
+                                         not and or i32 i64 f32 f64 f32-u i64-u
+                                         type-is? size-of for-step built-for?
+                                         shared-memory? shading? interruptible?
+                                         static-if static-case)))))
+          (not-static))
         (cond
           [(hashtable-ref *special* name #f)
            => (lambda (p) (p form vars hint))]
@@ -4186,21 +4214,107 @@
 (define (branch-type a b hint)
   (nodes-type (list a b) hint 'if "branches"))
 
-;; (if test (then form ...) (else form ...)) as WAT has it, or
-;; (if test form form) as Scheme does; either way the else is optional,
-;; and the result's type is the branches'. Where the test is known as the
-;; module is built, the if is the branch it takes and the other is never
-;; looked at: this is how a macro chooses, and how one that uses itself
-;; comes to an end.
-;;
-;; How many times an if or a case has been so:
+;; A source decision may use operators on constants, but no local (not
+;; even a constant parameter being inlined). A type query inspects its
+;; argument with the ordinary name and type rules.
+(define *static-test* #f)
+;; Preserve provenance even once a lazy address has been placed.
+(define *lazy-konsts* (make-weak-eq-hashtable))
+
+(define (not-static)
+  (schwa-error "S3001: ~a needs a build-time constant" *static-test*))
+
+(define (static-decision who x vars)
+  (fluid-let ([*static-test* who])
+    (let ([n (untyped (ex x vars 'i32) #f)])
+      (unless (and (lit? n) (exact? (lit-value n)) (integer? (lit-value n)))
+        (not-static))
+      n)))
+
+;; Check an erased arm in a private expansion context. Keep diagnostics
+;; and work charges. The value that escapes is used only for its type
+;; or literal fit. In particular, no instruction can reach the linker.
+(define (probe thunk)
+  (define (copy-label l)
+    (make-label (label-key l) (label-wat l) (label-loop? l) (label-hint l)
+                (label-type l) (label-vars l) (label-jumped l)))
+  (define (copy-match pair)
+    (let ([s (cdr pair)])
+      (if s (cons (car pair) (make-snapshot (snapshot-source s) #f)) pair)))
+  (define (copy-inline a)
+    (vector (vector-ref a 0) (vector-ref a 1) (vector-copy (vector-ref a 2))
+            (vector-ref a 3) (lambda (slot) (void))))
+  (let ([table *table-fns*])
+    (fluid-let ([*static-test* #f] [*picked* *picked*]
+                [*labels* (map copy-label *labels*)]
+                [*inline-exit* (and *inline-exit*
+                                    (cons (copy-label (car *inline-exit*))
+                                          (cdr *inline-exit*)))]
+                [*inline-again* (and *inline-again*
+                                     (copy-inline *inline-again*))]
+                [*inline-writes* (make-eq-hashtable)]
+                [*written-out* (make-eq-hashtable)]
+                [*locals* *locals*] [*refs* *refs*]
+                [*local-names* (and *local-names*
+                                    (hashtable-copy *local-names* #t))]
+                [*set-clock* *set-clock*] [*borrowings* '()]
+                [*last-set* (hashtable-copy *last-set* #t)]
+                [*facts* *facts*] [*exits* '()] [*loop-entries* '()]
+                [*read-only* (map copy-match *read-only*)] [*observed* '()]
+                [*rethrow* (and *rethrow* (list-copy *rethrow*))]
+                [*table-fns* table] [*table-used?* #f]
+                [*valued* (make-eq-hashtable)] [*ref-fns* '()]
+                [*kept* (list *static-top* *segments* *held*)]
+                [*placed-konsts* '()])
+      (dynamic-wind
+        void thunk
+        (lambda ()
+          (for-each (lambda (w) (watch-user-set! w #f)) *observed*)
+          (let undo ([fs *table-fns*])
+            (unless (eq? fs table)
+              (fn-slot-set! (car fs) #f)
+              (undo (cdr fs))))
+          (when (or (pair? *placed-konsts*) (not (= *static-top* (car *kept*))))
+            (memory-back!)))))))
+
+(define (folded-choice parts pick arm other? hint who names)
+  ;; Expand in source order, isolating each untaken arm. Materialize
+  ;; a literal with its joined type even when its peer will be erased.
+  (let* ([entry *facts*] [taken #f]
+         [arms (map-in-order
+                (lambda (x)
+                  (if (eq? x pick)
+                      (begin (set! taken (arm x)) taken)
+                      (probe (lambda () (set! *facts* entry) (arm x)))))
+                parts)]
+         [t (if other? (nodes-type arms hint who names) 'void)]
+         [result (if (and (eq? t 'void) taken (eq? (node-type taken) 'never))
+                     'never t)]
+         [code '()])
+    (for-each
+     (lambda (n)
+       (cond
+         [(eq? n taken) (set! code (part-forms n t who))]
+         [(and (valued? t) (str? n)) (void)]
+         [else (part-forms n t who)]))
+     arms)
+    (with-held-origin
+     (make-node (if (and (pair? code) (null? (cdr code)))
+                    (car code) (cons '%seq code)) result)
+     (and taken (place? t) (held-origin taken)))))
+
+;; How many times a known if or case picked a branch.
 (define *picked* 0)
 
-(define-special (if form vars hint)
+(define-special (if form vars hint) (ex-if form vars hint #f))
+(define-special (static-if form vars hint) (ex-if form vars hint #t))
+
+(define (ex-if form vars hint static?)
   (unless (and (list? form) (<= 3 (length form) 4))
     (schwa-error "it is (if test branch), or (if test branch branch)"))
-  ;; a constant of a type is known too
-  (let* ([source (ex (cadr form) vars 'i32)]
+  (let* ([source (if static?
+                     (static-decision 'static-if (cadr form) vars)
+                     (ex (cadr form) vars 'i32))]
          [test (untyped source #t)]
          [rest (cddr form)])
     (cond
@@ -4208,12 +4322,20 @@
        (unless (and (exact? (lit-value test)) (integer? (lit-value test)))
          (schwa-error "if: ~s is not a truth" (lit-value test)))
        (set! *picked* (+ *picked* 1))
-       (let ([edges (test-paths source)])
-         (set! *facts* (if (zero? (lit-value test)) (cdr edges) (car edges))))
-       (cond [(not (zero? (lit-value test)))
-              (if-branch (car rest) #f vars hint)]
-             [(pair? (cdr rest)) (if-branch (cadr rest) #t vars hint)]
-             [else (make-node '(%seq) 'void)])]
+       (let ([edges (test-paths source)]
+             [no? (zero? (lit-value test))]
+             [other? (pair? (cdr rest))])
+         (define (arm second?)
+           (set! *facts* (if second? (cdr edges) (car edges)))
+           (if-branch (if second? (cadr rest) (car rest))
+                      second? vars hint))
+         (set! *facts* (cdr edges))
+         (cond
+           [(not static?)
+            (folded-choice (if other? '(#f #t) '(#f)) no? arm other?
+                           hint 'if "branches")]
+           [(or (not no?) other?) (arm no?)]
+           [else (make-node '(%seq) 'void)]))]
       [else
        (if-of (co (as-truth test "if") 'i32 "if's test") rest vars vars
               hint test)])))
@@ -4228,17 +4350,6 @@
       (ex-body (cdr b) vars hint)
       (ex b vars hint)))
 
-;; What an if's second branch is told is wanted of it: where nothing
-;; says, the first branch's type, if that is a number's or a vector's,
-;; so that a choice between numbers in the second takes it, as an
-;; operand after another does: (if far (f64 1) (if near 2 3)).
-(define (branch-hint a hint)
-  (let ([t (node-type a)])
-    (if (and (not hint) (or (memq t '(i32 i64 f32 f64)) (lanes-type? t)))
-        t
-        hint)))
-
-;; Refuses an or that is one branch, where the other is a place.
 (define (or-of-places form n other)
   (when (and (eq? (node-type n) 'i32) (place? (node-type other))
              (eq? (own-head (branch-last form)) 'or))
@@ -4256,7 +4367,7 @@
          [left (normal-facts a)]
          [b (begin (set! *facts* (cdr paths))
                    (and (pair? (cdr rest))
-                        (if-branch (cadr rest) #t vars (branch-hint a hint))))])
+                        (if-branch (cadr rest) #t vars hint)))])
     (set! *facts* (or (join-facts left (if b (normal-facts b) *facts*)) '()))
     (if (not b)
         (let ([forms (stmt-forms a "if")])
@@ -4424,12 +4535,14 @@
        l)]
     [else #f]))
 
-(define (find-label id who)
+(define (resolve-label id who)
   (unless (id? id)
     (schwa-error "~a: ~a is not a block's name" who (short-form id)))
-  (let ([l (or (label-named id)
-               (schwa-error "~a: there is no block ~s around this" who
-                            (id-name id)))])
+  (or (label-named id)
+      (schwa-error "~a: there is no block ~s around this" who (id-name id))))
+
+(define (find-label id who)
+  (let ([l (resolve-label id who)])
     (label-jumped-set! l #t)
     l))
 
@@ -4628,35 +4741,50 @@
 ;; it doesn't, the values that it would have carried are left here. A
 ;; test that is known as the module is built is no test: the jump is a
 ;; br, or nothing.
-(define-special (br_if form vars hint)
+(define-special (br_if form vars hint) (ex-br-if form vars hint #f))
+(define-special (static-br_if form vars hint) (ex-br-if form vars hint #t))
+
+(define (ex-br-if form vars hint static?)
   (unless (and (pair? (cdr form)) (pair? (cddr form)))
     (schwa-error "br_if: it is (br_if label value ... test)"))
-  (let* ([l (find-label (cadr form) 'br_if)]
-         [rest (cddr form)]
+  (let* ([rest (cddr form)]
+         [x (car (last-pair rest))]
+         [choice (and static? (static-decision 'static-br_if x vars))]
+         [l (if (and choice (zero? (lit-value choice)))
+                (begin
+                  (unless (id? (cadr form))
+                    (schwa-error "br_if: a block's name is wanted"))
+                  #f)
+                (resolve-label (cadr form) 'br_if))]
          ;; A carried value runs before the test, even on fallthrough.
          [forms (list-head rest (- (length rest) 1))]
-         [hint (if (valued? (label-type l)) (label-type l) (label-hint l))]
-         [n (and (pair? forms) (ex-several forms vars hint))]
-         [test (ex (car (last-pair rest)) vars 'i32)])
-    (cond
-      [(and (lit? test)
-            (not (and (exact? (lit-value test)) (integer? (lit-value test)))))
-       (schwa-error "br_if: ~s is not a truth" (lit-value test))]
-      [(and (lit? test) (zero? (lit-value test)))
-       (or n (make-node '(%seq) 'void))]
-      [else
-       (when (and n (not (valued? (node-type n))))
-         (schwa-error "br_if: what it carries has no value"))
-       (label-carry! l (if n (node-type n) 'void) 'br_if)
-       (let* ([paths (test-paths test)]
-              [carry (if n (seq-forms n) '())])
-         (jump-facts! l (car paths))
-         (set! *facts* (cdr paths))
-         (if (lit? test)
-             (make-node `(br ,(label-wat l) ,@carry) 'never)
-             (make-node `(br_if ,(label-wat l) ,@carry
-                                ,(co (as-truth test 'br_if) 'i32 'br_if))
-                        (label-type l))))])))
+         [want (cond [(not l) hint]
+                     [(valued? (label-type l)) (label-type l)]
+                     [else (label-hint l)])]
+         [n (and (pair? forms) (ex-several forms vars want))]
+         [test (or choice (ex x vars 'i32))]
+         [skip? (and (lit? test) (zero? (lit-value test)))])
+    (when (and (lit? test)
+               (not (and (exact? (lit-value test))
+                         (integer? (lit-value test)))))
+      (schwa-error "br_if: ~s is not a truth" (lit-value test)))
+    (when (and n (not (valued? (node-type n))))
+      (schwa-error "br_if: what it carries has no value"))
+    (when (and l (or (label-type l) (label-loop? l) (not skip?)))
+      (label-carry! l (if n (node-type n) 'void) 'br_if))
+    (if skip?
+        (or n (make-node '(%seq) 'void))
+        (begin
+          (label-jumped-set! l #t)
+          (let* ([paths (test-paths test)]
+                 [carry (if n (seq-forms n) '())])
+            (jump-facts! l (car paths))
+            (set! *facts* (cdr paths))
+            (if (lit? test)
+                (make-node `(br ,(label-wat l) ,@carry) 'never)
+                (make-node `(br_if ,(label-wat l) ,@carry
+                                   ,(co (as-truth test 'br_if) 'i32 'br_if))
+                           (label-type l))))))))
 
 ;; (br_table label ... value ... index) leaves the block that the index
 ;; picks, counting the labels from 0; the last label is for every other
@@ -4713,13 +4841,17 @@
 ;; built: a constant's name, or a character. Like an if, a case with an
 ;; else has its clauses' value. Keys that are close together are found
 ;; by one jump through a table, however many they are, and keys that are
-;; far apart by a test each. Where the index is known as the module is
-;; built, the case is the clause that it picks, and the others are never
-;; looked at.
-(define-special (case form vars hint)
+;; far apart by a test each. Only the selected clause of a static-case
+;; is expanded.
+(define-special (case form vars hint) (ex-case form vars hint #f))
+(define-special (static-case form vars hint) (ex-case form vars hint #t))
+
+(define (ex-case form vars hint static?)
   (unless (pair? (cdr form))
     (schwa-error "case: it is (case index [(key ...) form ...] ...)"))
-  (let* ([index (ex (cadr form) vars 'i32)]
+  (let* ([index (if static?
+                    (static-decision 'static-case (cadr form) vars)
+                    (ex (cadr form) vars 'i32))]
          [clauses (cddr form)]
          [other (and (pair? clauses)
                      (let ([last (car (last-pair clauses))])
@@ -4735,7 +4867,11 @@
                                  (short-form c)))
                   (map-in-order
                    (lambda (k)
-                     (case-key (const-number k "a case's key" vars) "a key"))
+                     (case-key
+                      (if static?
+                          (lit-value (static-decision 'static-case k vars))
+                          (const-number k "a case's key" vars))
+                      "a key"))
                    (car c)))
                 clauses)])
     (let loop ([all (apply append keys)])
@@ -4746,26 +4882,29 @@
     (case-of index keys
              (map (lambda (c) (cons vars (cdr c))) clauses)
              (and other (cons vars (cdr other)))
-             hint)))
+             hint (not static?))))
 
 ;; The rest of a case, its index worked out and its keys known: each
 ;; clause is the variables that it sees and then its forms, and so is
 ;; the else, if there is one. A case-is gives each clause a name of its
 ;; own.
-(define (case-of index keys clauses other hint)
+(define (case-of index keys clauses other hint ordinary?)
   ;; a constant of a type is known too
   (let ([index (untyped index #t)])
     (if (lit? index)
-        (let ([v (case-key (lit-value index) "the index")])
+        (let* ([v (case-key (lit-value index) "the index")]
+               [pick (let find ([cs clauses] [ks keys])
+                       (cond [(null? cs) other]
+                             [(memv v (car ks)) (car cs)]
+                             [else (find (cdr cs) (cdr ks))]))])
+          (define (arm c) (ex-body (cdr c) (car c) hint))
           (set! *picked* (+ *picked* 1))
-          (let pick ([clauses clauses] [keys keys])
-            (cond
-              [(pair? clauses)
-               (if (memv v (car keys))
-                   (ex-body (cdar clauses) (caar clauses) hint)
-                   (pick (cdr clauses) (cdr keys)))]
-              [other (ex-body (cdr other) (car other) hint)]
-              [else (make-node '(%seq) 'void)])))
+          (cond
+            [ordinary?
+             (folded-choice (if other (append clauses (list other)) clauses)
+                            pick arm other hint 'case "clauses")]
+            [pick (arm pick)]
+            [else (make-node '(%seq) 'void)]))
         (let* ([index (co index 'i32 "a case's index")]
                [entry *facts*]
                [out (and (not other) entry)]
@@ -6462,17 +6601,12 @@
     (const-number form who)))
 
 ;; (type-is? form type) is whether the form's value is of the type,
-;; known as the module is built: an if on it is the branch it takes, so
-;; a macro can do one thing for an i32 and another for an i64. A number
+;; known as the module is built. A macro can use static-if to do one
+;; thing for an i32 and another for an i64. A number
 ;; that is written out is of the type it would take by itself. The form
 ;; is not worked out.
 (define (ask-form x vars hint)
-  (fluid-let ([*locals* *locals*]
-              [*facts* *facts*] [*exits* '()] [*loop-entries* '()]
-              [*refs* *refs*]
-              [*local-names* (and *local-names*
-                                  (hashtable-copy *local-names* #t))])
-    (ex x vars hint)))
+  (probe (lambda () (ex x vars hint))))
 
 (define-special (type-is? form vars hint)
   (unless (= (length form) 3)
@@ -6948,11 +7082,11 @@
                    ;; With no else the last kind is what is left.
                    [body (if other
                              (case-of index keys arms (cons vars (cdr other))
-                                      hint)
+                                      hint #f)
                              (let ([most (- (length arms) 1)])
                                (case-of index (list-head keys most)
                                         (list-head arms most)
-                                        (list-ref arms most) hint)))])
+                                        (list-ref arms most) hint #f)))])
               (if (and kept (not maybe?))
                   (make-seq `((local.set ,kept ,(node-wat n))) body hint)
                   body))))))))
@@ -7911,6 +8045,7 @@
                    (when *const-held*
                      (hashtable-set! *konst-held* k *const-held*)))]
          [v (const-value-or-later (caddr form) "a constant")])
+    (when (procedure? v) (hashtable-set! *lazy-konsts* k #t))
     (konst-value-set! k (if (procedure? v)
                             (lambda ()
                               (let ([v (v)])

@@ -54,9 +54,9 @@
   (+ (let ([m (* n n)]) (+ m 1))
      (begin (set! n 7) n)))
 
-;; a test that is known is the branch it takes
+;; a static decision checks only the branch it takes
 (func (known [n i32]) -> i32
-  (if (< 1 2)
+  (static-if (< 1 2)
       (+ n 1)
       (nowhere n)))
 

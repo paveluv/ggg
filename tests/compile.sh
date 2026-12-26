@@ -63,6 +63,7 @@ node tests/borrowing.mjs
 # kind that its type says, or the program is refused
 node tests/narrowing.mjs
 node tests/presence.mjs
+node tests/selection.mjs
 
 # and of two more, their data: what is placed side by side is one piece
 node tests/joined.mjs out/compile-joined.wasm out/compile-shared.wasm

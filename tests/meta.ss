@@ -319,7 +319,7 @@
   '(macro (all x ...) (+ x))
   '(func (f) -> i32 (all 1 2)))
 (check-user "a macro that uses itself ends by a known test" #f '()
-  '(macro (power x n) (if (> n 0) (* x (power x (- n 1))) 1))
+  '(macro (power x n) (static-if (> n 0) (* x (power x (- n 1))) 1))
   '(func (f [x f32]) -> f32 (power x 3)))
 (check-user "static-assert refuses what doesn't hold" "rgb takes"
   '((ggg gfx))
@@ -695,8 +695,10 @@
   '(static-assert (type-is? 5 i32) "a whole number is an i32")
   '(static-assert (type-is? 0.5 f32) "and another an f32")
   'n)
-(check-body "and the branch not taken is not read" #f 'f32
+(check-body "an ordinary if checks both arms" "popcnt" 'f32
   '(if (type-is? x f32) (sqrt x) (popcnt x)))
+(check-body "a static-if checks only its selected arm" #f 'f32
+  '(static-if (type-is? x f32) (sqrt x) (popcnt x)))
 (check-body "a for counts in the type of its ends" #f 'i64
   '(let ([sum i64 0] [most (i64 n)])
      (for (i 0 most) (inc! sum i))
@@ -784,8 +786,10 @@
   '(case n [(1) x] [else n]))
 (check-body "a case with no else has no value" "unused" 'i32
   '(case n [(1) 5]))
-(check-body "a case of a known index looks at one clause" #f 'f32
-  '(case 1 [(1) x] [(2) (nowhere)]))
+(check-body "a case of a known index checks every clause" "nowhere" 'f32
+  '(case 1 [(1) x] [(2) (nowhere)] [else x]))
+(check-body "a static-case checks only one clause" #f 'f32
+  '(static-case 1 [(1) x] [(2) (nowhere)]))
 
 (check-body "a tail call returns what its function does" "return_call" 'i32
   '(return_call sin x))
@@ -1079,7 +1083,7 @@
   '((ggg math))
   '(const threaded (shared-memory?)))
 (check-body "and it is known as the module is built" #f 'i32
-  '(if (shared-memory?) (nowhere) 5))
+  '(static-if (shared-memory?) (nowhere) 5))
 
 (check-user "a field has an address" #f '((ggg math))
   '(layout pair [a i32] [b i32])

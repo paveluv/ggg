@@ -67,9 +67,9 @@
   ;; written in the language that the host's GPU takes, if this app has
   ;; that language's writer in it: and it has the writers of the
   ;; languages that it was itself built for, and no others
-  (when (built-for? wgsl) (wgsl-target!))
-  (when (built-for? spirv) (spirv-target!))
-  (when (built-for? msl) (msl-target!))
+  (static-when (built-for? wgsl) (wgsl-target!))
+  (static-when (built-for? spirv) (spirv-target!))
+  (static-when (built-for? msl) (msl-target!))
   (session-shading! (gpu-shading))
   (do! (session-begin compiler
                       (string-of "(interruptible) (shared-memory 16384) "

@@ -205,30 +205,30 @@
 ;; shares work out. (- (thread-cores) 1) uses the machine. They take
 ;; part in the jobs from when they have begun.
 (func (pool-start! [threads i32])
-  (when (shared-memory?)
+  (static-when (shared-memory?)
     (own-lock! (pool-lock))
-    (when (interruptible?) (set! at-work 2))
+    (static-when (interruptible?) (set! at-work 2))
     (when (= (pool.threads the-pool) 0)
       (let ([round (+ (i32.atomic.rmw.add (pool-round) 1) 1)])
         (for (i 0 threads)
           (thread-start (function thread-body pool-thread) round)))
       (set! (pool.threads the-pool) threads))
-    (when (interruptible?) (set! at-work 0))
+    (static-when (interruptible?) (set! at-work 0))
     (own-unlock! (pool-lock))))
 
 ;; Ends the pool's threads: no job is being done while this has the
 ;; pool's lock, and each thread ends as it next wakes, the round being
 ;; another.
 (func (pool-stop!)
-  (when (shared-memory?)
+  (static-when (shared-memory?)
     (own-lock! (pool-lock))
-    (when (interruptible?) (set! at-work 2))
+    (static-when (interruptible?) (set! at-work 2))
     (when (pool.threads the-pool)
       (set! (pool.threads the-pool) 0)
       (drop (i32.atomic.rmw.add (pool-round) 1))
       (drop (i32.atomic.rmw.add (pool-job) 1))
       (wake (pool-job) -1))
-    (when (interruptible?) (set! at-work 0))
+    (static-when (interruptible?) (set! at-work 0))
     (own-unlock! (pool-lock))))
 
 ;; Has the pool's threads that are asleep look round, as they would by

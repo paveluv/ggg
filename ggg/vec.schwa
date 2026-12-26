@@ -98,7 +98,7 @@
 ;; the module where it is asked how many it has, or for one of them.
 (func inline (vec-count [v (@ (vec T))]) -> i32
   (any T)
-  (when (built-for? checks) (must-be-set (vec.count v)))
+  (static-when (built-for? checks) (must-be-set (vec.count v)))
   (vec.count v))
 
 (func inline (vec-end [v (@ (vec T))]) -> (@ T)
@@ -119,7 +119,7 @@
 ;; as a small number.
 (func (vec-reserve! [v (@ (vec T))] [n i32])
   (any T)
-  (when (built-for? checks) (must-be-set n))
+  (static-when (built-for? checks) (must-be-set n))
   (let ([want (+ (i64-u (vec-count v)) (i64 n))])
     (when (>u want (i64-u (vec.room v)))
       ;; one that was never begun, a buffer of zeros, has elements of no
@@ -170,14 +170,14 @@
 ;; Takes every element out; the room stays.
 (func (vec-clear! [v (@ (vec T))])
   (any T)
-  (when (built-for? checks) (vec-unset! v 0))
+  (static-when (built-for? checks) (vec-unset! v 0))
   (set! (vec.count v) 0))
 
 ;; Leaves a vector its first n elements, and takes the rest out.
 (func (vec-shorten! [v (@ (vec T))] [n i32])
   (any T)
   (when (>u n (vec.count v)) (unreachable))
-  (when (built-for? checks) (vec-unset! v n))
+  (static-when (built-for? checks) (vec-unset! v n))
   (set! (vec.count v) n))
 
 ;; With checks, what is taken out is as memory that was freed: a place

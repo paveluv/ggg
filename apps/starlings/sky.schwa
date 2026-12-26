@@ -80,7 +80,7 @@
 
 ;; e to the power of less than nothing, x of it; and of each of three.
 (func (wane [x f32]) -> f32
-  (if (shading?) (shader-exp (- x)) (exp2 (* x (/ -1.0 ln-2)))))
+  (static-if (shading?) (shader-exp (- x)) (exp2 (* x (/ -1.0 ln-2)))))
 
 (func (wane3 [v f32x3]) -> f32x3
   (f32x3 (wane (lane v 0)) (wane (lane v 1)) (wane (lane v 2))))
@@ -180,7 +180,7 @@
   (/ (+ 0.5 (* x (- (f32 n) 1.0))) (f32 n)))
 
 (func (thins [h f32] [mu f32]) -> f32x3
-  (if (shading?)
+  (static-if (shading?)
       (let ([p (thin-place h mu)])
         (lanes (shader-sample-level
                 thinned
@@ -280,7 +280,7 @@
 ;; at the horizon, where it changes most: by the cosine itself the sky
 ;; at dusk was twice too bright away from the sun.
 (func (scatters-again [h f32] [mus f32]) -> f32x3
-  (if (shading?)
+  (static-if (shading?)
       (lanes (shader-sample-level
               again
               (f32x2 (texel (+ 0.5 (* (if (< mus 0.0) -0.5 0.5)
@@ -351,7 +351,7 @@
                             (* (lane d 2) (lane sun 2)))
                          level)
                       -1.0 1.0)])
-    (if (shading?)
+    (static-if (shading?)
         (lanes (shader-sample-level dome (dome-place mu round) 0.0) 0 1 2)
         (sky-from eye-up mu mus
                   (+ (* mu mus)

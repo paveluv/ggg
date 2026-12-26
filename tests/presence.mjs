@@ -75,7 +75,7 @@ const accepted = {
   fall: '(block out (br_if out (not p)) (return (^ p))) -1',
   caught: `${guard} (try (nop) (catch (stop) (return 0))) (^ p)`,
   query: `${guard} (drop (type-is? (begin (set! p none) 0) i32)) (^ p)`,
-  types: `${guard} (if (type-is? p (@ i32)) (missing) (^ p))`,
+  types: `${guard} (static-if (type-is? p (@ i32)) (missing) (^ p))`,
   merged: `(if k (then ${guard}) (else (set! p q) ${guard})) (^ p)`,
   arms: `(case k [(0) ${guard}] [else (return -1)]) (^ p)`,
   erased: `(block out (drop (type-is? (br out) i32)) ${guard}) (^ p)`,

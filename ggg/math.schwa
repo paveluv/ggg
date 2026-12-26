@@ -129,10 +129,10 @@
 (shader-func (shader-acos [x f32]) -> f32 "acos")
 
 (func inline (sin [x f32]) -> f32
-  (if (shading?) (shader-sin x) (sin-turned x 0)))
+  (static-if (shading?) (shader-sin x) (sin-turned x 0)))
 
 (func inline (cos [x f32]) -> f32
-  (if (shading?) (shader-cos x) (sin-turned x 1)))
+  (static-if (shading?) (shader-cos x) (sin-turned x 1)))
 
 ;; Returns the sine and the cosine of one angle, for what wants both:
 ;; the angle is brought near 0 once, and each takes its series.
@@ -149,7 +149,7 @@
 
 ;; In a shader the two are the GPU's own.
 (func inline (sin-cos [x f32]) -> (f32 f32)
-  (if (shading?)
+  (static-if (shading?)
       (values (shader-sin x) (shader-cos x))
       (sin-cos-series x)))
 
@@ -199,7 +199,7 @@
 
 ;; Returns the angle of (x, y), from -π to π; of (0, 0), 0.
 (func inline (atan2 [y f32] [x f32]) -> f32
-  (if (shading?) (shader-atan2 y x) (atan2-series y x)))
+  (static-if (shading?) (shader-atan2 y x) (atan2-series y x)))
 
 (func (atan2-series [y f32] [x f32]) -> f32
   (let ([ax (f64 (abs x))]
@@ -222,10 +222,10 @@
 ;; is the angle of a point on the circle, whose other side is worked out
 ;; as (1 - x)(1 + x), which keeps its digits near the ends.
 (func inline (asin [x f32]) -> f32
-  (if (shading?) (shader-asin x) (atan2-series x (across x))))
+  (static-if (shading?) (shader-asin x) (atan2-series x (across x))))
 
 (func inline (acos [x f32]) -> f32
-  (if (shading?) (shader-acos x) (atan2-series (across x) x)))
+  (static-if (shading?) (shader-acos x) (atan2-series (across x) x)))
 
 (func (across [x f32]) -> f32
   (let ([x (f64 x)])
@@ -316,9 +316,9 @@
 ;; The bits of an f64, an i64, or of an f64x2's lanes, an i64x2; and
 ;; back.
 (macro (bits-of x)
-  (if (type-is? x f64) (i64.reinterpret_f64 x) (i64x2 (v128 x))))
+  (static-if (type-is? x f64) (i64.reinterpret_f64 x) (i64x2 (v128 x))))
 (macro (float-of n)
-  (if (type-is? n i64) (f64.reinterpret_i64 n) (f64x2 (v128 n))))
+  (static-if (type-is? n i64) (f64.reinterpret_i64 n) (f64x2 (v128 n))))
 
 ;; x with the low 32 of its bits 0: a float of 21 bits, whose product
 ;; with another of up to 32 is exact.
@@ -386,7 +386,8 @@
         ;; s + u rounds as s + t + e would
         [ubits (bits-of u)]
         [moved (bit-and (bit-xor (bit-and ubits 1) 1)
-                        (if (type-is? w f64) (i64 (!= w 0.0)) (!= w 0.0)))]
+                        (static-if (type-is? w f64)
+                            (i64 (!= w 0.0)) (!= w 0.0)))]
         [toward (bit-or (shr (bit-xor ubits (bits-of w)) 63) 1)])
     (+ s (float-of (+ ubits (bit-and (- 0 moved) toward))))))
 
@@ -892,7 +893,7 @@
       [(> ay f64-most)
        (copysign (cond
                    [(<= ax f64-most) (f64 half-pi-hi)]
-                   [(> x 0.0) 0.7853981633974483]
+                   [(> x 0.0) (f64 0.7853981633974483)]
                    [else 2.356194490192345])
                  y)]
       [else (copysign (if (> x 0.0) (f64 0) pi-hi) y)])))
@@ -981,11 +982,11 @@
         [p (+ r (* (* r r) (+ 0.5 (* r (exp-poly r)))))])
     (values (+ th (+ tl (* th p)))
             (bit-and (shl n exp-shift)
-                     (if (type-is? n i64) #xfff0000000000000
+                     (static-if (type-is? n i64) #xfff0000000000000
                          (i64x2 #xfff0000000000000))))))
 
 (macro (exp-table table n)
-  (if (type-is? n i64)
+  (static-if (type-is? n i64)
       (^ (+ table (bit-and (i32.wrap_i64 n) exp-mask)))
       (f64x2 (exp-table table (lane n 0)) (exp-table table (lane n 1)))))
 
@@ -1215,21 +1216,21 @@
 (shader-func (shader-pow [x f32] [y f32]) -> f32 "pow")
 
 (func inline (ln [x f32]) -> f32
-  (if (shading?) (shader-log x) (f32 (ln-f64 (f64 x)))))
+  (static-if (shading?) (shader-log x) (f32 (ln-f64 (f64 x)))))
 
 (func inline (log2 [x f32]) -> f32
-  (if (shading?) (shader-log2 x) (f32 (log2-f64 (f64 x)))))
+  (static-if (shading?) (shader-log2 x) (f32 (log2-f64 (f64 x)))))
 
 (func inline (log10 [x f32]) -> f32
-  (if (shading?)
+  (static-if (shading?)
       (* (shader-log2 x) log10-2-high)
       (f32 (log10-f64 (f64 x)))))
 
 (func inline (exp [x f32]) -> f32
-  (if (shading?) (shader-exp x) (f32 (exp-f64 (f64 x)))))
+  (static-if (shading?) (shader-exp x) (f32 (exp-f64 (f64 x)))))
 
 (func inline (pow [x f32] [y f32]) -> f32
-  (if (shading?) (shader-pow x y) (f32 (pow-f64 (f64 x) (f64 y)))))
+  (static-if (shading?) (shader-pow x y) (f32 (pow-f64 (f64 x) (f64 y)))))
 
 ;;; ---------------------------------------------------------------- random
 ;;; Park and Miller's generator: a seed plays the same numbers again.

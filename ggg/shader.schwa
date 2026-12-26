@@ -375,72 +375,72 @@
 ;;; a float.
 
 (func inline (dot2 [a f32x2] [b f32x2]) -> f32
-  (if (shading?)
+  (static-if (shading?)
       (shader-dot a b)
       (let ([m (* a b)])
         (+ (lane m 0) (lane m 1)))))
 
 (func inline (dot3 [a f32x3] [b f32x3]) -> f32
-  (if (shading?)
+  (static-if (shading?)
       (shader-dot a b)
       (let ([m (* a b)])
         (+ (lane m 0) (lane m 1) (lane m 2)))))
 
 (func inline (dot4 [a f32x4] [b f32x4]) -> f32
-  (if (shading?)
+  (static-if (shading?)
       (shader-dot a b)
       (let ([m (* a b)])
         (+ (lane m 0) (lane m 1) (lane m 2) (lane m 3)))))
 
 (func inline (cross3 [a f32x3] [b f32x3]) -> f32x3
-  (if (shading?)
+  (static-if (shading?)
       (shader-cross a b)
       (- (* (lanes a 1 2 0) (lanes b 2 0 1))
          (* (lanes a 2 0 1) (lanes b 1 2 0)))))
 
 (func inline (length2 [v f32x2]) -> f32
-  (if (shading?) (shader-length v) (sqrt (dot2 v v))))
+  (static-if (shading?) (shader-length v) (sqrt (dot2 v v))))
 
 (func inline (length3 [v f32x3]) -> f32
-  (if (shading?) (shader-length v) (sqrt (dot3 v v))))
+  (static-if (shading?) (shader-length v) (sqrt (dot3 v v))))
 
 (func inline (length4 [v f32x4]) -> f32
-  (if (shading?) (shader-length v) (sqrt (dot4 v v))))
+  (static-if (shading?) (shader-length v) (sqrt (dot4 v v))))
 
 ;; A vector of length 1 the same way as v. Of a vector of no length it
 ;; is not said what.
 (func inline (unit2 [v f32x2]) -> f32x2
-  (if (shading?) (f32x2 (shader-normalize v)) (/ v (sqrt (dot2 v v)))))
+  (static-if (shading?) (f32x2 (shader-normalize v)) (/ v (sqrt (dot2 v v)))))
 
 (func inline (unit3 [v f32x3]) -> f32x3
-  (if (shading?) (f32x3 (shader-normalize v)) (/ v (sqrt (dot3 v v)))))
+  (static-if (shading?) (f32x3 (shader-normalize v)) (/ v (sqrt (dot3 v v)))))
 
 (func inline (unit4 [v f32x4]) -> f32x4
-  (if (shading?) (f32x4 (shader-normalize v)) (/ v (sqrt (dot4 v v)))))
+  (static-if (shading?) (f32x4 (shader-normalize v)) (/ v (sqrt (dot4 v v)))))
 
 (func inline (distance2 [a f32x2] [b f32x2]) -> f32
-  (if (shading?) (shader-distance a b) (length2 (- a b))))
+  (static-if (shading?) (shader-distance a b) (length2 (- a b))))
 
 (func inline (distance3 [a f32x3] [b f32x3]) -> f32
-  (if (shading?) (shader-distance a b) (length3 (- a b))))
+  (static-if (shading?) (shader-distance a b) (length3 (- a b))))
 
 ;; v as it leaves a surface that faces along n, a vector of length 1.
 (func inline (reflect2 [v f32x2] [n f32x2]) -> f32x2
-  (if (shading?)
+  (static-if (shading?)
       (f32x2 (shader-reflect v n))
       (- v (* n (* 2.0 (dot2 n v))))))
 
 (func inline (reflect3 [v f32x3] [n f32x3]) -> f32x3
-  (if (shading?)
+  (static-if (shading?)
       (f32x3 (shader-reflect v n))
       (- v (* n (* 2.0 (dot3 n v))))))
 
 ;; a where t is 0, b where it is 1, and between them in between.
 (func inline (mix2 [a f32x2] [b f32x2] [t f32]) -> f32x2
-  (if (shading?) (f32x2 (shader-mix-by a b t)) (+ a (* (- b a) t))))
+  (static-if (shading?) (f32x2 (shader-mix-by a b t)) (+ a (* (- b a) t))))
 
 (func inline (mix3 [a f32x3] [b f32x3] [t f32]) -> f32x3
-  (if (shading?) (f32x3 (shader-mix-by a b t)) (+ a (* (- b a) t))))
+  (static-if (shading?) (f32x3 (shader-mix-by a b t)) (+ a (* (- b a) t))))
 
 (func inline (mix4 [a f32x4] [b f32x4] [t f32]) -> f32x4
-  (if (shading?) (f32x4 (shader-mix-by a b t)) (+ a (* (- b a) t))))
+  (static-if (shading?) (f32x4 (shader-mix-by a b t)) (+ a (* (- b a) t))))

@@ -117,7 +117,7 @@
 ;; `checks`, and is no instruction in another: asking a form for what
 ;; its kind doesn't have is a mistake in the compiler.
 (func inline (form-is [f (@? form)] [kind i32])
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (when (!= (form-kind f) kind) (unreachable))))
 
 ;; A kind of form, but for a symbol and a pair, has a function that
@@ -218,7 +218,7 @@
 ;; Returns the atom of a name's name: an identifier begins as a symbol
 ;; does.
 (func inline (form-atom [f (@? form)]) -> i32
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (unless (form-id? f) (unreachable)))
   (form-sym.atom ((@ form-sym) (i32 f))))
 

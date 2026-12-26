@@ -48,20 +48,20 @@
 ;; is taken back, as by frame-reset!: a string of it is no string any
 ;; more.
 (func (frame-memory! [at (@ u8)] [bytes i32])
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (frame-unset! frame-from)
     (frame-spare-back!))
   (set! frame-from ((@ u8) (bit-and (+ (i32 at) 7) -8)))
   (set! frame-end
         ((@ u8) (max-u (bit-and (+ (i32 at) bytes) -8) (i32 frame-from))))
   (set! frame-top frame-from)
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (set! frame-given frame-from)
     (frame-say!)))
 
 ;; Takes back everything the frame handed out.
 (func (frame-reset!)
-  (when (built-for? checks) (frame-turn!))
+  (static-when (built-for? checks) (frame-turn!))
   (set! frame-top frame-from))
 
 ;; Returns where the frame's memory is taken up to, and takes back what
@@ -71,7 +71,7 @@
   frame-top)
 
 (func (frame-back! [mark (@ u8)])
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (when (or (< mark frame-from) (> mark frame-top)) (no-such-mark))
     (frame-unset! mark))
   (set! frame-top mark))
@@ -222,11 +222,11 @@
 ;; multiple of 8: an address, and no place until its taker says what is
 ;; there. Asking for more than a frame has traps (frame-used-up).
 (func (frame-alloc [n i32]) -> i32
-  (when (built-for? checks) (size-must-be-set n))
+  (static-when (built-for? checks) (size-must-be-set n))
   (let ([at (bit-and (+ (i32 frame-top) 7) -8)])
     (when (>u n (- (i32 frame-end) at)) (frame-used-up))
     (set! frame-top ((@ u8) (+ at n)))
-    (when (built-for? checks) (mem-unset! ((@ u8) at) n))
+    (static-when (built-for? checks) (mem-unset! ((@ u8) at) n))
     at))
 
 ;; (frame-new type) takes the frame's memory for one of a type, and is
@@ -241,7 +241,7 @@
    ((@ type) (frame-alloc (frame-room count (size-of type))))])
 
 (func inline (frame-room [count i32] [size i32]) -> i32
-  (when (built-for? checks) (size-must-be-set count))
+  (static-when (built-for? checks) (size-must-be-set count))
   (when (>u size 1)
     (when (>u count (/u (i32 -1) size)) (frame-used-up)))
   (* count size))
@@ -292,7 +292,7 @@
 ;; does so for it: a length that is only compared, or cut to what there
 ;; is room for, would hide that the string is gone.
 (func inline (str-must-be-set [s (@ str)])
-  (when (built-for? checks) (must-be-set (str-len s))))
+  (static-when (built-for? checks) (must-be-set (str-len s))))
 
 ;; Returns where a string's bytes are, and how many: what a function that
 ;; takes bytes and their number is given of a string, as in
@@ -504,7 +504,7 @@
   (inc! frame-top (digits-at (i64-u n) frame-top))
   (sb-ends!)
   ;; where the digits were worked out is not handed out
-  (when (built-for? checks)
+  (static-when (built-for? checks)
     (mem-unset! frame-top (min digits-most (- frame-end frame-top)))))
 
 ;; The same to the right of `width` places.

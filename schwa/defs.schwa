@@ -87,7 +87,7 @@
    range-old! valued valued! c-string-given c-string-for c-string-places
    given-soon always-named slots-ended! slots-count! ended-fn data-old!
    memory-keep! memory-back! konst-placed!
-   memory-kept memory-kept-now memory-kept!
+   memory-kept memory-kept-now memory-kept! memory-mark memory-undo!
    c-segments segment lazy-ok lazy-ok! later
    ;; definitions
    def def-fn def-const def-field def-layout def-macro def-global def-sig
@@ -1604,16 +1604,42 @@
   (set! kept-placed (memory-kept.placed k))
   (set! kept-retaken (memory-kept.retaken k)))
 
-;; Takes back what was placed since: the constants wait as they did.
+;; Folded arms can nest inside one another and a session transaction.
+;; Keep the enclosing log intact when taking back just an arm.
+(func (memory-mark) -> (@ memory-kept)
+  (let ([k (mem-new c-who memory-kept)])
+    (set! (memory-kept.top k) static-top)
+    (set! (memory-kept.segments k) (vec-count (sure c-segments)))
+    (set! (memory-kept.held k) (vec-count (sure c-held)))
+    (set! (memory-kept.placed k) (vec-count (sure c-placed)))
+    (set! (memory-kept.retaken k) (vec-count (sure retaken)))
+    k))
+
+(func (memory-undo! [k (@ memory-kept)])
+  (when (or (!= (memory-kept.top k) static-top)
+            (!= (memory-kept.segments k) (vec-count (sure c-segments)))
+            (!= (memory-kept.placed k) (vec-count (sure c-placed))))
+    (memory-until! (memory-kept.top k) (memory-kept.segments k)
+                   (memory-kept.held k) (memory-kept.placed k)
+                   (memory-kept.retaken k))))
+
 (func (memory-back!)
+  (memory-until! kept-top kept-segments kept-held kept-placed kept-retaken)
+  (vec-shorten! (sure c-placed) 0)
+  (set! kept-placed 0)
+  (vec-shorten! (sure retaken) 0)
+  (set! kept-retaken 0))
+
+;; Takes back what was placed since: the constants wait as they did.
+(func (memory-until! [kept-top i64] [kept-segments i32] [kept-held i32]
+                     [kept-placed i32] [kept-retaken i32])
   (for (i kept-placed (vec-count (sure c-placed)))
     (let ([k ((@ konst) (vec-i32 (sure c-placed) i))])
       ;; one that is worked out of a form was made in the hope that it
       ;; needn't wait
       (set! (konst.state k)
             (if (= (konst.born k) konst-ready) konst-form (konst.born k)))))
-  (vec-shorten! (sure c-placed) 0)
-  (set! kept-placed 0)
+  (vec-shorten! (sure c-placed) kept-placed)
   (for (i 0 (vec-count (sure c-string-places)))
     (when (>= (i64-u (vec-i32 (sure c-string-places) i)) kept-top)
       (set! (vec-i32 (sure c-string-places) i) 0)))
@@ -1635,8 +1661,7 @@
     (for (i kept-retaken (vec-count (sure retaken)))
       (let ([r (vec-at (sure retaken) i)])
         (range-free! (range.at r) (range.size r))))
-    (vec-shorten! (sure retaken) 0)
-    (set! kept-retaken 0)))
+    (vec-shorten! (sure retaken) kept-retaken)))
 
 ;; A field of a layout, as the operator that reads it and is a place:
 ;; how far into the record it is; the instructions that read and write
