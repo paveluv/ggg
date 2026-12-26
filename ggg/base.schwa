@@ -15,7 +15,7 @@
   (layer 0) (uninterruptible)
   (import (ggg heap))
   (export frame-reset! frame-alloc frame-new frame-memory! frame-bytes rows
-          frame-mark frame-back! with-frame frame-spare-free!
+          frame-mark frame-back! frame-spare-free! with-frame
           str-len str-byte str-bytes str-room str-span str=? str-is?
           str-must-be-set str-make char-at bytes-hash digits-at digits-most
           str-find str-find-last
@@ -59,6 +59,12 @@
     (set! frame-given frame-from)
     (frame-say!)))
 
+;; The protected body can leave by a jump, return or exception.
+;; Keep the saved mark private even if the user shadows a name.
+(macro (with-frame (region) body ...)
+  (let ([mark (frame-mark)])
+    (frame-scope (frame-back! mark) body ...)))
+
 ;; Takes back everything the frame handed out.
 (func (frame-reset!)
   (static-when (built-for? checks) (frame-turn!))
@@ -75,15 +81,6 @@
     (when (or (< mark frame-from) (> mark frame-top)) (no-such-mark))
     (frame-unset! mark))
   (set! frame-top mark))
-
-;; (with-frame body ...) takes back what its body took of the frame: for
-;; the turns of a loop, or a part of a long run. What the body makes there
-;; is gone after it, and it has no value. A jump out of it (break, a
-;; return) takes nothing back.
-(macro (with-frame body ...)
-  (let ([mark (frame-mark)])
-    body ...
-    (frame-back! mark)))
 
 ;;; In a module that is built with `checks`, for tests (heap.schwa), what
 ;;; the frame hands out, and what it takes back, is filled with #x7f; and

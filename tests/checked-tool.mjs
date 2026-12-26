@@ -62,7 +62,7 @@ assert.deepEqual(part.guards.map(g => g.condition),
 
 for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
                     'wrap', 'unwrap', 'function',
-                    'slice-len', '^',
+                    'slice-len', '^', 'with-frame', 'frame-zeroed', 'new',
                     'slice-sub', 'slice-at', 'slice-at?', 'if-some']) {
   const [d] = ask(0, 'describe', sum, name);
   assert.equal(d.checked, true);
@@ -86,6 +86,19 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  source(`(with-frame (r)
+            (let ([xs (frame-zeroed r i32 n)])
+              (each (p xs) (inc! s (^ p)))))`);
+  const frame = explain(file, '(^ p)');
+  assert.equal(frame.access.root.name, 'frame-zeroed');
+  assert.equal(frame.access.capturedLength, 'n');
+  assert.deepEqual(frame.guards.map(g => g.condition),
+                   ['n <=u 16384', '4 * n <=u remaining frame bytes']);
+  source('(inc! s (slice-len (frame-zeroed missing i32 n)))');
+  const [region] = ask(1, 'check', file);
+  assert.equal(region.code, 'S6002');
+  assert.match(readFileSync(file, 'utf8').slice(...region.range), /missing/);
+
   const fill = `(module (${dir.replace('/', ' ')} input) (checked))
 (buffer words i32 4)
 (func (fill [xs (mut (slice i32))] [v i32]) (each (p xs) (set! (^ p) v)))

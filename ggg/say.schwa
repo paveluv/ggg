@@ -15,4 +15,4 @@
   (export say))
 
 (macro (say part ...)
-  (with-frame (host-log (string-of part ...))))
+  (with-frame (r) (host-log (string-of part ...))))

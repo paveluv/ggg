@@ -7,7 +7,7 @@
   (import (ggg base) (ggg heap) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro))
   (export checked-definition! checked-body checked-expression checked-number
-          check-public! slice-form))
+          check-public! slice-form construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
@@ -109,6 +109,17 @@
                   (= (form-kind (third (rest form))) kind-int))
        (refuse form line "S4000: checked needs a literal buffer count"))
      (return)]
+    [(w-tag)
+     (unless (and (= (form-length form) 2)
+                  (= (form-kind (second form)) kind-pair))
+       (outside form))
+     (let ([ps (rest (second form))])
+       (while ps
+         (unless (and (= (form-length (first ps)) 2)
+                      (scalar? (second (first ps))))
+           (outside form))
+         (set! ps (rest ps))))
+     (return)]
     [(w-func w-signature)
      (when (and (rest form) (= (form-kind (second form)) kind-pair))
        (let ([params (rest (second form))] [tail (after form)])
@@ -142,6 +153,7 @@
 ;; survives subviews. A view has its own identity for bounds proofs.
 ;; Rights: 0 available, 1 shared, 2 exclusive.
 (layout evidence
+  [record (@? layout-def)]              ; immutable scoped object
   [owner i32] [base (@ form)] [capacity i32] [rights i32]
   [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
@@ -168,12 +180,13 @@
 
 (layout local
   [name (@? form)] [proof (@? evidence)] [outer (@? local)]
-  [asserted i32] [writes (@? form)])
+  [asserted i32] [writes (@? form)] [region i32])
 
 (func (remember [vars (@? local)] [name (@? form)] [proof (@? evidence)])
   -> (@ local)
   (let ([b (mem-new c-who local)])
     (set! (local.name b) name)
+    (set! (local.region b) 0)
     (when-some (p proof)
       (when (= (evidence.rights p) 0) (set! (evidence.rights p) 1)))
     (set! (local.proof b) proof)
@@ -190,6 +203,10 @@
 (func (outside [form (@? form)]) -> never
   (observing (see-rule "S4000") (see-rejected (i32 form)))
   (oops "S4000: operation outside the checked subset"))
+
+(func (lifetime [x (@? form)]) -> never
+  (observing (see-rule "S6002") (see-rejected (i32 x)))
+  (oops "S6002: invalid use of a frame region or scoped value"))
 
 (func (conflict [x (@? form)] [why (@ str)]) -> never
   (observing (see-rule "S6001") (see-rejected (i32 x)))
@@ -211,7 +228,8 @@
 (func (loaned? [vars (@? local)] [parameter i32]) -> i32
   (while-some (b vars (local.outer b))
     (when-some (p (local.proof b))
-      (when (or (not parameter) (< (evidence.capacity p) 0)) (return 1))))
+      (unless (evidence.record p)
+        (when (or (not parameter) (= (evidence.capacity p) -1)) (return 1)))))
   0)
 
 (func (private [name (@ str)]) -> (@ form-id)
@@ -248,12 +266,14 @@
 (func (scalar [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([(code proof) (value x vars)])
     (when proof
+      (when (evidence.record (sure proof)) (lifetime x))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code needs a scalar value"))
     code))
 
 (func (view [x (@? form)] [vars (@? local)]) -> (@ evidence)
   (let ([(code proof) (value x vars)])
+    (when (and proof (evidence.record (sure proof))) (lifetime x))
     (unless (and proof (not (evidence.index (sure proof))))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code expects an i32 buffer or view"))
@@ -426,6 +446,18 @@
       (let ([x (first forms)]
             [code
              (cond
+               [(and (= branch 3) (at-head x w-catch))
+                (unless (and (rest x) (= (form-kind (second x)) kind-pair))
+                  (outside x))
+                (let ([ps (rest (second x))] [scope vars])
+                  (while ps
+                    (unless (form-id? (first ps)) (outside x))
+                    (unless (= (form-atom (first ps)) w-_)
+                      (set! scope (remember scope (first ps) none)))
+                    (set! ps (rest ps)))
+                  (pair (first x) (pair (second x) (body (after x) scope 0))))]
+               [(and (= branch 3) (at-head x w-catch_all))
+                (pair (first x) (body (rest x) vars 0))]
                [(= branch 2)
                 (unless (= (form-kind x) kind-pair) (outside x))
                 (let ([head (first x)] [scope vars])
@@ -436,7 +468,7 @@
                     (unless (= (form-atom (first head)) w-_)
                       (set! scope (remember vars (first head) none))))
                   (pair head (body (rest x) scope 0)))]
-               [(and branch (or (at-head x w-then) (at-head x w-else)))
+               [(and (= branch 1) (or (at-head x w-then) (at-head x w-else)))
                 (pair (first x) (body (rest x) vars 0))]
                [else (scalar x vars)])]
             [p (form-cons (sure c-forms) code none (form-line forms))])
@@ -630,6 +662,130 @@
     (when d (use! (i32 d)))
     d))
 
+;; A region token is a binder, never an address. Only the innermost
+;; mark can allocate, so every reference in a fresh object comes from
+;; its own region or a longer-lived enclosing scope.
+(func (require-region! [name (@? form)] [vars (@? local)])
+  (while-some (b vars (local.outer b))
+    (when (or (local.region b) (= (local.name b) name))
+      (when (and (local.region b) (= (local.name b) name)) (return))
+      (break)))
+  (lifetime name))
+
+;; Resolve helpers in the trusted prelude even under user shadowing.
+(func (runtime [name (@ str)]) -> (@ form)
+  (let ([lib (def.lib (sure (lib-ref none (name-atom "for"))))])
+    (definition-id (sure (lib-ref lib (name-atom name))))))
+
+(func (region [x (@? form)] [vars (@? local)]) -> (@ form)
+  (unless (and (rest x) (= (form-length (second x)) 1)
+               (form-id? (first (second x))))
+    (outside x))
+  (let ([scope (remember vars (first (second x)) none)]
+        [mark (private "mark")]
+        [restore (row (runtime "region-restore!") mark)])
+    (set! (local.region scope) 1)
+    (row (sym w-let) (row (row mark (row (runtime "region-mark"))))
+         (pair (sym w-frame-scope) (pair restore (body (after x) scope 0))))))
+
+(func (allocation [x (@? form)] [vars (@? local)] [name (@ str)] [n (@ form)])
+  -> (@ form)
+  (let ([code (row (runtime name) n)])
+    (if (and vars (local.asserted vars)) (note vars w-call x code none 0)
+        code)))
+
+(func (zeroed [x (@? form)] [vars (@? local)]) -> (@ evidence)
+  (unless (and (= (form-length x) 4) (form-id? (third x))
+               (= (form-atom (third x)) w-i32))
+    (outside x))
+  (require-region! (second x) vars)
+  (let ([(n bs) (snap (third (rest x)) vars none)] [base (private "base")])
+    ;; An excessive constant must still trap at the allocation. It
+    ;; cannot establish a static bound for a later lookup.
+    (when (and (literal? n) (>u (form-int-value n) 16384))
+      (let ([key (private "index")])
+        (set! bs (row (row key (sym w-i32) n)))
+        (set! n key)))
+    (let ([v (root (i32 base) base n -2 2)]
+          [code (allocation x vars "region-words" n)])
+      (set! (evidence.bound v) (if (literal? n) (i32 (form-int-value n)) 16384))
+      (observe-range x v 0 1 0)
+      (step! v x bs none)
+      (step! v x (row (row base code)) none)
+      v)))
+
+;; The M5 row walker supplies the same checked fields, including
+;; embedded records, and visits initializers once in source order.
+(layout construction [vars (@? local)] [last (@ form)])
+(hook (new-fields! [c (@ construction)] [l (@ layout-def)] [r (@ form)]
+                   [obj (@ form)]))
+
+(func (init-field! [c (@ construction)] [slot (@ form)] [t i32] [x (@? form)])
+  (let ([vars (construction.vars c)] [code (@? form) none])
+    (if (at-type? t)
+        (let ([(unused proof) (value x vars)])
+          (unless (and proof (= (i32 (evidence.record (sure proof)))
+                                (nth-layout t)))
+            (lifetime x))
+          (set! code (capture (sure proof) (evidence.base (sure proof)))))
+        (set! code (scalar x vars)))
+    (let ([tail (row (row (sym w-set!) slot code))])
+      (form-set-cdr! (construction.last c) tail)
+      (set! (construction.last c) tail))))
+
+(func (construct [x (@? form)] [vars (@? local)]) -> (@ evidence)
+  (unless (and (>= (form-length x) 3) (form-id? (third x))) (outside x))
+  (require-region! (second x) vars)
+  (let ([d (definition (third x))])
+    (unless (and (is? layout-def d) (= (def.lib (sure d)) (base-lib)))
+      (outside x))
+    (let ([l (sure-is layout-def d)] [p (private "object")]
+          [n (number (layout-def.size l))]
+          [a (allocation x vars "region-object" n)]
+          [cast (row (row (sym w-@) (definition-id l)) a)]
+          [tail (row (row (row p cast)))]
+          [c (mem-new c-who construction)]
+          [v (root (i32 p) p n 0 1)])
+      (set! (construction.vars c) vars)
+      (set! (construction.last c) tail)
+      (new-fields! c l (pair (sym w-row) (rest (after x))) p)
+      (set! (evidence.record v) l)
+      (set! (evidence.steps v) (row (pair (sym w-let) tail)))
+      v)))
+
+
+;; A scoped record never becomes a scalar. A nested field or
+;; required reference carries its source's lifetime into the next read.
+(func (read-field [f (@ field)] [x (@? form)] [vars (@? local)])
+  -> ((@? form) (@? evidence))
+  (unless (and (= (form-length x) 2) (!= (field.store f) -2)) (outside x))
+  (let ([head (first x)] [a (second x)] [l (field.layout f)]
+        [t (field.type f)] [embedded (= (field.load f) -1)]
+        [word (and (not embedded)
+                   (or (nominal? t) (one-of t t-i32 t-i64 t-f32 t-f64)))])
+    (when (sealed-tag ((@ layout-def) l))
+      (unless word (outside x))
+      (check-public! f x)
+      (return (values (row head (scalar a vars)) none)))
+    (when (and (form-id? a) (not (find vars a)))
+      (when-is (k konst (definition a))
+        (when (and word (= (def.lib k) (base-lib))
+                   (one-of (konst.born k) konst-buffer konst-data)
+                   (konst.size k) (= (nth-layout (konst.type k)) l))
+          (return (values (row head (definition-id k)) none)))))
+    (let ([(unused proof) (value a vars)])
+      (unless (and proof (= (i32 (evidence.record (sure proof))) l))
+        (outside x))
+      (let ([v (sure proof)] [code (row head (evidence.base v))])
+        (when word (return (values (capture v code) none)))
+        (when embedded (set! t (field.gives f)))
+        (unless (and (at-type? t) (not (at-maybe? t)) (nth-layout t))
+          (outside x))
+        (let ([p (copy-proof v)])
+          (set! (evidence.base p) code)
+          (set! (evidence.record p) ((@ layout-def) (nth-layout t)))
+          (values none p))))))
+
 ;; A slice operand expands at its original position to two values.
 ;; Its snapshots and guards execute there, before later arguments.
 ;; Temporary loans stay live through the rest of this call only.
@@ -671,6 +827,34 @@
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
     (case op
       [(w-offset-of w-function) (values x none)]
+      [(w-with-frame) (values (region x vars) none)]
+      [(w-frame-zeroed) (values none (zeroed x vars))]
+      [(w-new) (values none (construct x vars))]
+      [(w-try) (values (pair head (body args vars 3)) none)]
+      [(w-break w-continue w-rethrow)
+       (when args (outside x))
+       (values x none)]
+      [(w-block w-loop w-br w-throw w-return_call)
+       (unless (and args (form-id? (first args))) (outside x))
+       (when (and (= op w-br) (> (form-length args) 2)) (outside x))
+       (when (= op w-return_call)
+         (let ([d (definition (first args))])
+           (unless (and (is? fn d) (= (def.lib (sure d)) (base-lib)))
+             (outside x))
+           (when (loaned? vars 0) (lifetime x))
+           (let ([f (sure-is fn d)])
+             (for (i 0 (fn.params f))
+               (when (slice-mode (^ (+ ((@ i32) (fn.param-types f)) i)))
+                 (lifetime x))))))
+       (let ([scope (if (= op w-loop) (remember vars none none) vars)]
+             [code (pair head (pair (first args) (body (rest args) scope 0)))])
+         (cond
+           [(and (= op w-loop) (local.writes (sure scope)))
+            (values (note vars w-loop x code (local.writes (sure scope)) 0)
+                    none)]
+           [(and (= op w-return_call) vars (local.asserted vars))
+            (values (note vars w-call x code none 0) none)]
+           [else (values code none)]))]
       [(w-let) (values (bindings x vars) none)]
       [(w-no-checks)
        (let ([scope (remember vars (private "assertion") none)])
@@ -685,6 +869,7 @@
                   (at-head (second x) w-^))
          (return (values (element x vars 1) none)))
        (let ([b (if args (find vars (first args)) none)])
+         (when (and b (local.region (sure b))) (lifetime x))
          (unless (and b (not (local.proof (sure b))))
            (observing (see-rule "S4000") (see-rejected (i32 x)))
            (oops "S4000: checked code permits only scalar locals here"))
@@ -714,23 +899,7 @@
        (let ([d (if (own-word? op) none (definition head))])
          ;; Sealed inputs go through the ordinary typed prefix check.
          ;; Other fields still require a nonempty, exact named root.
-         (when-is (f field d)
-           (unless (and (= (form-length args) 1) (!= (field.load f) -1)
-                        (or (nominal? (field.type f))
-                            (one-of (field.type f) t-i32 t-i64 t-f32 t-f64)))
-             (outside x))
-           (when (sealed-tag ((@ layout-def) (field.layout f)))
-             (check-public! f x)
-             (return (values (row head (scalar (first args) vars)) none)))
-           (unless (and (form-id? (first args)) (not (find vars (first args))))
-             (outside x))
-           (when-is (k konst (definition (first args)))
-             (when (and (= (def.lib k) (base-lib))
-                        (one-of (konst.born k) konst-buffer konst-data)
-                        (konst.size k)
-                        (= (nth-layout (konst.type k)) (field.layout f)))
-               (return (values (row head (definition-id k)) none))))
-           (outside x))
+         (when-is (f field d) (return (read-field f x vars)))
          (when-is (m macro-def d)
            (macro-in! m)
            (let ([expanded (macro-expand m x)])
@@ -766,6 +935,7 @@
     [(kind-int kind-float) (values x none)]
     [(kind-symbol kind-ident)
      (when-some (b (find vars x))
+       (when (local.region b) (lifetime x))
        (when-some (p (local.proof b)) (access! vars p x))
        (return (values x (local.proof b))))
      (let ([d (definition x)])

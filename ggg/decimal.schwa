@@ -258,24 +258,21 @@
 ;; and its exponent: of n digits that count with figures, and with
 ;; decimals of 15, as many as are read back as they were written.
 (func (number-at [x f64] [n i32] [figures i32] [at (@ u8)]) -> i32
-  (let ([mark (frame-mark)]
-        [(d c point) (digits-of (abs x))]
-        [far (> point 19)]
-        [k (cond [far (if figures n 15)]
-                 [figures (max n point)]
-                 [else (+ point n)])]
-        [(c up) (round-digits d c k)]
-        [point (+ point up)]
-        [minus (sign-at x c at)]
-        [p (+ at minus)]
-        [written
-         (+ minus
-            (if (and (not far) (or (not figures) (>= point -5)))
-                (plain-at d c point (if figures (max 0 (- k point)) n)
-                          figures p)
-                (powered-at d c point p)))])
-    (frame-back! mark)
-    written))
+  (with-frame (r)
+    (let ([(d c point) (digits-of (abs x))]
+          [far (> point 19)]
+          [k (cond [far (if figures n 15)]
+                   [figures (max n point)]
+                   [else (+ point n)])]
+          [(c up) (round-digits d c k)]
+          [point (+ point up)]
+          [minus (sign-at x c at)]
+          [p (+ at minus)])
+      (+ minus
+         (if (and (not far) (or (not figures) (>= point -5)))
+             (plain-at d c point (if figures (max 0 (- k point)) n)
+                       figures p)
+             (powered-at d c point p))))))
 
 ;; Writes the c digits at d, whose first `point` are the whole part, as
 ;; a number from 1 up to 10 and its exponent: 1.5e21, 2.5e-9.

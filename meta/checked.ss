@@ -83,6 +83,14 @@
                              (= (length v) 3)
                              (integer? (caddr v)) (exact? (caddr v))))))
        (outside))]
+    [(tag)
+     (unless (and (= (length form) 2) (pair? (cadr form))
+                  (list? (cadr form))
+                  (for-all (lambda (p)
+                             (and (list? p) (= (length p) 2)
+                                  (memq (cadr p) '(i32 i64 f32 f64))))
+                           (cdadr form)))
+       (schwa-error "S4000: operation outside the checked subset"))]
     [(func signature)
      (unless (and (pair? (cdr form)) (pair? (cadr form))) (outside))
      (want-head form)
@@ -189,10 +197,19 @@
         (when (and (eq? (car v) loop-id) (not (memq name (cdr v))))
           (set-cdr! v (cons name (cdr v))))
         (loop (car rest) (cdr rest)))))
-  (define (private name)
+  (define (private-in name lib)
     (set! *serial* (+ *serial* 1))
-    (make-ident name (make-expn 'checked home #f *serial*
+    (make-ident name (make-expn 'checked lib #f *serial*
                                 (make-eq-hashtable) '() '())))
+  (define (private name) (private-in name home))
+  (define (runtime name)
+    (private-in name (def-lib (hashtable-ref *prelude* 'for #f))))
+  (define (scoped? v) (and (proof? v) (layout-def? (proof-mode v))))
+  (define (loaned? vars)
+    (exists (lambda (b) (and (proof? (cdr b)) (not (scoped? (cdr b)))))
+            vars))
+  (define (lifetime)
+    (schwa-error "S6002: invalid use of a frame region or scoped value"))
   (define (outside)
     (schwa-error "S4000: operation outside the checked subset"))
   ;; The lexical chain is also the stack of outstanding loans. Look
@@ -227,6 +244,7 @@
       p))
   (define (scalar x vars)
     (let ([v (value x vars)])
+      (when (scoped? v) (lifetime))
       (when (proof? v)
         (schwa-error "S4000: checked code needs a scalar value"))
       v))
@@ -234,6 +252,7 @@
     (map (lambda (x) (scalar x vars)) xs))
   (define (view x vars)
     (let ([v (value x vars)])
+      (when (scoped? v) (lifetime))
       (unless (and (proof? v) (not (proof-index v)))
         (schwa-error "S4000: checked code expects an i32 buffer or view"))
       v))
@@ -445,7 +464,7 @@
                      (unless (= (length (cdr x)) (length ps)) (outside))
                      (operands ps (cdr x) vars)]
                     [else
-                     (when (exists (lambda (b) (proof? (cdr b))) vars)
+                     (when (loaned? vars)
                        (if (sigdef? f)
                            (conflict "callback under a loan")
                            (conflict
@@ -519,11 +538,171 @@
           (note (if (memq op '(<u >u)) '<u '>=u) x code id
                 (proof-key (view (cadr len) vars)))
           code)))
+  ;; Only the top frame can allocate. Consequently a scoped object
+  ;; used as a field was allocated here or in an enclosing frame.
+  (define (check-region! name vars)
+    (let ([found (and (id? name) (assq name vars))])
+      (unless (and found
+                   (eq? found (find (lambda (b) (eq? (cdr b) 'region)) vars)))
+        (lifetime))))
+  (define (region x vars)
+    (unless (and (pair? (cdr x)) (list? (cadr x))
+                 (= (length (cadr x)) 1) (id? (caadr x)))
+      (outside))
+    (let ([mark (private 'mark)]
+          [inner (cons (cons (caadr x) 'region) vars)])
+      `(let ([,mark (,(runtime 'region-mark))])
+         (frame-scope (,(runtime 'region-restore!) ,mark)
+           ,@(body (cddr x) inner)))))
+  (define (zeroed x vars)
+    (unless (and (= (length x) 4) (named? (caddr x) 'i32)) (outside))
+    (check-region! (cadr x) vars)
+    (let-values ([(n bs) (snap (cadddr x) vars)])
+      ;; A statically excessive request still traps in the allocator.
+      ;; It supplies no compile-time proof for a subsequent lookup.
+      (when (and (integer? n) (not (<= 0 n 16384)))
+        (let ([k (private 'index)])
+          (set! bs (list (list k 'i32 n)))
+          (set! n k)))
+      (let* ([p (private 'base)]
+             [alloc (cost 'call x (list (runtime 'region-words) n))]
+             [take `(let ([,p ,alloc]))])
+        (make-proof p n (if (integer? n) n 16384) #f #f #f
+                    (if (null? bs) (list take) (list take (list 'let bs)))
+                    p 'exclusive))))
+  (define (scoped layout place steps)
+    (make-proof place #f 0 #f #f #f steps place layout))
+  ;; Use the static row planner's field resolution, completeness and
+  ;; ordering rules. All writes finish before the object becomes usable.
+  (define (construct x vars)
+    (define writes '())
+    (define (plan! layout dest fields depth)
+      (when (> depth 200) (limit-hit "row depth" 200))
+      (before-seal! layout)
+      (when (or (sealed-tag layout) (pair? (layout-params layout))
+                (zero? (layout-def-size layout)))
+        (row-error layout "expected a fixed layout"))
+      (check-fields!
+       layout
+       (map (lambda (pair)
+              (if (and (pair? pair) (ident? (car pair)))
+                  (cons (id-name (car pair)) (cdr pair)) pair))
+            fields)
+       (lambda (f name init)
+         (define (unsupported)
+           (row-error layout "unsupported field ~a" name))
+         (let* ([slot (list (private (op-name f)) dest)]
+                [of (place-of (field-place f))])
+           (define (write! v)
+             (set! writes (cons (list 'set! slot v) writes)))
+           (cond
+             [(cdr (hashtable-ref *field-makers* f #f)) (unsupported)]
+             [(layout-def? of)
+              (unless (and (pair? init) (list? init) (named? (car init) 'row))
+                (row-error of "expected row"))
+              (plan! of slot (cdr init) (+ depth 1))]
+             [(place? of)
+              (unless (and (layout-def? (place-of of)) (not (place-maybe? of)))
+                (unsupported))
+              (let ([v (value init vars)])
+                (unless (and (scoped? v) (eq? (proof-mode v) (place-of of)))
+                  (lifetime))
+                (write! (car (capture v (list (base v))))))]
+             [(or (nominal? of) (memq of '(i32 i64 f32 f64)))
+              (write! (scalar init vars))]
+             [else (unsupported)])))))
+    (unless (>= (length x) 3) (outside))
+    (check-region! (cadr x) vars)
+    (let ([l (layout-named (caddr x))] [p (private 'object)])
+      (unless (and l (eq? (def-lib l) home)) (outside))
+      (plan! l p (cdddr x) 0)
+      (let* ([size (layout-def-size l)]
+             [alloc (cost 'call x (list (runtime 'region-object) size))])
+        (scoped l p (list `(let ([,p ((@ ,(caddr x)) ,alloc)])
+                             ,@(reverse writes)))))))
+  (define (read-field x vars f slot)
+    (unless (and (= (length x) 2)
+                 (not (cdr (hashtable-ref *field-makers* f #f))))
+      (outside))
+    (when (tag-field? f) (schwa-error "S5003: private tag field"))
+    (let* ([layout (car slot)] [of (place-of (cdr slot))]
+           [word? (or (assq of data-kinds) (nominal? of))]
+           [arg (cadr x)])
+      (cond
+        [(sealed-tag layout)
+         (unless word? (outside))
+         (list (car x) (scalar arg vars))]
+        [else
+         (let-values ([(k lib) (if (id? arg) (resolve arg vars)
+                                   (values #f #f))])
+           (cond
+             [(konst? k)
+              (unless (and word? (eq? (konst-lib k) home)
+                           (> (hashtable-ref *data-sizes* k 0) 0)
+                           (eq? (hashtable-ref *konst-types* k #f)
+                                (at-type layout #f)))
+                (outside))
+              (list (car x) (private (id-name arg)))]
+             [else
+              (let ([v (value arg vars)])
+                (unless (and (scoped? v) (eq? (proof-mode v) layout))
+                  (outside))
+                (let ([code (list (car x) (base v))])
+                  (cond
+                    [word? (car (capture v (list code)))]
+                    [(layout-def? of) (scoped of code (proof-steps v))]
+                    [(and (place? of) (not (place-maybe? of))
+                          (layout-def? (place-of of)))
+                     (scoped (place-of of) code (proof-steps v))]
+                    [else (outside)])))]))])))
+  ;; Each explicit loop has the same write barrier as a view walk.
+  ;; Its condition can depend on a value assigned by a later turn.
+  (define (checked-loop x vars)
+    (let* ([writes (cons loop-id '())]
+           [code (cons* (car x) (cadr x)
+                        (body (cddr x) (cons writes vars)))])
+      (if (null? (cdr writes)) code (note 'loop x code (cdr writes) #f))))
+  (define (checked-try x vars)
+    (define (part c)
+      (cond
+        [(not (catch-clause? c)) (scalar c vars)]
+        [(not (list? c)) (outside)]
+        [(named? (car c) 'catch_all) (cons (car c) (body (cdr c) vars))]
+        [else
+         (unless (and (pair? (cdr c)) (pair? (cadr c))
+                      (list? (cadr c)) (for-all id? (cadr c)))
+           (outside))
+         (let ([inner (fold-left
+                       (lambda (scope id)
+                         (if (named? id '_) scope
+                             (cons (cons id 'scalar) scope)))
+                       vars (cdadr c))])
+           (cons* (car c) (cadr c) (body (cddr c) inner)))]))
+    (cons (car x) (map part (cdr x))))
   (define (operation x vars)
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
         [(offset-of function) x]
+        [(with-frame) (region x vars)]
+        [(frame-zeroed) (zeroed x vars)]
+        [(new) (construct x vars)]
+        [(block loop br throw return_call)
+         (unless (and (pair? (cdr x)) (id? (cadr x))) (outside))
+         (case head
+           [(loop) (checked-loop x vars)]
+           [(return_call)
+            (let ([f (lookup (cadr x))])
+              (unless (and (fn? f) (eq? (fn-lib f) home)) (outside))
+              (when (or (fn-views f) (loaned? vars)) (lifetime))
+              (cost 'call x (cons* head (cadr x) (body (cddr x) vars))))]
+           [else
+            (when (and (eq? head 'br) (> (length x) 3)) (outside))
+            (cons* (car x) (cadr x) (body (cddr x) vars))])]
+        [(break continue rethrow)
+         (unless (null? (cdr x)) (outside))
+         x]
+        [(try) (checked-try x vars)]
         [(let) (cons 'begin (bindings x vars))]
         [(no-checks)
          (fluid-let ([asserted? #t]) (cons 'begin (body (cdr x) vars)))]
@@ -539,6 +718,7 @@
            [else
             (unless (and (pair? (cdr x)) (id? (cadr x))
                          (let ([p (assq (cadr x) vars)])
+                           (when (and p (eq? (cdr p) 'region)) (lifetime))
                            (and p (eq? (cdr p) 'scalar))))
               (schwa-error
                "S4000: checked code permits only scalar locals here"))
@@ -570,25 +750,7 @@
          (let ([d (lookup (car x))])
            (cond
              [(hashtable-ref *field-places* d #f)
-              => (lambda (slot)
-                   (unless (and (= (length x) 2)
-                                (not (cdr (hashtable-ref *field-makers* d #f)))
-                                (let ([of (place-of (cdr slot))])
-                                  (or (assq of data-kinds) (nominal? of))))
-                     (outside))
-                   (when (tag-field? d)
-                     (schwa-error "S5003: private tag field"))
-                   (if (sealed-tag (car slot))
-                       (list (car x) (scalar (cadr x) vars))
-                       (begin
-                         (unless (id? (cadr x)) (outside))
-                         (let-values ([(k lib) (resolve (cadr x) vars)])
-                           (unless (and (konst? k) (eq? (konst-lib k) home)
-                                        (> (hashtable-ref *data-sizes* k 0) 0)
-                                        (eq? (hashtable-ref *konst-types* k #f)
-                                             (at-type (car slot) #f)))
-                             (outside))
-                           (list (car x) (private (id-name (cadr x))))))))]
+              => (lambda (slot) (read-field x vars d slot))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
              [(and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home))
@@ -610,7 +772,11 @@
       [(id? x)
        (let-values ([(d lib) (resolve x vars)])
          (cond
-           [(pair? d) (if (eq? (cdr d) 'scalar) x (access (cdr d) vars))]
+           [(pair? d)
+            (case (cdr d)
+              [(region) (lifetime)]
+              [(scalar) x]
+              [else (access (cdr d) vars)])]
            [(and (not d) (named? x 'none)) x]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])

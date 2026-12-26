@@ -1505,9 +1505,14 @@
 
 ;; Resolve against the defining layout, including inherited fields.
 ;; Check completeness at each level. Visit values once in source order.
-(func (plan-row! [plan (@ (vec initializer))] [l (@ layout-def)]
-                 [row (@? form)] [line i32] [base i32] [depth i32])
+(func (plan-row! [plan (@? (vec initializer))] [l (@ layout-def)]
+                 [row (@? form)] [line i32] [base i32] [depth i32]
+                 [c (@? construction)] [dest (@? form)])
   (when (> depth 200) (expansion-limit "row depth" 200))
+  (when c
+    (record-used! l)
+    (when (or (layout-def.takes l) (not (layout-def.size l)) (sealed-tag l))
+      (row-error l row line "expected a fixed layout" none)))
   (unless (and (headed? row w-row) (form-list? row))
     (row-error l row line "expected row" none))
   (let ([seen (map-of c-who i32)]
@@ -1520,7 +1525,7 @@
       ;; The inherited spelling has the same slot in every prefix.
       (use! (i32 l))
       (let ([s (sure (layout-def.sum (sure (layout-def.family l))))]
-            [p (vec-push! plan)])
+            [p (vec-push! (sure plan))])
         (map-put! seen (vec-i32 names (sum-def.slot s)) 2)
         (set! (initializer.offset p) (+ base (field.offset tag)))
         (set! (initializer.target p) none)
@@ -1544,7 +1549,8 @@
             [(2) (row-error l pair line "private tag field " name)])
           (map-put! seen key 1)
           (let ([f (sure-is field d)] [at (+ base (field.offset f))]
-                [value (form-car (form-cdr pair))])
+                [value (form-car (form-cdr pair))]
+                [slot (if dest (list2 (definition-id f) dest line) none)])
             (use! (i32 f))
             (cond
               [(or (= (field.store f) -2) (= (field.load f) op-v128.load))
@@ -1553,9 +1559,16 @@
                (let ([inner ((@ layout-def) (nth-layout (field.gives f)))])
                  (when (layout-def.takes inner)
                    (row-error l pair line "unsupported field " name))
-                 (plan-row! plan inner value line at (+ depth 1)))]
+                 (plan-row! plan inner value line at (+ depth 1) c slot))]
+              [c
+               (let ([t (field.type f)])
+                 (when (or (< (at-size (field.gives f)) 4)
+                           (and (at-type? t)
+                                (or (at-maybe? t) (not (nth-layout t)))))
+                   (row-error l pair line "unsupported field " name))
+                 (init-field! (sure c) (sure slot) t value))]
               [else
-               (let ([p (vec-push! plan)])
+               (let ([p (vec-push! (sure plan))])
                  (set! (initializer.offset p) at)
                  (unless (plan-value! p f value)
                    (row-error l pair line "invalid field " name)))]))))
@@ -1569,6 +1582,10 @@
                        (str-make c-who (+ (str-bytes s) skip)
                                  (- (str-len s) skip)))))))))
 
+(impl (new-fields! [c (@ construction)] [l (@ layout-def)] [r (@ form)]
+                   [obj (@ form)])
+  (plan-row! none l r cur-line 0 0 c obj))
+
 (func (define-rows! [k (@ konst)] [l (@ layout-def)] [form (@? form)]
                     [line i32])
   (let ([rows (form-cdr (form-cdr (form-cdr form)))]
@@ -1580,7 +1597,7 @@
     (when (>u n (/u #x7fffffff size))
       (row-error l form line "rows are too large" none))
     (for (i 0 n)
-      (plan-row! plan l (form-car rows) line (* i size) 0)
+      (plan-row! plan l (form-car rows) line (* i size) 0 none none)
       (set! rows (form-cdr rows)))
     (set! (konst.type k) (at-of (i32 l) 0 0 0 0))
     (set! (konst.size k) (* n size))
@@ -3554,8 +3571,11 @@
 (func (check-rest!) -> i32
   (let ([rest (vec-of c-who i32)])
     (for (k 0 (vec-count (sure c-libs)))
-      (let ([defs (lib.defs ((@ lib) (vec-i32 (sure c-libs) k)))]
-            [i (map-next defs 0)])
+      (let ([l ((@ lib) (vec-i32 (sure c-libs) k))]
+            [defs (lib.defs l)] [i (map-next defs 0)])
+        ;; Only reachable prelude helpers belong to this program.
+        ;; Never lay out the unused arena in a full address space.
+        (when (= (lib.exports l) c-prelude) (continue))
         (while (>= i 0)
           (let ([d ((@ def) (map-value-at defs i))])
             (when (and (= (def.kind d) def-fn) (fn.body (sure-is fn d))
@@ -3629,6 +3649,8 @@
         (fail "S4000: a checked session has no child"))
       (when (checked-header? imports (not above) 0)
         (set! (lib.checked l) 1)
+        ;; Give private frame helpers a piece without importing them.
+        (lib-loaded! (sure (def.lib (sure (lib-ref none (name-atom "for"))))))
         (set! imports none))
       (while imports
         (let ([form (form-car imports)])

@@ -2042,3 +2042,17 @@ line 4: S4000: expected a checked value type
 > two writers cannot borrow one buffer
 line 6: bad: S6001: competing access to a borrowed buffer
   in (write words words)
+> a region name is not a value
+line 4: bad: S6002: invalid use of a frame region or scoped value
+  in (with-frame (r) r)
+> frame storage requires a live region
+line 4: bad: S6002: invalid use of a frame region or scoped value
+  in (frame-zeroed r i32 1)
+  in (slice-len (frame-zeroed r i32 1))
+> a scoped record cannot be returned
+line 5: bad: S6002: invalid use of a frame region or scoped value
+  in (with-frame (r) (new r point (x 1)))
+> frame allocation includes a capacity check
+line 4: bad: S4002: no-checks: (frame-zeroed r i32 1) is an opaque call
+  in (let ((base (frame-zeroed r i32 1))) (i32 1))
+  in (begin (let ((base (frame-zeroed r i32 1))) (i32 1)))

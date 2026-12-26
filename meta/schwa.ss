@@ -3829,13 +3829,14 @@
        (unless (null? (cdr form))
          (schwa-error "return: ~s returns nothing" (fn-name f)))
        (label-carry! l 'void 'return)
-       (make-node `(br ,(label-wat l)) 'never)]
+       (make-node `(br ,(label-wat l) ,@(unwind #f #t)) 'never)]
       ;; of a function for any type, its result as the call says it
       [else
        (let* ([r (label-hint l)]
               [values (ex-args 'return (cdr form) (result-types r) vars)])
          (label-carry! l r 'return)
-         (make-node `(br ,(label-wat l) ,@values) 'never))])))
+         (make-node `(br ,(label-wat l) ,@values ,@(unwind #f #t))
+                    'never))])))
 
 ;; A function that is written out and calls itself last goes round: the
 ;; operands are worked out, all of them, and then are its parameters,
@@ -4615,6 +4616,35 @@
 
 (define *labels* '())                   ; innermost first
 
+;; A marker on the target stack has a restore call for a key. It is
+;; invisible to label lookup. Evaluate the outgoing operands before
+;; appending these statements. Each leaves those values on the stack.
+(define (unwind stop emit?)
+  (let loop ([ls *labels*])
+    (cond
+      [(or (null? ls) (eq? stop (car ls))) '()]
+      [(pair? (label-key (car ls)))
+       (unless emit?
+         (schwa-error "S6002: unsupported transfer across a frame"))
+       (let* ([l (car ls)]
+              [n (ex (label-key l) (label-vars l) #f)])
+         (append (stmt-forms n 'frame-scope) (loop (cdr ls))))]
+      [else (loop (cdr ls))])))
+
+(define-special (frame-scope form vars hint)
+  (unless (and (pair? (cdr form)) (pair? (cddr form))
+               (list? (cadr form)) (= (length (cadr form)) 2)
+               (for-all id? (cadr form)) (fn? (lookup (caadr form))))
+    (schwa-error "S6002: expected a frame restore and body"))
+  (let* ([restore (cadr form)]
+         [l (make-label restore #f #f #f #f vars #f)]
+         [body (fluid-let ([*labels* (cons l *labels*)])
+                 (ex-try (cddr form) `((catch_all ,restore)) vars hint #t))])
+    (if (eq? (node-type body) 'never)
+        body
+        (let ([after (stmt-forms (ex restore vars #f) 'frame-scope)])
+          (make-node `(%seq ,@(seq-forms body) ,@after) (node-type body))))))
+
 (define (prelude-id? id)
   (and (ident? id) (ident-expn id)
        (eq? (expn-lib (ident-expn id))
@@ -4666,6 +4696,7 @@
 
 (define (find-label id who)
   (let ([l (resolve-label id who)])
+    (unwind l #f)
     (label-jumped-set! l #t)
     l))
 
@@ -4816,8 +4847,9 @@
 (define-special (br form vars hint)
   (unless (pair? (cdr form))
     (schwa-error "br: it is (br label value ...)"))
-  (let ([l (find-label (cadr form) 'br)]
+  (let ([l (resolve-label (cadr form) 'br)]
         [rest (cddr form)])
+    (label-jumped-set! l #t)
     (if (and (label-loop? l) (pair? rest))
         (let* ([name (car rest)]
                [b (and (id? name) (assq name (label-vars l)))]
@@ -4837,11 +4869,11 @@
                                  (id-name name))])
             (make-node
              `(%seq (local.set ,(set-of! (cadr b)) ,value)
-                    (br ,(label-wat l)))
+                    (br ,(label-wat l) ,@(unwind l #t)))
              'never)))
         (let ([carry (jump-values (list l) rest vars 'br)])
           (jump-facts! l *facts*)
-          (make-node `(br ,(label-wat l) ,@carry) 'never)))))
+          (make-node `(br ,(label-wat l) ,@carry ,@(unwind l #t)) 'never)))))
 
 ;; (break) leaves the loop that it is in, a while, a for, a forever or
 ;; another of the prelude's; and (continue) leaves the turn, and the
@@ -4855,7 +4887,7 @@
       (label-jumped-set! l #t)
       (label-carry! l 'void word)
       (jump-facts! l *facts*)
-      (make-node `(br ,(label-wat l)) 'never))))
+      (make-node `(br ,(label-wat l) ,@(unwind l #t)) 'never))))
 
 (define-special (break form vars hint) (ex-turn form))
 (define-special (continue form vars hint) (ex-turn form))
@@ -4898,6 +4930,7 @@
     (if skip?
         (or n (make-node '(%seq) 'void))
         (begin
+          (unwind l #f)
           (label-jumped-set! l #t)
           (let* ([paths (test-paths test)]
                  [carry (if n (seq-forms n) '())])
@@ -4930,6 +4963,7 @@
                    (turn-label (car key))]
                   [else #f])))
          => (lambda (l)
+              (unwind l #f)
               (label-jumped-set! l #t)
               (loop (cdr before) (cons l labels)))]
         [(null? labels) (find-label (car before) 'br_table)]
@@ -5231,6 +5265,7 @@
 
 (define-special (call_ref form vars hint) (ex-call-ref form vars #f))
 (define-special (return_call_ref form vars hint)
+  (unwind #f #f)
   (if *inline-exit*
       (untail form vars hint)
       (ex-call-ref form vars #t)))
@@ -5422,6 +5457,7 @@
 (define-special (call_indirect form vars hint)
   (ex-call-table form vars #f))
 (define-special (return_call_indirect form vars hint)
+  (unwind #f #f)
   (if *inline-exit*
       (untail form vars hint)
       (ex-call-table form vars #t)))
@@ -6032,7 +6068,7 @@
   (let split ([body '()] [rest (cdr form)])
     (if (and (pair? rest) (not (catch-clause? (car rest))))
         (split (cons (car rest) body) (cdr rest))
-        (ex-try (reverse body) rest vars hint))))
+        (ex-try (reverse body) rest vars hint #f))))
 
 (define-special (rethrow form vars hint)
   (unless *rethrow*
@@ -6045,8 +6081,8 @@
 ;; or #f for catch_all; the WAT that puts the values that came with the
 ;; exception into its variables, the last value first, as they come off;
 ;; its forms' node; and the local that keeps the exception for a
-;; rethrow, or #f.
-(define (ex-handler clause vars hint)
+;; rethrow, 'stack for a frame cleanup, or #f.
+(define (ex-handler clause vars hint frame?)
   (let ([keep (list #f)])
     (define (forms-node forms vars)
       (fluid-let ([*rethrow* keep])
@@ -6054,7 +6090,12 @@
     (cond
       [(named? (car clause) 'catch_all)
        (let ([node (forms-node (cdr clause) vars)])
-         (vector #f '() node (car keep)))]
+         (if frame?
+             ;; The restore consumes no part of the exception below it.
+             (let ([after (stmt-forms node 'frame-scope)])
+               (vector #f '() (make-node `(%seq ,@after (throw_ref)) 'never)
+                       'stack))
+             (vector #f '() node (car keep))))]
       [else
        (unless (and (pair? (cdr clause)) (pair? (cadr clause))
                     (list? (cadr clause)) (for-all id? (cadr clause)))
@@ -6094,7 +6135,7 @@
 ;;       the first clause's variables are set, and its forms run
 ;;       (br done))
 ;;     the second clause's forms)
-(define (ex-try body clauses vars hint)
+(define (ex-try body clauses vars hint frame?)
   (when (null? clauses) (schwa-error "try: it catches nothing"))
   (let loop ([cs clauses] [tags '()])
     (unless (null? cs)
@@ -6119,7 +6160,7 @@
            (lambda (c)
              ;; An exception may have been raised after any write.
              (set! *facts* '())
-             (let ([h (ex-handler c vars hint)])
+             (let ([h (ex-handler c vars hint frame?)])
                (set! out (join-facts out (normal-facts (vector-ref h 2))))
                h))
            clauses)]
@@ -6164,7 +6205,7 @@
                                    '()
                                    `((result ,@carried)))
                              ,@inner)
-                      ,@(if caught
+                      ,@(if (and caught (not (eq? caught 'stack)))
                             `((local.set ,(set-of! caught)))
                             '())
                       ,@(vector-ref h 1)
@@ -6186,12 +6227,11 @@
       [(not r)
        (unless (null? (cdr form))
          (schwa-error "return: the function returns nothing"))
-       (make-node '(return) 'never)]
+       (make-node `(return ,@(unwind #f #t)) 'never)]
       [else
        ;; (return a b) and (return (values a b)) are the same
-       (make-node `(return ,@(ex-args 'return (cdr form) (result-types r)
-                                      vars))
-                  'never)])))
+       (let ([args (ex-args 'return (cdr form) (result-types r) vars)])
+         (make-node `(return ,@args ,@(unwind #f #t)) 'never))])))
 
 ;; (values form ...) is all the forms' values, in a row: what a function
 ;; that returns several ends with. A form that has several itself gives
@@ -6532,6 +6572,9 @@
       (unless (or (equal? r mine) (and (eq? r 'never) (not mine)))
         (schwa-error "return_call: ~s ~a, and this function ~a" name
                      (says r) (says mine))))
+    (when (or *inline-exit* (not (fn? d))
+              (and (not (eq? d *cur-fn*)) (inline? d)))
+      (unwind #f #f))
     ;; an inline function's own code goes round too
     (when (and (eq? d *cur-fn*) (not *inline-exit*)) (loops-here!))
     (cond
@@ -6546,7 +6589,8 @@
        (let* ([call (ex-call-of d (cddr form) vars)]
               [r (node-type call)])
          (check-result (if (eq? r 'void) #f r))
-         (make-node `(return_call ,@(cdr (node-wat call))) 'never))]
+         (make-node `(return_call ,@(cdr (node-wat call)) ,@(unwind #f #t))
+                    'never))]
       [(and d (sigdef? d))
        (check-result (sigdef-result d))
        (ex-call-through d (cddr form) vars #t)]

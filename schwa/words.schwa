@@ -44,7 +44,7 @@
   ;; function's body, and it is a kind of reference too, (ref any)
   let if set! inc! dec! begin size-of offset-of
   block loop br br_if br_table break continue case return drop type-is?
-  unroll for-step for-turn
+  unroll for-step for-turn frame-scope
   static-if static-case static-br_if
   function select place-of static-assert values throw try rethrow
   try_table throw_ref
@@ -82,7 +82,8 @@
   row volume cube layers depth samples storage compare u32 clips dual
   ;; Contextual in the checked module. No new global reservations.
   checked no-checks slice-prefix slice-len slice-sub slice-at slice-at?
-  each each-view nop unreachable i32.load sealed wrap unwrap slice i32.store)
+  each each-view nop unreachable i32.load sealed wrap unwrap slice i32.store
+  with-frame frame-zeroed new)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

@@ -6,7 +6,8 @@ export const descriptions = () => [...forms.values(), ...checkedForms.values()];
 export const description = name => forms.get(name);
 export const checkedDescription = name => checkedForms.get(name);
 export const hostContract = 'The host may fill declared i32 buffers between ' +
-  'calls. It must avoid memory access and reentry during a call.';
+  'calls. It must avoid memory access and reentry during a call. ' +
+  'After a trap, discard the instance or use reviewed session recovery.';
 
 function add(name, args, evaluation, example, expected, details = {}) {
   const params = args.map(arg => {
@@ -202,6 +203,32 @@ const frozen = {
 add('checked', [], 'Select the checked subset for the module.',
   '(slice-len words)', 4, {
     ...checked, hostContract, failure: 'S4000 for an unsupported operation.',
+  });
+const frames = {
+  ...checked, hostContract, exampleContext: '(layout point [x i32] [y i32])',
+  constraints: 'Only the innermost region accepts allocations. Its name, ' +
+    'objects and loans cannot escape.',
+  invalidation: 'All allocations expire when the region ends.',
+  failure: 'S6002 for an invalid region or escaping object. ' +
+    'Allocation traps if the frame would exceed 64 KiB.',
+};
+add('with-frame', [binding, body],
+  'Save the mark, run the body and restore on exit, including exceptions.',
+  '(with-frame (r) (return 42))', 42, {
+    ...frames, signature: '(with-frame (region) body ...)',
+    mutations: 'Restore the frame mark. A Wasm trap bypasses cleanup.',
+  });
+add('frame-zeroed', ['region', 'i32', elements('count')],
+  'Capture count once, allocate aligned storage and clear it.',
+  '(with-frame (r) (slice-len (frame-zeroed r i32 5)))', 5, {
+    ...frames, returns: '(mut (slice i32))',
+    mutations: 'Advance the frame mark and zero count words.',
+  });
+add('new', ['region', 'layout', ['fields ...', 'body']],
+  'Allocate one fixed record. Initialize each field once in source order.',
+  `(with-frame (r)
+  (let ([p (new r point [y 2] [x 40])]) (+ (point.x p) (point.y p))))`, 42, {
+    ...frames, mutations: 'Advance the frame mark and write the fields.',
   });
 add('no-checks', [body],
   'Run the body in order. Require no implicit guards and no opaque calls.',

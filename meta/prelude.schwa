@@ -215,3 +215,24 @@
        (set! name (+ name 1))))]
   [(each (name view) body ...)
    (each-view (name view) body ...)])
+
+;; Private to checked lowering. Use offsets so neither the capacity
+;; test nor rounding up to the next eight bytes can wrap. The arena
+;; is laid out only when reached. A trap retires the instance.
+(buffer region-space i64 8192)
+(var region-used i32 0)
+
+(func inline (region-mark) -> i32 region-used)
+(func inline (region-restore! [mark i32]) (set! region-used mark))
+
+(func (region-object [bytes i32]) -> i32
+  (let ([at region-used])
+    (when (>u bytes (- 65536 at)) (unreachable))
+    (set! region-used (bit-and (+ at bytes 7) -8))
+    (+ (i32 region-space) at)))
+
+(func (region-words [count i32]) -> (@ i32)
+  (when (>u count 16384) (unreachable))
+  (let ([bytes (shl count 2)] [base (region-object bytes)])
+    (memory.fill ((@ u8) base) 0 bytes)
+    ((@ i32) base)))

@@ -302,6 +302,7 @@ export function trace(index, read, query) {
   // The checked lowering supplies the declaration and exact view,
   // independent of repeated names and adjacent numeric addresses.
   function checkedRoot(name, capacity) {
+    if (capacity === -2) name = 'frame-zeroed';
     return { name, elements: capacity < 0 ? null : capacity, elementBytes: 4 };
   }
   function checkedRange(root, source, facts, guards) {
@@ -327,7 +328,11 @@ export function trace(index, read, query) {
           ...origin, kind: 'bounds', condition, onFailure,
         });
       }
-      if (op === 'slice-at' || op === 'slice-at?') {
+      if (op === 'frame-zeroed') {
+        count = operand(3) ?? 'count';
+        check(`${count} <=u 16384`, true);
+        check(`4 * ${count} <=u remaining frame bytes`, true);
+      } else if (op === 'slice-at' || op === 'slice-at?') {
         const index = operand(2) ?? 'index';
         const optional = op === 'slice-at?';
         if (v.pending) {

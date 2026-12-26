@@ -3211,3 +3211,17 @@
 (buffer words i32 4)
 (func (write [a (mut (slice i32))] [b (mut (slice i32))]) (nop))
 (func (bad) (write words words))
+;;; a region name is not a value
+(checked)
+(func (bad) -> i32 (with-frame (r) r))
+;;; frame storage requires a live region
+(checked)
+(func (bad) -> i32 (slice-len (frame-zeroed r i32 1)))
+;;; a scoped record cannot be returned
+(checked)
+(layout point [x i32])
+(func (bad) -> i32 (with-frame (r) (new r point [x 1])))
+;;; frame allocation includes a capacity check
+(checked)
+(func (bad) -> i32
+  (with-frame (r) (no-checks (slice-len (frame-zeroed r i32 1)))))

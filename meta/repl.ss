@@ -843,6 +843,10 @@
                        `(module (repl) ,@imports)
                        `(module (repl) (import ,@imports)))))))
     (set! *loaded* (remq session *loaded*))
+    ;; Private helpers live in the prelude, outside the user's scope.
+    (when (lib-checked? session)
+      (set! *loaded* (cons (def-lib (hashtable-ref *prelude* 'for #f))
+                           *loaded*)))
     (piece-libraries!)
     (send-answers!)))
 

@@ -41,7 +41,7 @@
           wants-type wants-thing wants-definition wants-given wants-any
           wants-call wants-data wants-same unknown?
           expand-roots! expand-over! expand-fn! expand-new!
-          quiet? row-quiet? sets-at
+          quiet? row-quiet? sets-at list2
           const-node const-whole data-bytes prepare-data! row-number!
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
@@ -5991,6 +5991,50 @@
     (set! (label.probe l) probing)
     l))
 
+;; A frame marker occupies the control stack at its lexical depth.
+;; Its key is a restore call, never an identifier a jump could name.
+;; A transfer evaluates its operands first. The restores leave those
+;; values on the Wasm stack, in place for the jump or tail call.
+(func (unwind! [stop (@? label)] [jump (@? instr)])
+  (let ([ls labels] [end (@? instr) none])
+    (while-some (l ls (label.next l))
+      (when (= l stop) (return))
+      (when (= (form-kind (label.key l)) kind-pair)
+        (unless jump (oops "S6002: unsupported transfer across a frame"))
+        (let ([(a b) (stmt-row (ex (label.key l) (label.vars l) 0)
+                              "frame-scope")])
+          (unless end
+            (set! end (instr.args (sure jump)))
+            (while (and end (instr.next (sure end)))
+              (set! end (instr.next (sure end)))))
+          (if end (set! (instr.next (sure end)) a)
+              (set! (instr.args (sure jump)) a))
+          (set! end b))))))
+
+;; Protect exceptional propagation with the same restore. Put all
+;; body forms in a single begin so none can become a handler here.
+(func (ex-frame [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
+  (let ([rest (form-cdr form)])
+    (unless (and rest (form-cdr rest)
+                 (= (form-length (form-car rest)) 2)
+                 (form-id? (form-car (form-car rest)))
+                 (form-id? (form-car (form-cdr (form-car rest))))
+                 (is? fn (lookup (form-car (form-car rest)))))
+      (oops "S6002: expected a frame restore and body"))
+    (let ([restore (form-car rest)] [l (label-new restore 0 0)]
+          [fs (sure c-forms)]
+          [tried (form-cons fs (form-symbol fs w-begin) (form-cdr rest) 0)]
+          [clause (list2 (form-symbol fs w-catch_all) restore 0)])
+      (set! (label.vars l) vars)
+      (set! labels l)
+      (let ([x (form-cons fs (form-car form) (list2 tried clause 0) 0)]
+            [n (ex-try x vars hint)])
+        (set! labels (label.next l))
+        (when (= (node.type n) t-never) (return n))
+        (let ([(a b) (stmt-row (ex restore vars 0) "frame-scope")]
+              [(first last) (row-join (node.first n) (node.last n) a b)])
+          (node-new (node.type n) first last))))))
+
 ;; A block can be left from anywhere inside it, including from a
 ;; try_table. A jump back to a loop contributes no exit path.
 (func (toward! [l (@ label)] [path (@? fact)])
@@ -6062,6 +6106,7 @@
 
 (func (find-label [id (@? form)] [who (@ str)]) -> (@ label)
   (let ([l (target-label id who)])
+    (unwind! l none)
     (jumped! l)
     l))
 
@@ -6315,9 +6360,10 @@
 ;; be none where it begins.
 (func (ex-br [form (@? form)] [vars (@? binding)]) -> (@ node)
   (unless (form-cdr form) (oops "br: it is (br label value ...)"))
-  (let ([l (find-label (form-car (form-cdr form)) "br")]
+  (let ([l (target-label (form-car (form-cdr form)) "br")]
         [rest (form-cdr (form-cdr form))]
         [i (instr-with op-br (i64-u (i32 l)))])
+    (jumped! l)
     (cond
       [(and (label.loop l) rest)
        (let ([name (form-car rest)]
@@ -6340,11 +6386,13 @@
                                       vars (label.vars l)
                                       (name-of name)))])
            (set! (instr.next set) i)
+           (unwind! l i)
            (node-new t-never set i)))]
       [else
        (let ([(first last) (jump-one l rest vars "br")])
          (toward! l facts)
          (set! (instr.args i) first)
+         (unwind! l i)
          (node-of t-never i))])))
 
 ;; (break) leaves the loop that it is in, a while, a for, a forever or
@@ -6363,6 +6411,7 @@
       (toward! (sure l) facts)
       (label-carry! (sure l) t-void (name-of word))
       (let ([i (instr-with op-br (i64-u (i32 l)))])
+        (unwind! l i)
         (node-of t-never i)))))
 
 ;; (br_if label value ... test) leaves the block if the test holds; if
@@ -6402,6 +6451,7 @@
       (when (or had (label.loop l) (not (lit-is? test 0)))
         (label-carry! l (node.type n) "br_if"))
       (when (lit-is? test 0) (return n))
+      (unwind! l none)
       (jumped! l)
       (toward! l (on-edge e 1))
       (set! facts (on-edge e 0))
@@ -6438,6 +6488,7 @@
                   (turn-label (sure (form-car key)))]
                  [else none])])
         (when (= l none) (break))
+        (unwind! l none)
         (jumped! (sure l))
         (set! (word ls count) (sure l))
         (inc! count)
@@ -6479,6 +6530,7 @@
                  (ex-operands "return" (form-cdr form) none ((@ i32) types)
                               count vars)))
          (label-carry! l (label.hint l) "return")])
+      (unwind! l i)
       (return (node-of t-never i))))
   (let ([f (sure cur-fn)]
         [i (instr-new c-who op-return)])
@@ -6493,6 +6545,7 @@
          (set! (instr.args i)
                (ex-operands "return" (form-cdr form) none ((@ i32) types)
                               count vars)))])
+    (unwind! none i)
     (node-of t-never i)))
 
 ;; (drop form) works the form out, and leaves nothing of its value, or
@@ -6855,14 +6908,15 @@
 ;; A clause of a try, expanded: its tag, or 0 of catch_all; the row that
 ;; puts the values that came with the exception into its variables, the
 ;; last value first, as they come off; its forms' node; and the variable
-;; that keeps the exception for a rethrow, or -1.
+;; that keeps the exception for a rethrow, -1 if discarded, or
+;; -2 for a frame that keeps it on the stack through restoration.
 (layout handler
   [tag (@? tagdef)]
   [sets (@? instr)] [sets-end (@? instr)]
   [node (@ node)]
   [caught i32])
 
-(func (ex-handler [clause (@? form)] [vars (@? binding)] [hint i32])
+(func (ex-handler [clause (@? form)] [vars (@? binding)] [hint i32] [frame i32])
   -> (@ handler)
   (let ([h (mem-new c-who handler)]
         [was rethrow-keep]
@@ -6907,7 +6961,12 @@
     (set! (handler.sets h) first)
     (set! (handler.sets-end h) last)
     (set! rethrow-keep (place-of (handler.caught h)))
-    (set! (handler.node h) (ex-body forms vars hint))
+    (let ([n (ex-body forms vars hint)])
+      (when frame
+        (let ([(a b) (stmt-row n "frame-scope")])
+          (set! (handler.caught h) -2)
+          (set! n (make-seq a b (node-of t-never (op-on op-throw_ref)) 0))))
+      (set! (handler.node h) n))
     (set! rethrow-keep was)
     h))
 
@@ -6979,7 +7038,8 @@
         (unless (= (node.type body) t-never) (arrive! exit facts))
         (for (i 0 n)
           (set! facts none)
-          (let ([h (ex-handler (form-car c) vars hint)])
+          (let ([h (ex-handler (form-car c) vars hint
+                               (headed? form w-frame-scope))])
             (set! (word handlers i) h)
             (set! (word nodes (+ i 1)) (handler.node h))
             (unless (= (node.type (handler.node h)) t-never)
@@ -7001,7 +7061,7 @@
               (set! (word names i) l)
               ;; catch, catch_ref, catch_all, catch_all_ref
               (i32.store at (+ (if (handler.tag h) 0 2)
-                               (if (>= (handler.caught h) 0) 1 0)))
+                               (if (!= (handler.caught h) -1) 1 0)))
               (i32.store offset=4 at (i32 (handler.tag h)))
               (i32.store offset=8 at (i32 l))))
           (set! (instr.count table) n)
@@ -7032,7 +7092,7 @@
                    carried
                    (word-of (tagdef.param-types (sure (handler.tag h)))
                             k))))
-              (when (>= (handler.caught h) 0)
+              (when (!= (handler.caught h) -1)
                 (vec-push-i32! carried t-exnref))
               (set! (instr.a block)
                     (block-word
@@ -8454,6 +8514,9 @@
         [theirs 0]
         [args (@? form) none]
         [call (@? node) none])
+    (when (or exit-label (not (is? fn d))
+              (and (!= d cur-fn) (fn.inline (sure-is fn d))))
+      (unwind! none none))
     ;; written out, a function that calls itself last goes round
     (when (and exit-label d (= d exit-fn))
       (return (ex-again (sure-is fn d) (form-cdr (form-cdr form)) vars)))
@@ -8483,6 +8546,7 @@
       (then
         (let ([i (sure (node.first call))])
           (set! (instr.op i) op-return_call)
+          (unwind! none i)
           (node-of t-never i)))
       (else (ex-call-through (sure-is sig d) args vars 1)))))
 
@@ -9577,6 +9641,7 @@
         [(w-values) (ex-values (form-cdr form) vars hint)]
         [(w-throw) (ex-throw form vars)]
         [(w-try) (ex-try form vars hint)]
+        [(w-frame-scope) (ex-frame form vars hint)]
         [(w-rethrow) (ex-rethrow)]
         [(w-check) (ex-check form vars hint)]
         [(w-table.get w-table.set w-table.size w-table.grow w-table.fill)
@@ -9593,6 +9658,7 @@
                                                  "elem.drop")))))]
         [(w-call_indirect) (ex-call-table form vars 0)]
         [(w-return_call_indirect)
+         (unwind! none none)
          (if exit-label
              (untail form vars hint)
              (ex-call-table form vars 1))]
@@ -9623,6 +9689,7 @@
         [(w-ref.cast) (ex-ref-test form vars 1)]
         [(w-call_ref) (ex-call-ref form vars 0)]
         [(w-return_call_ref)
+         (unwind! none none)
          (if exit-label
              (untail form vars hint)
              (ex-call-ref form vars 1))]

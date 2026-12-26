@@ -221,7 +221,17 @@ ${checkedDescription('set!').exampleContext}
 ${examples(checkedDescription, ['set!'])}
 \`\`\`
 
-${hostContract.replace('. ', '.\n')}
+Use \`with-frame\` for scratch storage. Allocate only in the
+innermost region. Return scalar results before the storage expires.
+An escaping record or invalid region gives \`S6002\`.
+
+\`\`\`scheme
+${checkedDescription('new').exampleContext}
+
+${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
+\`\`\`
+
+${hostContract.replaceAll('. ', '.\n')}
 
 [More examples](../tools/language-card.mjs) are tested with this card and
 shared with \`schwa-tool describe\`.

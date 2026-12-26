@@ -42,6 +42,21 @@
 
 ;;; ---------------------------------------------------------------- base
 
+(func (frame-output [n i32]) -> i32
+  (with-frame (outer)
+    (drop (frame-alloc n))
+    (with-frame (inner)
+      (drop (frame-alloc n))
+      (return (+ n 1)))))
+
+(test a-return-through-two-frames
+  (frame-reset!)
+  (let ([mark (frame-mark)])
+    (check (= (frame-output 7) 8))
+    (check (= mark (frame-mark)))
+    (check (= (frame-alloc frame-bytes) (i32 mark))))
+  (frame-reset!))
+
 ;; Each takes more than half of the frame, writes there, and gives none
 ;; back: a test begins with none of it taken, by a test before or by one
 ;; that trapped, in the first frame or in one after (tools/test.mjs). In
@@ -219,7 +234,7 @@
   (frame-reset!)
   (let ([at (frame-mark)])
     (for (i 0 10000)
-      (with-frame
+      (with-frame (r)
         (drop (labelled i))
         (drop (frame-alloc 1000))))
     (check (= (frame-mark) at))))
