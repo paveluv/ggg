@@ -55,14 +55,9 @@
   (begin (set! (arcade.<field> at) value) ...))
 
 ;; (arcade-set! voice field value) changes a field of a sound as it
-;; is heard, by its voice's number. Which of a sound's numbers a field
-;; is, is how many floats into the record it is: asked of a record that
-;; is nowhere, of which nothing is read.
+;; is heard. The sound API counts f32 words from the start of a voice.
 (macro (arcade-set! id field value)
-  (sound-set id
-             (- ((@ f32) (place-of (arcade.<field> ((@ arcade) 16))))
-                ((@ f32) 16))
-             value))
+  (sound-set id (/ (offset-of arcade.<field>) (size-of f32)) value))
 
 ;; What a voice of it keeps: where it is, and how far what moves has
 ;; moved from the sound's numbers. The numbers themselves are read as

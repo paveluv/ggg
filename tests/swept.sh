@@ -15,7 +15,7 @@
 set -e
 rm -rf out/swept
 mkdir -p out/swept/out
-cp -r apps desktop games ggg host meta schwa tests tools out/swept/
+cp -r apps desktop examples games ggg host meta schwa tests tools out/swept/
 cp out/schwac.wasm out/swept/out/
 cd out/swept
 
@@ -67,6 +67,8 @@ again() {
   node tools/repl.mjs < tests/again.schwa > out/again.txt 2>&1
   [ "$(grep -c '^> (= ' out/again.txt)" = "$(grep -c '^1$' out/again.txt)" ]
 }
+each rows node tests/rows-session.mjs &
+each checked node tests/checked-session.mjs &
 each session session &
 each depends typed depends &
 each tree typed tree &
@@ -77,6 +79,6 @@ each threads node tests/session-threads.mjs &
 each side node tests/side.mjs out/core.wasm &
 each forever node tests/forever.mjs 1500 3 values &
 wait
-[ "$(ls out/*.done | wc -l)" -eq 9 ] || exit 1
+[ "$(ls out/*.done | wc -l)" -eq 11 ] || exit 1
 echo "and so does a compiler that sweeps at every answer, and spoils what \
 it gives back"

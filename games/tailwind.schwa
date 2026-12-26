@@ -1959,7 +1959,6 @@
   (font-init! small face 14.0 700)
   (font-init! tiny face 12.0 500)
   (sounds-make!)
-  (breeds-make!)
   (posts-make!)
   (pickups-make!)
   (rng-seed! (i64 (now)))

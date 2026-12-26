@@ -11,7 +11,8 @@
           see-created see-literal see-func see-op see-size see-rule
           see-suggest see-match see-readonly see-scope
           see-checked see-lowered see-element see-rejected
-          see-offset see-guard see-predicate see-reuse see-other))
+          see-offset see-guard see-predicate see-reuse see-other
+          see-layout see-row))
 
 (macro (observing body ...) (begin body ...))
 (macro (trace-result name after value) (let ([name value]) after name))
@@ -71,3 +72,5 @@
 (host-func (see-reuse [source i32] [test i32] [fact i32]) "inspect" "reuse")
 (host-func (see-other [fact i32] [id (@ str)] [view (@ str)] [optional i32])
   "inspect" "other")
+(host-func (see-layout [id i32] [form i32]) "inspect" "layout")
+(host-func (see-row [id i32]) "inspect" "row")

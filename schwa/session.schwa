@@ -1051,13 +1051,11 @@
 ;; they are. They are worked out again when the data is placed: a string
 ;; that they hold the address of may be elsewhere by then.
 (func (worked-out? [k (@ konst)]) -> i32
-  (when (konst.pending k)
+  (when (or (konst.pending k) (konst.links k))
     (lazy-ok! 1)
     (valued! k)
     (try
-      (let ([(bytes size) (data-bytes (konst.pending k) (konst.line k))])
-        (set! (konst.form k) bytes)
-        (set! (konst.size k) size))
+      (prepare-data! k)
       (catch (mistake message path line)
         (lazy-ok! 0)
         (valued! none)
@@ -1081,6 +1079,9 @@
 
 (func (same-konst? [old (@ konst)] [new (@ konst)]) -> i32
   (when (!= (konst.born old) (konst.born new)) (return 0))
+  (when (and (one-of (konst.born new) konst-buffer konst-data)
+             (!= (konst.type old) (konst.type new)))
+    (return 0))
   (case (konst.born new)
     ;; what they hold is of one type: of a layout that is another now,
     ;; the same bytes are another record
@@ -1089,7 +1090,8 @@
           (= (konst.type old) (konst.type new)))]
     [(konst-data)
      (and (= (konst.type old) (konst.type new))
-          (or (= (konst.pending old) none) (= (konst.state old) konst-ready))
+          (or (and (= (konst.pending old) none) (= (konst.links old) none))
+              (= (konst.state old) konst-ready))
           ;; data that holds a string's address is worked out now, as
           ;; the old was placed: a string of the same bytes is where it
           ;; was
@@ -1222,6 +1224,8 @@
                (layout-def.size new))
             (= (layout-def.align (sure-is layout-def old))
                (layout-def.align new))
+            (= (layout-def.needs (sure-is layout-def old))
+               (layout-def.needs new))
             (= (layout-def.base (sure-is layout-def old))
                (layout-def.base new))
             (not (names-itself? new))

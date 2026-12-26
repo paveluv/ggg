@@ -4,7 +4,8 @@ export function trace(index, read, query) {
   const { location, syntax, forms, atLine, contains } = index;
   const stack = [], errors = [], matches = [];
   const binders = new Map(), scopes = new Map();
-  let root, reason, rule, replacement, edit, other;
+  const layouts = new Map();
+  let root, reason, rule, replacement, edit, other, layout;
   const proofs = new Map(), functions = new Map(), order = new Map();
   const nodes = new Map(), instructions = new Map();
   const elements = new Map(), limits = new Map();
@@ -48,7 +49,7 @@ export function trace(index, read, query) {
   function context(form) {
     stack.length = 0;
     root = forms.get(form);
-    reason = rule = replacement = other = undefined;
+    reason = rule = replacement = other = layout = undefined;
     last = active = blame = mismatch = undefined;
   }
   function diagnostic(at, text, path, line, form) {
@@ -63,6 +64,7 @@ export function trace(index, read, query) {
       related.push({ ...step.definition, reason: step.kind + ' definition' });
     }
     if (reason) related.push({ ...reason, reason: 'refined here' });
+    if (layout) related.push({ ...layout, reason: 'layout definition' });
     // When inlining a dependency, a nested macro may point inside the
     // library. Keep the caller as primary and both definitions related.
     const where = file && item?.doc.file !== file
@@ -131,6 +133,10 @@ export function trace(index, read, query) {
       root = atLine(read(file), line, read(name));
       if (explaining && root) scopes.set(fn, root);
     },
+    // Layout identity works across imports and same-line declarations.
+    // A generated definition belongs to the enclosing macro use.
+    layout(id, form) { layouts.set(id, location(forms.get(form) ?? root)); },
+    row(id) { layout = layouts.get(id); },
     rule(code) { rule = read(code); },
     rejected(id) { blame = forms.get(id) ?? occurrence(id); },
     other(fact, index, view, optional) {

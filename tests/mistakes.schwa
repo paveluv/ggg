@@ -2196,6 +2196,10 @@
 (layout shot [x f32] [on i32])
 (data some shot (1.5 2) (3 4))
 (func (f [k i32]) -> i32 (shot.on (+ some k)))
+;;; checked data of a layout requires a named row
+(checked)
+(layout shot [x f32] [on i32])
+(data some shot (1.5 2) (3 4))
 ;;; data of a layout, with no list for a record
 (layout shot [x f32] [on i32])
 (data some shot 1 2)
@@ -3166,3 +3170,16 @@
 (macro (names suffix)
   (let ([a 1] [b 2] [c 3] [d 4] [jo<suffix> 5]) (+ joined late)))
 (func (f [late i32]) -> i32 (names ined))
+
+;;; data rows require every field including a required place
+(layout link [next (@ i32)] [value i32])
+(data one link (row [value 0]))
+;;; a row cannot overwrite an earlier field
+(layout pixel [r u8])
+(data one pixel (row [r 1] [r 2]))
+;;; a row names fields of its own layout
+(layout pixel [r u8])
+(data one pixel (row [g 2]))
+;;; a narrow row field must fit before truncation
+(layout pixel [r u8])
+(data one pixel (row [r 256]))

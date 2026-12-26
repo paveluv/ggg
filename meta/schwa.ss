@@ -2884,7 +2884,8 @@
                    (not (or (macro? what) (memq name alike-ops)
                             (memq name '(abs sqrt floor ceil trunc nearest
                                          not and or i32 i64 f32 f64 f32-u i64-u
-                                         type-is? size-of for-step built-for?
+                                         type-is? size-of offset-of for-step
+                                         built-for?
                                          shared-memory? shading? interruptible?
                                          static-if static-case)))))
           (not-static))
@@ -6759,6 +6760,13 @@
     (hashtable-set! *valued* f #t)
     (make-node `(i32.const ,(fn-slot! f)) 'i32)))
 
+(define-special (offset-of form vars hint)
+  (let ([field (and (= (length form) 2) (id? (cadr form))
+                    (lookup (cadr form)))])
+    (unless (hashtable-contains? *field-offsets* field)
+      (schwa-error "S5001: offset-of needs a layout field"))
+    (make-node (hashtable-ref *field-offsets* field 0) 'lit)))
+
 ;; (size-of layout) is the size in bytes of a layout's record.
 (define-special (size-of form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
@@ -6849,6 +6857,9 @@
 ;; A field's word -> its layout, and the type of the field's place: (@
 ;; f32) of a float's.
 (define *field-places* (make-eq-hashtable))
+
+(define (field-place op)
+  (cdr (hashtable-ref *field-places* op #f)))
 
 ;; (sure p) is a place that may be none as one that can't be: said by
 ;; whoever writes it, and nothing is looked at.
@@ -8133,6 +8144,23 @@
                  what (signed n 64)))
   (* n each))
 
+;; Embedded layouts are already complete when their owner is defined.
+;; Visit each one at most once, even when many fields share a layout.
+;; A field of several contributes its element type, not its address.
+(define (zeroable? of)
+  (define done (make-eq-hashtable))
+  (define (accept? of)
+    (cond
+      [(place? of) (place-maybe? of)]
+      [(thing-layout of)
+       => (lambda (layout)
+            (or (hashtable-ref done layout #f)
+                (and (for-all (lambda (f) (accept? (place-of (field-place f))))
+                              (hashtable-ref *layout-ops* layout '()))
+                     (begin (hashtable-set! done layout #t) #t))))]
+      [else (assq of word-sizes)]))
+  (accept? of))
+
 ;; (buffer name type count) reserves zeroed memory at a fixed address,
 ;; for so many things of a type: (buffer shots shot 128). Its name is
 ;; the place of the first of them.
@@ -8143,6 +8171,8 @@
          [each (place-size type)]
          [n (const-value-now (cadddr form) "how many a buffer holds")]
          [size (extent "a buffer" each n)])
+    (when (and *lib* (lib-checked? *lib*) (not (zeroable? (place-of type))))
+      (schwa-error "S5002: buffer element requires construction"))
     (let ([k (make-konst (cadr form) #f *lib*)] [where *cur-where*])
       (konst-value-set!
        k (lambda ()
@@ -8522,6 +8552,101 @@
           [(data-layout type) => (lambda (l) (at-type l #f))]
           [else #f])))
 
+(define (row-error layout message . args)
+  (schwa-error "S5001: ~a: ~a" (layout-def-name layout)
+               (apply format message args)))
+
+;; Resolve a constructor against the declared layout, including fields
+;; of its base. The consumer gets each initializer once in source order.
+(define (check-fields! layout fields visit)
+  (define prefix (layout-def-name layout))
+  (define ops (reverse (hashtable-ref *layout-ops* layout '())))
+  (define names (make-eq-hashtable))
+  (for-each (lambda (f) (hashtable-set! names (op-name f) f)) ops)
+  (for-each
+   (lambda (pair)
+     (expansion-charge! 3 1)
+     (unless (and (list? pair) (= (length pair) 2) (symbol? (car pair)))
+       (row-error layout "expected [field value]"))
+     (let* ([name (car pair)]
+            [who (sym prefix "." name)]
+            [f (hashtable-ref names who 'unknown)])
+       (when (eq? f 'unknown) (row-error layout "unknown field ~a" name))
+       (unless f (row-error layout "duplicate field ~a" name))
+       (hashtable-set! names who #f)
+       (visit f name (cadr pair))))
+   fields)
+  (for-each
+   (lambda (f)
+     (when (hashtable-ref names (op-name f) #f)
+       (let ([name (symbol->string (op-name f))]
+             [skip (+ 1 (string-length (symbol->string prefix)))])
+         (row-error layout "missing field ~a"
+                    (substring name skip (string-length name))))))
+   ops))
+
+;; Check every row now, even when no code will use it. Numeric fields
+;; share scalar data's writers. Only addresses wait for placement.
+(define (row-data layout rows)
+  (define size (layout-def-size layout))
+  (define bytes (* size (length rows)))
+  (define writes '())
+  (define (add! pos value) (set! writes (cons (cons pos value) writes)))
+  (define checked? (and *lib* (lib-checked? *lib*)))
+  (define (plan-row! at layout row depth)
+    (when (> depth 200) (limit-hit "row depth" 200))
+    (unless (and (pair? row) (list? row) (eq? (car row) 'row))
+      (row-error layout "expected row"))
+    (check-fields!
+     layout (cdr row)
+     (lambda (f name x)
+       (define (invalid) (row-error layout "invalid field ~a" name))
+       (define (unsupported) (row-error layout "unsupported field ~a" name))
+       (let ([of (place-of (field-place f))]
+             [pos (+ at (hashtable-ref *field-offsets* f 0))])
+         (cond
+           [(cdr (hashtable-ref *field-makers* f #f)) (unsupported)]
+           [(layout-def? of) (plan-row! pos of x (+ depth 1))]
+           [(place? of)
+            (let ([d (and (symbol? x) (lookup x))])
+              (cond
+                [(and (eq? x 'none) (not d) (place-maybe? of)) (void)]
+                [(and (konst? d)
+                      (> (hashtable-ref *data-sizes* d 0) 0)
+                      (eq? (hashtable-ref *konst-types* d #f)
+                           (place-sure of)))
+                 (add! pos d)]
+                [else (invalid)]))]
+           [(assq of data-kinds)
+            => (lambda (kind)
+                 (guard (c [(or (eq? c later) (recoverable? c)) (invalid)])
+                   (fluid-let ([*static-test* (and checked? 'row)])
+                     (let ([v (const-value x "data")]
+                           [word (make-bytevector (cadr kind))])
+                       (when (or *const-type* (string? v)) (invalid))
+                       ((cddr kind) word 0 v)
+                       (add! pos word)))))]
+           [else (unsupported)])))))
+  (when (or (zero? size) (pair? (layout-params layout)))
+    (row-error layout "expected a fixed layout"))
+  (when (> bytes #x7fffffff) (row-error layout "rows are too large"))
+  (let loop ([rows rows] [at 0])
+    (unless (null? rows)
+      (plan-row! at layout (car rows) 0)
+      (loop (cdr rows) (+ at size))))
+  ;; Never allocate space for an unsupported field, e.g. a long array.
+  (let ([plan (reverse writes)])
+    (lambda ()
+      (let ([bv (make-bytevector bytes 0)])
+        (for-each
+         (lambda (write)
+           (let ([pos (car write)] [v (cdr write)])
+             (if (bytevector? v)
+                 (bytevector-copy! v 0 bv pos (bytevector-length v))
+                 (bytevector-u32-set! bv pos (konst-number v) 'little))))
+         plan)
+        bv))))
+
 ;; (data name type value ...) places the values in memory, one after
 ;; another, each as its type (u8, i8, u16, i16, i32, i64, f32 or f64)
 ;; has it, a record as a list of what its fields hold; name is
@@ -8546,10 +8671,19 @@
   ;; for memory, is worked out when it is placed itself: read then in
   ;; the library and at the place where the data is, as a constant is,
   ;; whoever names it first
-  (let* ([bv (guard (c [(eq? c later) #f]) (data-bytes form #f))]
+  (let* ([layout (layout-named (caddr form))]
+         [values (cdddr form)]
+         ;; Checked records use named fields. Ordinary data also accepts
+         ;; positional records. Choose the format once for the whole table.
+         [rows (and layout
+                    (or (and *lib* (lib-checked? *lib*))
+                        (null? values) (clause? (car values) 'row))
+                    (row-data layout values))]
+         [bv (and (not rows)
+                  (guard (c [(eq? c later) #f]) (data-bytes form #f)))]
          [lib *lib*]
          [where *cur-where*]
-         [type (data-place (caddr form))]
+         [type (if layout (at-type layout #f) (data-place (caddr form)))]
          [k (make-konst (cadr form) #f *lib*)]
          ;; data that says what it holds is noted where it is placed
          [noted (lambda (bv)
@@ -8560,8 +8694,10 @@
                         (hashtable-set! *konst-held* k range)))
                     at))])
     (konst-value-set!
-     k (if bv
-           (lambda () (noted bv))
+     k (cond
+          [rows (lambda () (noted (rows)))]
+          [bv (lambda () (noted bv))]
+          [else
            (lambda ()
              (let ([bv (fluid-let ([*lib* lib]
                                    [*cur-fn* #f]
@@ -8571,10 +8707,11 @@
                                    [*own-forms* #f]
                                    [*local-names* #f])
                          (data-bytes form #t))])
-               (noted bv)))))
+               (noted bv)))]))
     (def! (cadr form) k)
-    (hashtable-set! *data-sizes* k
-                    (* (data-unit (caddr form)) (length (cdddr form))))
+    (let ([size (if layout (layout-def-size layout)
+                    (cadr (data-kind (caddr form))))])
+      (hashtable-set! *data-sizes* k (* size (length (cdddr form)))))
     ;; its name is the place of the first of them
     (when type (hashtable-set! *konst-types* k type))))
 
@@ -8948,17 +9085,18 @@
 ;; and the layout, how far into a record the field is, and the type of
 ;; its place. And keeps `make`, for a layout that begins as this one
 ;; does to have the field by a word of its own.
-(define *field-makers* (make-eq-hashtable)) ; a field's operator ->
-                                            ; (make . the place's type)
+;; An array field and an embedded layout both return places. Keep
+;; the distinction for construction, including inherited fields.
+(define *field-makers* (make-eq-hashtable)) ; operator -> (make . array?)
 (define *field-counts* (make-eq-hashtable)) ; that of a field of several ->
                                             ; how many
 (define *layout-ops* (make-eq-hashtable))   ; a layout -> its fields'
                                             ; operators, the last first
-(define (field! who self at gives make)
+(define (field! who self at gives array? make)
   (let ([op (make who self)])
     (hashtable-set! *field-offsets* op at)
     (hashtable-set! *field-places* op (cons self gives))
-    (hashtable-set! *field-makers* op (cons make gives))
+    (hashtable-set! *field-makers* op (cons make array?))
     (hashtable-set! *layout-ops* self
                     (cons op (hashtable-ref *layout-ops* self '())))
     (def! who op)))
@@ -8984,7 +9122,7 @@
                            (substring theirs skip (string-length theirs)))]
                  [made (hashtable-ref *field-makers* (car ops) #f)])
             (field! who self (hashtable-ref *field-offsets* (car ops) 0)
-                    (cdr made) (car made))
+                    (field-place (car ops)) (cdr made) (car made))
             (let ([several (hashtable-ref *field-counts* (car ops) #f)])
               (when several (several! self several)))
             (each (cdr ops) (cons who names)))))))
@@ -9049,7 +9187,7 @@
                              (layout-def-name of)))
               (let ([at (align-up at to)]
                     [size (extent "a field" (place-size t) n)])
-                (field! who self at t
+                (field! who self at t #t
                         (lambda (who self)
                           (make-op who
                                    (lambda (p)
@@ -9064,7 +9202,7 @@
             (let ([at (align-up at 4)]
                   [place (place-kept place)])
               (field!
-               who self at (at-type place #f)
+               who self at (at-type place #f) #f
                (lambda (who self)
                  (make-op
                   who
@@ -9089,7 +9227,7 @@
                      [at (align-up at to)]
                      [bytes (layout-def-size in)])
                 (let ([gives (at-type (or applied in) #f)])
-                  (field! who self at gives
+                  (field! who self at gives #f
                           (lambda (who self)
                             (make-op who
                                      (lambda (p)
@@ -9114,7 +9252,7 @@
                      [store (car (cddddr kind))]
                      [at (align-up at size)])
                 (field!
-                 who self at (at-type word #f)
+                 who self at (at-type word #f) #f
                  (lambda (who self)
                   (make-op
                            who

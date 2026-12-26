@@ -358,5 +358,9 @@ node tests/checked-prefix.mjs
 node tests/checked-slices.mjs
 node tests/checked-cost.mjs
 node tests/checked-tool.mjs
+node tests/rows.mjs
+node tests/rows-tailwind.mjs
+node tests/rows-tool.mjs
+node tests/rows-session.mjs
 node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs

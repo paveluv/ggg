@@ -320,6 +320,13 @@ add('sure-is', [kind, place],
 add('size-of', [['name', 'type or data']],
   'Return the size in bytes at build time.', '(size-of cells)', 8,
   { exampleContext: cells });
+add('offset-of', [['field', 'name']],
+  'Return the byte offset of a layout field at build time.',
+  '(offset-of point.y)', 4, {
+    exampleContext: '(layout point [x i32] [y i32])\n' +
+      '(data corners point (row [y 10] [x 20]))',
+    unit: 'bytes', failure: 'S5001 if the name is not a layout field.',
+  });
 const count = ['count', 'value', 'bytes'];
 const bulk = {
   exampleContext: '(buffer dest i32 2)\n' + cells,

@@ -206,13 +206,14 @@ function diagnostics() {
   const denied = /checked|S40\d\d|view|read-only|slice-|place|element/;
   for (const decl of [
     '(memory far i64 1)', '(host-memory extra 1 "env" "extra")',
-    '(shared-memory 16)', '(buffer wrong f64 2)',
+    '(shared-memory 16)',
     '(host-func (foreign) -> i32 "env" "f")',
     '(func (unused [p (@ i32)]) -> i32 (^ p))',
     '(func (unused) -> i32 (i32.load 16))',
   ]) {
     reject(decl + '\n' + main('0'), denied);
   }
+  reject('(buffer wrong f64 2)\n' + main('(slice-len wrong)'), denied);
   reject('(func (main [p (@ i32)]) -> i32 (^ p))\n(expose "main" main)',
          denied);
   reject(buffer + '(macro (forge x) (i32.load x))\n' + main('(forge 16)'),

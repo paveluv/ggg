@@ -1189,6 +1189,8 @@ nothing is there
   in (str.length (^ (+ names 2)))
 > data of a layout
 taken
+> checked data of a layout requires a named row
+line 5: S5001: shot: expected row
 > data of a layout, with no list for a record
 line 4: a record of shot in data is a list of its 2 fields, in their order, and
 not 1
@@ -2011,3 +2013,11 @@ line 5: f: the macro names wrote late, which is no word of its own: if it means
 its user's, its template begins (user late)
   in (+ joined late)
   in (let ((a 1) (b 2) (c 3) (d 4) (joined 5)) (+ joined late))
+> data rows require every field including a required place
+line 4: S5001: link: missing field next
+> a row cannot overwrite an earlier field
+line 4: S5001: pixel: duplicate field r
+> a row names fields of its own layout
+line 4: S5001: pixel: unknown field g
+> a narrow row field must fit before truncation
+line 4: S5001: pixel: invalid field r

@@ -1577,6 +1577,18 @@
 (test-trap past-a-tables-end
   (drop (table.get boxes 5000)))
 
+(layout xy-row [x i32] [y i32])
+(data corners-xy xy-row (row [x 0] [y 0]) (row [y 10] [x 20]))
+(const xy-y-byte (offset-of xy-row.y))
+
+(test static-rows
+  (check (= xy-y-byte 4))
+  (check (= (size-of corners-xy) 16))
+  (check (= (xy-row.x corners-xy) 0))
+  (check (= (xy-row.y corners-xy) 0))
+  (check (= (xy-row.x (+ corners-xy 1)) 20))
+  (check (= (xy-row.y (+ corners-xy 1)) 10)))
+
 ;; Data that is kept aside is in no memory until it is put there, as
 ;; often as that is wanted.
 (data-aside first-values i32 10 20 30 40)

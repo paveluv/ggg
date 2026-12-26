@@ -42,7 +42,7 @@
           wants-call wants-data wants-same unknown?
           expand-roots! expand-over! expand-fn! expand-new!
           quiet? row-quiet? sets-at
-          const-node const-whole data-bytes
+          const-node const-whole data-bytes prepare-data! row-number!
           data-size node lit? str? struct-slots array-elem ref-fns
           headed? made-init vector-init ex-keep! ex-back! ex-rest!
           form-type writing-out
@@ -3043,12 +3043,7 @@
                    (held-note! (i32 (konst.value k)) (konst.size k)
                                (konst.type k) (def.atom k))))]
           [(konst-data)
-           ;; data whose bytes waited for memory is worked out now
-           (when (konst.pending k)
-             (let ([(bytes size) (data-bytes (konst.pending k)
-                                              (konst.line k))])
-               (set! (konst.form k) bytes)
-               (set! (konst.size k) size)))
+           (prepare-data! k)
            (set! (konst.value k)
                  (i64 (static-data! (konst.form k) (konst.size k) 16)))
            (when (konst.type k)
@@ -3219,6 +3214,21 @@
        (i32 (node.value n))]
       [else (i32 (instr.a (lit-instr n t)))])))
 
+;; Rows already contain every scalar. Only the addresses wait for
+;; placement. Resolve them in source order without replaying any
+;; initializer. A session also does this to compare two definitions.
+(func (prepare-data! [k (@ konst)])
+  (when (konst.pending k)
+    (let ([(bytes size) (data-bytes (konst.pending k) (konst.line k))])
+      (set! (konst.form k) bytes)
+      (set! (konst.size k) size)))
+  (when-some (links (konst.links k))
+    (for (i 0 (vec-count links) 2)
+      (let ([target ((@ konst) (vec-i32 links (+ i 1)))])
+        (konst-ready! target)
+        (i32.store ((@ i32) (+ (konst.form k) (vec-i32 links i)))
+                   (i32 (konst.value target)))))))
+
 ;; How many bytes (data name type value ...) is.
 (func (data-size [form (@? form)]) -> i32
   (* (data-unit (form-car (form-cdr (form-cdr form))))
@@ -3366,6 +3376,53 @@
     ;; an address waits for memory
     (when (and address (not lazy-ok)) (throw later))
     (values bytes (* size count))))
+
+;; Typed scalar data and record fields have the same range and
+;; floating-point conversion rules.
+(func (write-number! [word i32] [n (@ node)] [at i32])
+  (case word
+    [(w-u8)
+     (unless (node.whole n) (oops "a byte is a whole number"))
+     (unless (and (>= (node.value n) 0)
+                  (<= (node.value n) 255))
+       (wont-fit (node.value n) "a u8"))
+     (i32.store8 ((@ u8) at) (i32 (node.value n)))]
+    [(w-i8 w-u16 w-i16)
+     (let ([name (case word
+                   [(w-i8) "an i8"] [(w-u16) "a u16"]
+                   [else "an i16"])]
+           [least i64 (case word
+                        [(w-i8) -128] [(w-i16) -32768] [else 0])]
+           [most i64 (case word
+                       [(w-i8) 127] [(w-i16) 32767]
+                       [else 65535])])
+       (unless (node.whole n)
+         (oops (string-of (str name) " is a whole number")))
+       (unless (and (>= (node.value n) least)
+                    (<= (node.value n) most))
+         (wont-fit (node.value n) name))
+       (if (= word w-i8)
+           (i32.store8 ((@ u8) at) (i32 (node.value n)))
+           (i32.store16 ((@ u16) at) (i32 (node.value n)))))]
+    [(w-i32)
+     (unless (node.whole n) (oops "an i32 is a whole number"))
+     (unless (and (>= (node.value n) -2147483648)
+                  (<= (node.value n) 4294967295))
+       (wont-fit (node.value n) "an i32"))
+     (i32.store ((@ i32) at) (i32 (node.value n)))]
+    [(w-i64)
+     (unless (node.whole n) (oops "an i64 is a whole number"))
+     (i64.store ((@ i64) at) (node.value n))]
+    [(w-f32) (f32.store ((@ f32) at) (f32 (lit-float n)))]
+    [else (f64.store ((@ f64) at) (lit-float n))]))
+
+(func (row-number! [f (@ field)] [x (@? form)] [at i32])
+  (let ([was choosing])
+    (when (lib.checked (sure (base-lib))) (set! choosing w-row))
+    (let ([(n type) (const-typed x)])
+      (set! choosing was)
+      (when (or type (str? n)) (oops "expected a number"))
+      (write-number! (nth-word (field.gives f)) n at))))
 
 ;;; ---------------------------------------------------------------- instrs
 
@@ -9397,7 +9454,8 @@
       (when (and choosing
                  (not (or (and (>= word w-+) (<= word w-shr-u))
                           (one-of word w-i32 w-i64 w-f32 w-f64 w-i64-u w-f32-u
-                                  w-type-is? w-size-of w-for-step w-built-for?
+                                  w-size-of w-offset-of w-type-is?
+                                  w-for-step w-built-for?
                                   w-shared-memory? w-interruptible? w-shading?
                                   w-static-if w-static-case))))
         (not-static))
@@ -9549,6 +9607,13 @@
          (ex-op word form vars hint)]
         [(w-lane) (ex-lane-of form vars)]
         [(w-lanes) (ex-lanes-of form vars)]
+        [(w-offset-of)
+         (when (and (= (form-length form) 2)
+                    (form-id? (form-car (form-cdr form))))
+           (when-is (f field (lookup (form-car (form-cdr form))))
+             (return (node-whole (i64 (field.offset f))))))
+         (observing (see-rule "S5001") (see-rejected (i32 form)))
+         (oops "S5001: offset-of needs a layout field")]
         [(w-size-of)
          (let ([of (if (form-cdr form) (form-car (form-cdr form)) none)]
                [d (if (form-id? of) (lookup of) none)])

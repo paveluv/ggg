@@ -1412,6 +1412,129 @@
       (fail-at c-path line (text->str c-who why))))
   (* (i32 n) each))
 
+;; Compute once per definition, without following stored pointers.
+(func (needs-value? [t i32]) -> i32
+  (when (at-inner t) (return (not (at-maybe? (at-inner t)))))
+  (let ([l ((@? layout-def) (nth-layout t))])
+    (and l (layout-def.needs l))))
+
+;; One validated scalar or address per leaf. Do not allocate the
+;; output until all fields fit, even if an invalid layout is huge.
+(layout initializer
+  [offset i32] [target (@? konst)] [size i32] [bits i64])
+
+(func (row-error [l (@ layout-def)] [site (@? form)] [line i32]
+                 [why (@ str)] [name (@? str)]) -> never
+  (observing (see-rule "S5001") (see-rejected (i32 site)) (see-row (i32 l)))
+  (fail-at c-path line
+           (string-of "S5001: " (str (atom-str (sure c-atoms) (def.atom l)))
+                      ": " (str why) (str (some-or name "")))))
+
+;; A static reference names a nonempty allocation of the exact type.
+(func (plan-value! [p (@ initializer)] [f (@ field)] [x (@? form)]) -> i32
+  (set! (initializer.size p) (at-size (field.gives f)))
+  (set! (initializer.bits p) 0)
+  (set! (initializer.target p) none)
+  (when (at-type? (field.type f))
+    (unless (form-id? x) (return 0))
+    (let ([t (field.type f)] [d (lib-ref c-lib (form-atom x))])
+      (unless d (return (and (= (form-atom x) w-none) (at-maybe? t))))
+      (when-is (target konst d)
+        (when (and (one-of (konst.born target) konst-buffer konst-data)
+                   (konst.size target) (= (konst.type target) (at-sure t)))
+          (use! (i32 target))
+          (set! (initializer.target p) target)
+          (return 1))))
+    (return 0))
+  (try
+    (row-number! f x (i32 (place-of (initializer.bits p))))
+    (return 1)
+    (catch (later) (nop))
+    (catch (mistake message path where)
+      (when expansion-stopped (throw mistake message path where))))
+  0)
+
+;; Resolve against the defining layout, including inherited fields.
+;; Check completeness at each level. Visit values once in source order.
+(func (plan-row! [plan (@ (vec initializer))] [l (@ layout-def)]
+                 [row (@? form)] [line i32] [base i32] [depth i32])
+  (when (> depth 200) (expansion-limit "row depth" 200))
+  (unless (and (headed? row w-row) (form-list? row))
+    (row-error l row line "expected row" none))
+  (let ([seen (map-of c-who i32)]
+        [prefix (atom-str (sure c-atoms) (def.atom l))]
+        [names (layout-def.names l)]
+        [args (form-cdr row)])
+    (while args
+      (expression-work!)
+      (let ([pair (form-car args)])
+        (unless (and (= (form-length pair) 2) (form-list? pair)
+                     (form-id? (form-car pair)))
+          (row-error l pair line "expected [field value]" none))
+        (let ([name (form-name (sure c-forms) (form-car pair))]
+              [key (name-atom (dotted prefix name 0))]
+              [d (lib-ref (def.lib l) key)])
+          (unless (and (is? field d)
+                       (= (field.layout (sure-is field d)) (i32 l)))
+            (row-error l pair line "unknown field " name))
+          (when (map-has? seen key)
+            (row-error l pair line "duplicate field " name))
+          (map-put! seen key 1)
+          (let ([f (sure-is field d)] [at (+ base (field.offset f))]
+                [value (form-car (form-cdr pair))])
+            (use! (i32 f))
+            (cond
+              [(or (= (field.store f) -2) (= (field.load f) op-v128.load))
+               (row-error l pair line "unsupported field " name)]
+              [(= (field.load f) -1)
+               (let ([inner ((@ layout-def) (nth-layout (field.gives f)))])
+                 (when (layout-def.takes inner)
+                   (row-error l pair line "unsupported field " name))
+                 (plan-row! plan inner value line at (+ depth 1)))]
+              [else
+               (let ([p (vec-push! plan)])
+                 (set! (initializer.offset p) at)
+                 (unless (plan-value! p f value)
+                   (row-error l pair line "invalid field " name)))]))))
+      (set! args (form-cdr args)))
+    (for (i 0 (vec-count names))
+      (let ([key (vec-i32 names i)])
+        (unless (map-has? seen key)
+          (let ([s (atom-str (sure c-atoms) key)]
+                [skip (+ 1 (str-len prefix))])
+            (row-error l row line "missing field "
+                       (str-make c-who (+ (str-bytes s) skip)
+                                 (- (str-len s) skip)))))))))
+
+(func (define-rows! [k (@ konst)] [l (@ layout-def)] [form (@? form)]
+                    [line i32])
+  (let ([rows (form-cdr (form-cdr (form-cdr form)))]
+        [n (form-length rows)] [size (layout-def.size l)]
+        [plan (vec-of c-who initializer)])
+    (when (or (layout-def.takes l) (= size 0))
+      (row-error l form line "expected a fixed layout" none))
+    (when (>u n (/u #x7fffffff size))
+      (row-error l form line "rows are too large" none))
+    (for (i 0 n)
+      (plan-row! plan l (form-car rows) line (* i size) 0)
+      (set! rows (form-cdr rows)))
+    (set! (konst.type k) (at-of (i32 l) 0 0 0 0))
+    (set! (konst.size k) (* n size))
+    (set! (konst.form k) (mem-alloc c-who (max 8 (konst.size k))))
+    (memory.fill ((@ u8) (konst.form k)) 0 (konst.size k))
+    (for (i 0 (vec-count plan))
+      (let ([p (vec-at plan i)] [at (initializer.offset p)])
+        (if-some (target (initializer.target p))
+          (then
+            (unless (konst.links k)
+              (set! (konst.links k) (vec-of c-who i32)))
+            (vec-push-i32! (sure (konst.links k)) at)
+            (vec-push-i32! (sure (konst.links k)) (i32 target)))
+          (else
+            (memory.copy ((@ u8) (+ (konst.form k) at))
+                         (place-of (initializer.bits p))
+                         (initializer.size p))))))))
+
 ;; (buffer name type count) reserves zeroed memory at a fixed address,
 ;; for so many things of a type: (buffer shots shot 128). Its name is
 ;; the place of the first of them.
@@ -1423,6 +1546,10 @@
         [k (konst-new atom line konst-buffer)]
         [rest (form-cdr (form-cdr form))])
     (set! (konst.type k) (at-thing (form-car rest) 0))
+    (when (and (lib.checked (sure c-lib)) (needs-value? (konst.type k)))
+      (observing (see-rule "S5002") (see-rejected (i32 form))
+                 (see-row (nth-layout (konst.type k))))
+      (fail-at c-path line "S5002: buffer element requires construction"))
     (let ([each (at-size (konst.type k))]
           [n (whole-now (form-car (form-cdr rest)) "how many a buffer holds"
                         line)])
@@ -1454,6 +1581,15 @@
                           " ...)"))))
   (let ([atom (form-atom (form-car (form-cdr form)))]
         [k (konst-new atom line konst-data)])
+    ;; Checked records always use named rows. Raw data may also list
+    ;; fields in layout order. A file uses one spelling per definition.
+    (when-is (l layout-def (layout-named (form-car (form-cdr (form-cdr form)))))
+      (let ([rows (form-cdr (form-cdr (form-cdr form)))])
+        (when (or (lib.checked (sure c-lib)) (not rows)
+                  (headed? (form-car rows) w-row))
+          (define-rows! k l form line)
+          (lib-define! atom k line)
+          (return))))
     ;; data that holds a string's address waits for memory, and is
     ;; worked out when it is placed itself
     (try
@@ -1559,6 +1695,8 @@
                               "says, and " (str (form-name (sure c-forms) name))
                               " is none of them")))
         (use! (i32 b))
+        (set! (layout-def.needs (sure l))
+              (layout-def.needs (sure-is layout-def b)))
         (set! (layout-def.base (sure l)) (sure-is layout-def b))
         (set! (layout-def.next-sub (sure l))
               (layout-def.subs (sure-is layout-def b)))
@@ -1576,6 +1714,7 @@
                                 (- (str-len said) skip))]
                [who (name-atom (dotted (form-name (sure c-forms) name) field
                                        0))])
+              (use! (i32 theirs))
               (vec-push-i32! (layout-def.names (sure l)) who)
               (lib-define! who
                            (field-new who line (field.offset theirs)
@@ -1631,7 +1770,8 @@
                                      "several needs its size")))
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names (sure l)) who)
-               (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
+               (when (needs-value? t) (set! (layout-def.needs (sure l)) 1))
+               (lib-define! who (field-new who line at -1 -2 t-i32 (i32 l) t
                                            (i32 n))
                             line)
                (inc! at (extent "a field" (at-size t) n line))
@@ -1639,6 +1779,7 @@
             ;; a place, which is kept as the i32 that it is
             [(place-named type)
              (let ([t (at-kept (place-named type))])
+               (unless (at-maybe? t) (set! (layout-def.needs (sure l)) 1))
                (set! at (* 4 (/u (+ at 3) 4)))
                (vec-push-i32! (layout-def.names (sure l)) who)
                (lib-define! who
@@ -1660,6 +1801,7 @@
                (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
                                            -1)
                             line)
+               (when (needs-value? t) (set! (layout-def.needs (sure l)) 1))
                (inc! at (layout-def.size (sure in)))
                (set! most (max most to)))]
             [(= (form-kind type) kind-pair)
@@ -1674,6 +1816,8 @@
                             (field-new who line at -1 -1 t-i32 (i32 l)
                                        (at-of (i32 in) 0 0 0 0) -1)
                             line)
+               (when (layout-def.needs (sure-is layout-def in))
+                 (set! (layout-def.needs (sure l)) 1))
                (inc! at (layout-def.size (sure-is layout-def in)))
                (set! most (max most to)))]
             [else
@@ -1710,6 +1854,7 @@
       (fail-at c-path line "a record is too large after alignment"))
     (set! (layout-def.size (sure l)) at)
     (set! (layout-def.align (sure l)) most)
+    (observing (see-layout (i32 l) (i32 form)))
     (let ([was ((@? def)
                 (map-get (lib.defs (sure c-lib)) (form-atom name) 0))])
       (lib-define! (form-atom name) (sure l) line)

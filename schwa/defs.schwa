@@ -1311,6 +1311,7 @@
   [value i64]
   [form i32]
   [size i32]
+  [links (@? (vec i32))]                ; row offsets and target constants
   [pending (@? form)]                   ; of data whose bytes waited for
                                         ; memory too, the form that they
                                         ; are worked out of
@@ -1679,7 +1680,8 @@
 ;; A field of a layout, as the operator that reads it and is a place:
 ;; how far into the record it is; the instructions that read and write
 ;; it, or -1 for a field that is bytes, whose operator is their address;
-;; and the type of its value.
+;; and the type of its value. A counted field has store -2, to
+;; distinguish an array of records from an embedded record.
 (def-record field
   [offset i32]
   [load i32] [store i32]
@@ -1750,6 +1752,7 @@
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
 (def-record layout-def [size i32] [names (vec i32)] [align i32]
+  [needs i32]                           ; zero bits cannot form this record
   [takes i32]                           ; the names in its head, of one
                                         ; that takes types: a row of
                                         ; atoms; or 0
@@ -3409,6 +3412,7 @@
      (vec-init! (fn.refs f) c-who (size-of i32))]
     [(k konst)
      (set! (konst.form k) 0)
+     (set! (konst.links k) none)
      (set! (konst.pending k) none)]
     [else (nop)]))
 

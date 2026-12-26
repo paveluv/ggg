@@ -138,6 +138,19 @@ Dynamic addresses need independent bounds and lifetime checks.
 \`sure\` and \`sure-is\` make unchecked assumptions. Prefer a guard or a
 match. \`inc!\` and \`dec!\` perform non-atomic updates.
 
+## Static rows
+
+Inside typed \`data\`, supply every field exactly once. Initializers
+run at build time in source order. The layout fixes the byte offsets.
+\`S5001\` points to an invalid row. A checked buffer whose elements
+require explicit construction fails with \`S5002\`.
+
+\`\`\`scheme
+${description('offset-of').exampleContext}
+
+${show('offset-of')}
+\`\`\`
+
 ## Checked views and elements
 
 The [prefix sum](../examples/prefix-sum.schwa) uses a \`(checked)\` header.

@@ -324,7 +324,11 @@
   (define (left s)
     (if (and (headed-by? form '(impl)) (not (headed-by? (car s) '(impl))))
         s
-        (cons (car s) (filter (lambda (n) (not (memq n names))) (cdr s)))))
+        (cons (car s)
+              (filter (lambda (n) (and (not (memq n names))
+                                       (hashtable-ref (lib-defs session)
+                                                      n #f)))
+                      (cdr s)))))
   (when (pair? names)
     (set! *sources*
           (append (filter (lambda (s) (pair? (cdr s))) (map left *sources*))
@@ -350,6 +354,22 @@
                            (and (fn? d) (fn-body d) (not (fn-import d))
                                 (not (only-written-out? d))))
                          (map caddr made)))])
+      ;; A removed field is a changed definition too. Invalidate
+      ;; offset-of and restore the old field on a rejected edit.
+      (for-each
+       (lambda (e)
+         (let ([old (cadr e)])
+           (when (layout-def? old)
+             (for-each
+              (lambda (op)
+                (let ([name (op-name op)])
+                  (when (eq? (hashtable-ref (lib-defs session) name #f) op)
+                    (hashtable-delete! (lib-defs session) name)
+                    (hashtable-delete! (lib-scope session) name)
+                    (set! *session-defs*
+                          (cons (list name op #f) *session-defs*)))))
+              (hashtable-ref *layout-ops* old '())))))
+       made)
       ;; a function of the session's is called through its place, and
       ;; one that is defined again takes the place of the last
       (for-each
@@ -555,7 +575,8 @@
             (said "defined" (names-that (lambda (e) (not (cadr e)))))
             (said "redefined"
                   (names-that
-                   (lambda (e) (and (cadr e) (not (body-of-hook? e))))))
+                   (lambda (e) (and (cadr e) (caddr e)
+                                    (not (body-of-hook? e))))))
             (said "unchanged:" unchanged)
             (said "implemented"
                   (append

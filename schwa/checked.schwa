@@ -28,11 +28,29 @@
 (func (checked-definition! [form (@? form)] [line i32])
   (case (form-atom (first form))
     [(w-macro) (return)]
+    [(w-layout)
+     (unless (and (>= (form-length form) 2)
+                  (= (form-kind (second form)) kind-symbol))
+       (refuse form line "S4000: checked needs a fixed layout"))
+     (let ([fields (after form)])
+       (while fields
+         (let ([f (first fields)])
+           (when (and (= (form-length f) 3)
+                      (!= (form-kind (third f)) kind-int))
+             (refuse form line "S4000: checked needs a fixed layout")))
+         (set! fields (rest fields))))
+     (return)]
+    [(w-data)
+     (when (and (>= (form-length form) 3) (form-id? (third form))
+                (is? layout-def (definition (third form))))
+       (return))]
+    [(w-const)
+     (when (and (= (form-length form) 3) (at-head (third form) w-offset-of))
+       (return))]
     [(w-buffer)
-     (unless (and (= (form-length form) 4) (= (third form) (sym w-i32))
+     (unless (and (= (form-length form) 4)
                   (= (form-kind (third (rest form))) kind-int))
-       (refuse form line
-                "S4000: checked needs an i32 buffer with a literal count"))
+       (refuse form line "S4000: checked needs a literal buffer count"))
      (return)]
     [(w-func)
      (when (and (rest form) (= (form-kind (second form)) kind-pair))
@@ -473,6 +491,7 @@
   (unless (form-id? (first x)) (outside x))
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
     (case op
+      [(w-offset-of) (values x none)]
       [(w-let) (values (bindings x vars) none)]
       [(w-no-checks)
        (let ([scope (remember vars (private "assertion") none)])
@@ -501,6 +520,22 @@
       [(w-^) (values (read-one x vars) none)]
       [else
        (let ([d (if (own-word? op) none (definition head))])
+         ;; A scalar field of the first record needs no new address
+         ;; operation. Only a named, nonempty root of this exact layout
+         ;; can supply it. Keep every other place outside the subset.
+         (when-is (f field d)
+           (unless (and (= (form-length args) 1) (form-id? (first args))
+                        (not (find vars (first args)))
+                        (!= (field.load f) -1)
+                        (one-of (field.type f) t-i32 t-i64 t-f32 t-f64))
+             (outside x))
+           (when-is (k konst (definition (first args)))
+             (when (and (= (def.lib k) (base-lib))
+                        (one-of (konst.born k) konst-buffer konst-data)
+                        (konst.size k)
+                        (= (nth-layout (konst.type k)) (field.layout f)))
+               (return (values (row head (definition-id k)) none))))
+           (outside x))
          (when-is (m macro-def d)
            (macro-in! m)
            (let ([expanded (macro-expand m x)])
@@ -531,8 +566,13 @@
     [(kind-symbol kind-ident)
      (when-some (b (find vars x)) (return (values x (local.proof b))))
      (let ([d (definition x)])
-       (unless (and (is? konst d) (= (def.lib (sure d)) (base-lib))
-                    (= (konst.born (sure-is konst d)) konst-buffer))
+       (unless (and (is? konst d) (= (def.lib (sure d)) (base-lib)))
+         (outside x))
+       ;; Only offset constants and exact i32 buffers enter expressions.
+       (when (= (konst.born (sure-is konst d)) konst-ready)
+         (return (values x none)))
+       (unless (and (= (konst.born (sure-is konst d)) konst-buffer)
+                    (= (konst.type (sure-is konst d)) (at-of 0 w-i32 4 0 0)))
          (outside x))
        (let ([k (sure-is konst d)] [n (shr-u (konst.size k) 2)]
              [v (mem-new c-who evidence)])

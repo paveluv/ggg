@@ -10,9 +10,25 @@
   (unless (and (pair? form) (list? form)) (outside))
   (case (car form)
     [(buffer)
-     (unless (and (= (length form) 4) (eq? (caddr form) 'i32)
+     (unless (and (= (length form) 4)
                   (integer? (cadddr form)) (exact? (cadddr form)))
-       (schwa-error "S4000: checked needs an i32 buffer with a literal count"))]
+       (schwa-error "S4000: checked needs a literal buffer count"))]
+    [(layout)
+     (unless (and (pair? (cdr form)) (symbol? (cadr form))
+                  (for-all
+                   (lambda (field)
+                     (or (not (and (list? field) (= (length field) 3)))
+                         (and (integer? (caddr field))
+                              (exact? (caddr field)))))
+                   (cddr form)))
+       (schwa-error "S4000: checked needs a fixed layout"))]
+    [(data)
+     (unless (and (>= (length form) 3) (layout-named (caddr form)))
+       (outside))]
+    [(const)
+     (unless (and (= (length form) 3) (pair? (caddr form))
+                  (eq? (caaddr form) 'offset-of))
+       (outside))]
     [(func)
      (unless (and (pair? (cdr form)) (pair? (cadr form))) (outside))
      (want-head form)
@@ -354,6 +370,7 @@
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
+        [(offset-of) x]
         [(let) (cons 'begin (bindings x vars))]
         [(no-checks)
          (fluid-let ([asserted? #t]) (cons 'begin (body (cdr x) vars)))]
@@ -388,6 +405,19 @@
         [else
          (let ([d (lookup (car x))])
            (cond
+             [(hashtable-ref *field-places* d #f)
+              => (lambda (slot)
+                   (unless (and (= (length x) 2) (id? (cadr x))
+                                (not (cdr (hashtable-ref *field-makers* d #f)))
+                                (assq (place-of (cdr slot)) data-kinds))
+                     (outside))
+                   (let-values ([(k lib) (resolve (cadr x) vars)])
+                     (unless (and (konst? k) (eq? (konst-lib k) home)
+                                  (> (hashtable-ref *data-sizes* k 0) 0)
+                                  (eq? (hashtable-ref *konst-types* k #f)
+                                       (at-type (car slot) #f)))
+                       (outside))
+                     (list (car x) (private (id-name (cadr x))))))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
              [(or (memq head alike-ops)
@@ -411,8 +441,13 @@
          (cond
            [(pair? d) (if (eq? (cdr d) 'scalar) x (cdr d))]
            [(and (konst? d) (eq? (konst-lib d) home))
-            (let ([n (quotient (hashtable-ref *data-sizes* d #f) 4)])
-              (make-proof d n n #f #f #f '() d))]
+            (let ([bytes (hashtable-ref *data-sizes* d #f)])
+              (cond
+                [(not bytes) x] ; an offset-of constant
+                [(eq? (hashtable-ref *konst-types* d #f) (at-type 'i32 #f))
+                 (let ([n (quotient bytes 4)])
+                   (make-proof d n n #f #f #f '() d))]
+                [else (outside)]))]
            [else (outside)]))]
       [(pair? x)
        (fluid-let ([*cur-forms* (if (prelude-id? (car x)) *cur-forms*
