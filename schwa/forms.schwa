@@ -86,7 +86,8 @@
 ;; then says which use of a macro wrote it: what macro.schwa calls an
 ;; expn. Each is made new: whoever makes them keeps one for each name of
 ;; a use, so that two are the same name if they are one address.
-(layout form-id (sub form-sym) [expn i32])
+;; A template can also construct this name by joining parts.
+(layout form-id (sub form-sym) [expn i32] [joined i32])
 
 ;; Only the checked pass constructs these. The ordinary expander
 ;; discharges the obligation in evaluation order, at the site of code.
@@ -115,7 +116,7 @@
 (func inline (forms-who [fs (@ forms)]) -> (@? arena) (forms.who fs))
 (func inline (forms-atoms [fs (@ forms)]) -> (@ atoms) (forms.atoms fs))
 
-(func inline (form-kind [f (@? form)]) -> i32
+(func (form-kind [f (@? form)]) -> i32
   (if-some (g f)
     (then (form.kind g))
     (else kind-nil)))
@@ -216,10 +217,11 @@
     (set! (form-id.kind f) kind-ident)
     (set! (form-id.atom f) atom)
     (set! (form-id.expn f) expn)
+    (set! (form-id.joined f) 0)
     f))
 
 ;; Whether a form is a name: a symbol, or an identifier.
-(func inline (form-id? [f (@? form)]) -> i32
+(func (form-id? [f (@? form)]) -> i32
   (one-of (form-kind f) kind-symbol kind-ident))
 
 ;; Returns the atom of a name's name: an identifier begins as a symbol

@@ -83,13 +83,12 @@
                                         ; that it was made of
   [proof (@? fact)] [paths (@? edges)]
   [source (@? binding)]                 ; a direct read of this binding
-  [part-base (@? instr)]                ; of a record in a record, what
-  [part-offset i64])                    ; leaves the outermost one's
-                                        ; address, and how far in it is;
-                                        ; of a buffer's thing by a
-                                        ; count, the count's bytes and
-                                        ; the buffer's address
-                                        ; (by-offset!)
+  [part-base (@? instr)])               ; base before a folded offset
+
+;; A place with a part-base carries its byte offset in value. It
+;; cannot also be a literal or string. Keep all 64 bits until the
+;; memory operation checks that the combined offset fits (offset-base).
+(macro (part-offset n) (node.value n))
 
 (func (node-new [type i32] [first (@? instr)] [last (@? instr)])
   -> (@ node)
@@ -106,7 +105,6 @@
     (set! (node.proof n) none)
     (set! (node.paths n) none)
     (set! (node.part-base n) none)
-    (set! (node.part-offset n) 0)
     ;; a vector's lanes are kept with the instruction that leaves it:
     ;; WebAssembly doesn't say them, and a shader must (shade.schwa)
     (when-some (last last)
@@ -115,7 +113,7 @@
     n))
 
 ;; A node of one instruction.
-(func inline (node-of [type i32] [i (@ instr)]) -> (@ node)
+(func (node-of [type i32] [i (@ instr)]) -> (@ node)
   (node-new type i i))
 
 (func (node-whole [v i64]) -> (@ node)
@@ -180,19 +178,21 @@
     (set! (instr.a i) a)
     i))
 
-;; Gives an instruction its operands: one instruction each, in a row.
+(func (one-arg [i (@ instr)] [x (@? instr)]) -> (@ instr)
+  (set! (instr.args i) x)
+  i)
+
+(func (two-args [i (@ instr)] [x (@ instr)] [y (@? instr)]) -> (@ instr)
+  (set! (instr.next x) y)
+  (set! (instr.args i) x)
+  i)
+
+;; Create the instruction before working out its operands. The tool
+;; associates it with the enclosing expression at that point.
 (macro op-on
   [(op-on op) (instr-new c-who op)]
-  [(op-on op x)
-   (let ([i (instr-new c-who op)])
-     (set! (instr.args i) x)
-     i)]
-  [(op-on op x y)
-   (let ([i (instr-new c-who op)]
-         [first x])
-     (set! (instr.next first) y)
-     (set! (instr.args i) first)
-     i)])
+  [(op-on op x) (one-arg (instr-new c-who op) x)]
+  [(op-on op x y) (two-args (instr-new c-who op) x y)])
 
 ;; (int-op t name) is the instruction of a type's that only the whole
 ;; numbers have, and (float-op t name) one that only the floats have.
@@ -2424,7 +2424,7 @@
       [(at-type? t)
        (when (at-maybe? t) (not-for-at who t))
        (holds-there! who at)
-       (co (retyped at (at-word t)) (at-word t) who)]
+       (co at (node.type at) who)]
       [else (co at t-i32 who)])))
 
 ;; Returns the type of what a place of a word holds, and the
@@ -2474,11 +2474,11 @@
                [(and m (memdef.gpu m)) (at-address at none "^")]
                [else
                 (holds-there! "held" at)
-                (co (retyped at (at-word t)) (at-word t) "^")])]
+                (co at (node.type at) "^")])]
           ;; a buffer's thing by a count: the count's bytes, and the
           ;; buffer's address in the offset
           [base (offset-base at m 0)]
-          [offset (if base (node.part-offset at) 0)])
+          [offset (if base (part-offset at) 0)])
       (when-some (base base)
         (set! p base))
       (cond
@@ -2507,9 +2507,9 @@
                        (str (type-name (node.type n))))))
     (retyped n (at-sure (node.type n)))))
 
-;; Returns a place's node as its address: of a place that is known as
-;; the module is built, the number, which has no sign.
-(func (as-address [n (@ node)]) -> (@ node)
+;; Asking whether a place is constant should not construct a node.
+;; The second result is the unsigned address when the first is true.
+(func (known-address [n (@ node)]) -> (i32 i64)
   (let ([wide (= (at-word (node.type n)) t-i64)])
     (when-some (i (node.first n))
       (when (and (= (node.last n) i)
@@ -2518,10 +2518,12 @@
                  ;; it; nor is what a call left (stays!)
                  (= (instr.other i) 0)
                  (= (instr.count i) 0))
-        (return (node-whole (if wide
-                                (instr.a i)
-                                (bit-and (instr.a i) #xffffffff))))))
-    (retyped n (if wide t-i64 t-i32))))
+        (return 1 (if wide (instr.a i) (i64-u (i32 (instr.a i)))))))
+    (values 0 0)))
+
+(func (as-address [n (@ node)]) -> (@ node)
+  (let ([(known address) (known-address n)])
+    (if known (node-whole address) (retyped n (at-word (node.type n))))))
 
 ;; Returns a node that is an address as a place of type t: a number
 ;; that is known is the one instruction that leaves it.
@@ -2577,27 +2579,22 @@
 ;; Refuses what reads or writes at a place that is written out, where
 ;; that is the place after the last of a buffer: nothing is there.
 (func (holds-there! [who (@ str)] [at (@ node)])
-  (let ([n (as-address at)]
-        [m (at-memdef (node.type at))])
-    (when-some (m m)
-      (when (lit? n)
-        (when (and (memdef.count m)
-                   (= (node.value n) (memory-end m (node.type at))))
-          (oops (string-of (str who) ": this is the place after the last of "
-                           (str (atom-str (sure c-atoms) (def.atom m)))
-                           ", which holds " (int (memdef.count m))
-                           ", and nothing is there")))
-        (return)))
-    (when (lit? n)
-      (let ([r (some-or (node.held at)
-                        (held-of (i32 (node.value n)) (node.type at)))])
-        (when-some (r r)
-          (when (= (i32 (node.value n))
-                   (+ (held-range.start r)
-                      (held-range.bytes r)))
-            (oops (string-of (str who) ": this is the place after the last "
-                             "of " (str (held-says r))
-                             ", and nothing is there"))))))))
+  (let ([(known address) (known-address at)])
+    (unless known (return))
+    (when-some (m (at-memdef (node.type at)))
+      (when (and (memdef.count m)
+                 (= address (memory-end m (node.type at))))
+        (oops (string-of (str who) ": this is the place after the last of "
+                         (str (atom-str (sure c-atoms) (def.atom m)))
+                         ", which holds " (int (memdef.count m))
+                         ", and nothing is there")))
+      (return))
+    (when-some (r (some-or (node.held at)
+                           (held-of (i32 address) (node.type at))))
+      (when (= (i32 address) (+ (held-range.start r) (held-range.bytes r)))
+        (oops (string-of (str who) ": this is the place after the last "
+                         "of " (str (held-says r))
+                         ", and nothing is there"))))))
 
 ;; So many things as the bytes that they are, each of `size`.
 (func (things-bytes [n (@ node)] [size i32]) -> (@ node)
@@ -2673,7 +2670,7 @@
                             (node.value from)))
                 (set! (node.part-base made)
                       (if first (instr.next number) (instr.args sum)))
-                (set! (node.part-offset made) (node.value from))))))))))
+                (set! (part-offset made) (node.value from))))))))))
 
 ;; Of a place that an instruction which goes to memory reads or writes
 ;; by, what its instruction is to go by, as the offset says: of a place
@@ -2683,7 +2680,7 @@
 (func (offset-base [at (@ node)] [m (@? memdef)] [offset i64]) -> (@? instr)
   (when-some (base (node.part-base at))
     (when (and (= m none)
-               (<u (+ offset (node.part-offset at)) #x100000000))
+               (<u (+ offset (part-offset at)) #x100000000))
       (set! (instr.next base) none)
       (return base)))
   none)
@@ -2844,11 +2841,9 @@
       ;; may be said: an address or a place has none to say, and a
       ;; module of many casts would fill the frame's memory with names
       [else
-       (let ([(first last) (tail-row (if (at-type? nt) (retyped n word) n)
-                                     word
-                                     (if (or (at-type? nt) (= nt word))
-                                         ""
-                                         (type-name t)))])
+       (let ([from (if (at-type? nt) nt word)]
+             [(first last) (tail-row n from (if (= nt from) ""
+                                               (type-name t)))])
          (let ([made (node-new t first last)])
            (set! (node.held made) (node.held n))
            made))])))
@@ -3783,8 +3778,8 @@
 ;; Returns the one instruction that leaves where a field's word or an
 ;; instruction goes to in a shader's memory, of a place there. A place
 ;; of whole words is kept as its word's number: bytes are made of it by
-;; an instruction that has the place's type, and what writes a shader,
-;; whose memory is words, takes the number itself (shade.schwa).
+;; an instruction marked as a word index. The shader writer takes
+;; the number itself (shade.schwa).
 ;; `layout`, if not 0, is the layout whose field goes there.
 (func (at-address [n (@ node)] [layout (@? layout-def)] [who (@ str)])
   -> (@ instr)
@@ -3795,10 +3790,10 @@
                          (str (atom-str (sure c-atoms) (def.atom layout)))
                          ", and is given " (str (type-name t))))))
     (holds-there! who n)
-    (let ([p (co (retyped n t-i32) t-i32 who)])
+    (let ([p (co n t who)])
       (if (at-words? t)
           (let ([i (op-on op-i32.shl p (instr-with op-i32.const 2))])
-            (set! (instr.type i) t)
+            (set! (instr.type i) instr-word-index)
             i)
           p))))
 
@@ -3846,7 +3841,7 @@
         ;; of a buffer's thing by a count: the count's bytes, and the
         ;; buffer's address in the offset
         (let ([base (offset-base (sure at) m (instr.a i))]
-              [far (node.part-offset (sure at))])
+              [far (part-offset (sure at))])
           (set! at
                 (if (and m (memdef.gpu m)
                          (at-type? (node.type (sure at))))
@@ -4253,15 +4248,15 @@
           [gives (field-given f (node.type at) (field.gives f) 0)]
           ;; how far into the outermost record of a record in a record:
           ;; a field of it is one load or store, by that one's address
-          [offset (+ (node.part-offset at) (i64-u (field.offset f)))]
-          [base (node.part-base at)])
+          [base (node.part-base at)]
+          [offset (+ (if base (part-offset at) 0) (i64-u (field.offset f)))])
       ;; a field of a record that is known as the module is built is held
       ;; to the buffer that the record's place was made of, all its bytes
       (when (and (!= (field.load f) -1) (node.held at))
-        (let ([from (as-address at)])
-          (when (lit? from)
-            (within-held! who at (node.value from)
-                          (+ (node.value from) (i64-u (field.offset f))
+        (let ([(known from) (known-address at)])
+          (when known
+            (within-held! who at from
+                          (+ from (i64-u (field.offset f))
                              (i64 (shl 1 (instr-align (field.load f)))))
                           (node.type at)))))
       ;; by the outermost record's address, but not a record in a
@@ -4308,7 +4303,7 @@
            (when (and (layout-of (node.type made))
                       (or (= m none) (not (memdef.gpu (sure m)))))
              (set! (node.part-base made) (some-or base p))
-             (set! (node.part-offset made) offset))
+             (set! (part-offset made) offset))
            made)]
         [value
          (let ([v (ex value vars type)]
@@ -5803,7 +5798,7 @@
     (when (and (at-type? t) (= (at-memdef t) none))
       (when-some (base (offset-base v none 0))
         (let ([read (instr-with op-local.get (i64 local))]
-              [far (distance (node.part-offset v))])
+              [far (distance (part-offset v))])
           (return (borrower (op-on op-i32.add read far))
                   (set-of local base)))))
     (values local (set-of local (co v t "at")))))
@@ -5879,15 +5874,14 @@
   [next (@? label)]                     ; the block around it
   [key (@? form)]                       ; the form that names it, or
                                         ; none
-  [loop i32]                            ; whether a jump to it goes back
-                                        ; to its start
   [hint i32]                            ; the type that its place wants
   [type i32]                            ; what a jump to it carries:
                                         ; t-void, or a type; 0 while
                                         ; nothing jumps to it
   [vars (@? binding)]                   ; the variables where it begins
   [incoming (@? join)] [entry (@? fact)] [probe i32]
-  [jumped i32])                         ; whether a jump names it
+  [loop u8]                             ; jumps go back to its start
+  [jumped u8])                          ; whether a jump names it
 
 (var labels (@? label) none)            ; the innermost first
 
@@ -8729,7 +8723,7 @@
     (if (!= far 0)
         (let ([n (node-of type (op-on op-i32.add read (distance far)))])
           (set! (node.part-base n) read)
-          (set! (node.part-offset n) far)
+          (set! (part-offset n) far)
           n)
         (node-of type read))))
 
@@ -8988,9 +8982,9 @@
                   none)]
         [was-names any-names]
         [was-env any-env]
-        [locals ((@ i32) (mem-alloc c-who (max 4 (shl (fn.params f) 2))))]
-        [borrowed ((@ i32)
-                   (mem-alloc c-who (max 4 (shl (fn.params f) 2))))]
+        ;; The two parameter tables have the same lifetime.
+        [locals ((@ i32) (mem-alloc c-who (shl (max 1 params) 3)))]
+        [borrowed (+ locals params)]
         [inner (@? binding) none]
         [first (@? instr) none]
         [last (@? instr) none])

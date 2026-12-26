@@ -1997,3 +1997,17 @@ line 3: f: S3001: static-case needs a build-time constant
 line 3: f: S3001: static-br_if needs a build-time constant
   in (static-br_if out 42 k)
   in (block out (static-br_if out 42 k))
+> an empty repetition still needs dots
+line 4: f: the macro single: x took many, and wants ... after it
+  in (single)
+> splicing a nested row once leaves a repeated variable
+line 4: f: the macro flatten: x took many, and wants ... after it
+  in (flatten (1 2) (3))
+> a composite repetition requires equally long rows
+line 4: f: the macro pairs: the parts before a ... took different numbers
+  in (pairs (1 2) (3))
+> joining one name gives no other template name the caller's scope
+line 5: f: the macro names wrote late, which is no word of its own: if it means
+its user's, its template begins (user late)
+  in (+ joined late)
+  in (let ((a 1) (b 2) (c 3) (d 4) (joined 5)) (+ joined late))

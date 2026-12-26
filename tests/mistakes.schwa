@@ -3153,3 +3153,16 @@
 (func (f [k i32]) -> i32 (static-case k [(1) 42] [else 0]))
 ;;; a static jump cannot depend on a parameter
 (func (f [k i32]) -> i32 (block out (static-br_if out 42 k)))
+;;; an empty repetition still needs dots
+(macro (single x ...) x)
+(func (f) -> i32 (single))
+;;; splicing a nested row once leaves a repeated variable
+(macro (flatten (x ...) ...) (begin x ...))
+(func (f) -> i32 (flatten (1 2) (3)))
+;;; a composite repetition requires equally long rows
+(macro (pairs (x ...) (y ...)) (begin (+ x y) ...))
+(func (f) -> i32 (pairs (1 2) (3)))
+;;; joining one name gives no other template name the caller's scope
+(macro (names suffix)
+  (let ([a 1] [b 2] [c 3] [d 4] [jo<suffix> 5]) (+ joined late)))
+(func (f [late i32]) -> i32 (names ined))

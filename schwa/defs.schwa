@@ -38,7 +38,6 @@
    any-not-known
    ;; the compiler
    compiler-new! c-who c-atoms c-forms c-path str-type c-seq next-seq!
-   next-serial!
    c-exports export-entry c-loaded lib-loaded!
    session-def c-session-defs session-defs! same-def? rerun! c-rerun
    session-note!
@@ -158,7 +157,7 @@
 (func inline (def-ref? [t i32]) -> i32
   (and (>u t #x1ff) (!= (bit-and t 3) 0)))
 
-(func inline (ref-type? [t i32]) -> i32
+(func (ref-type? [t i32]) -> i32
   (or (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
            (<u t #x200))
       (def-ref? t)))
@@ -510,7 +509,7 @@
 (func inline (plain-type [t i32]) -> i32
   (if (counts? t) (at-word t) t))
 
-(func inline (value-type? [t i32]) -> i32
+(func (value-type? [t i32]) -> i32
   (or (and (>= t #x7b) (<= t #x7f))
       (lanes-type? t)
       (and (>= (bit-and t #xff) #x69) (<= (bit-and t #xff) #x73)
@@ -572,7 +571,7 @@
   (and (>u t #x1ff) (= (bit-and t 7) 0)))
 
 ;; Whether a form of a type leaves a value, or several.
-(func inline (valued? [t i32]) -> i32
+(func (valued? [t i32]) -> i32
   (or (value-type? t) (several? t)))
 
 ;; Whether two rows of n types are the same.
@@ -788,7 +787,6 @@
 (var c-forms (@? forms) none)           ; where forms are made
 (var c-path (@? str) none)              ; the file being read, a string
 (var c-seq i32 0)                       ; counts the definitions
-(var c-serial i32 0)                    ; counts the uses of macros
 (var c-loaded (@? (vec i32)) none)      ; the libraries in the order they
                                         ; finished loading, schwa's own
                                         ; macros aside: each after the
@@ -815,10 +813,6 @@
   (inc! c-seq)
   c-seq)
 
-(func (next-serial!) -> i32
-  (inc! c-serial)
-  c-serial)
-
 ;; Begins a compilation, in memory that an arena gives.
 (func (compiler-new! [who (@? arena)] [atoms (@ atoms)] [forms (@ forms)])
   (set! c-who who)
@@ -827,7 +821,6 @@
   (set! c-path none)
   (set! str-place 0)
   (set! c-seq 0)
-  (set! c-serial 0)
   (set! cur-fn none)
   (set! cur-line 0)
   (set! c-lib none)

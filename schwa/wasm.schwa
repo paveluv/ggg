@@ -22,7 +22,7 @@
   (export wasm-module wasm-new wasm-who
           wasm-type wasm-import wasm-func wasm-table wasm-memory wasm-tag
           wasm-global wasm-export wasm-elem wasm-data wasm-custom
-          instr instr-new row-add!
+          instr instr-new row-add! instr-word-index
           kind-func kind-table kind-memory kind-global kind-tag
           type-ref-null type-ref type-none type-is-ref? type-to
           ref-word))
@@ -205,14 +205,15 @@
 ;;; in its row, and none in it. `next` is the instruction after it in
 ;;; its row.
 
+;; The opcode is a table index. The signed hint is a lane type,
+;; zero, -1 for attention or instr-word-index for shader addressing.
+(const instr-word-index -2)
+
 (layout instr
-  [op i32] [next (@? instr)]
+  [op u16] [type i16] [next (@? instr)]
   [args (@? instr)] [body (@? instr)]
   [other i32] [count i32]
-  [a i64] [b i64]
-  [type i32])                           ; of a vector that it leaves, the
-                                        ; lanes that the compiler knows
-                                        ; it by: a type of schwa's, or 0
+  [a i64] [b i64])
 
 (func (instr-new [who (@? arena)] [op i32]) -> (@ instr)
   (let ([i (mem-new who instr)])

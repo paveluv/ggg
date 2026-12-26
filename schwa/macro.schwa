@@ -50,27 +50,23 @@
   [outer (@? expn)]                     ; the use whose template wrote
                                         ; this one, or none if the file
                                         ; did
-  [serial i32]
-  [idents (@? (map i32))]               ; the names its template wrote, a
-                                        ; map: atom -> identifier
-  [user (@? form)]                      ; the words its template says are
-                                        ; its user's, a list
-  [joined (vec i32)])                   ; the names that it joined from
-                                        ; parts, atoms
+  [user (@? form)]                      ; explicit use-site words
+  ;; Keep the first few distinct names in the use itself. A large
+  ;; template still has constant-time lookup in the overflow map.
+  [one (@? form-id)] [two (@? form-id)]
+  [three (@? form-id)] [four (@? form-id)]
+  [idents (@? (map i32))])
 
 ;; The use that wrote an identifier.
 (macro (expn-of id) ((@ expn) (form-expn id)))
 
 (func (expn-new [m (@ macro-def)] [head (@? form)]) -> (@ expn)
   (let ([e (mem-new c-who expn)])
+    (memory.fill e 0 (size-of expn))
     (set! (expn.macro e) (macro-def.atom m))
     (set! (expn.lib e) (macro-def.lib m))
     (set! (expn.outer e)
           (if (= (form-kind head) kind-ident) (expn-of head) none))
-    (set! (expn.serial e) (next-serial!))
-    (set! (expn.idents e) none)
-    (set! (expn.user e) none)
-    (vec-init! (expn.joined e) c-who (size-of i32))
     e))
 
 (func (macro-name [e (@ expn)]) -> (@ str)
@@ -84,9 +80,22 @@
     (set! (expn.lib e) (def.lib d))
     (form-ident (sure c-forms) (def.atom d) (i32 e))))
 
-;; Returns the identifier that a name is in a use of a macro: one for
-;; each name, so that two are the same if they are one address.
+;; Look up or install a name in the next fixed slot. Only after
+;; all four slots are occupied can the name be in the map.
+(macro (try-id slot e atom)
+  (if-some (id (slot e))
+    (then (when (= (form-id.atom id) atom) (return id)))
+    (else
+      (let ([id (form-ident (sure c-forms) atom (i32 e))])
+        (set! (slot e) id)
+        (return id)))))
+
+;; One identifier per atom and expansion, including use-site lookups.
 (func (expn-ident [e (@ expn)] [atom i32]) -> (@ form-id)
+  (try-id expn.one e atom)
+  (try-id expn.two e atom)
+  (try-id expn.three e atom)
+  (try-id expn.four e atom)
   (when (= (expn.idents e) none)
     (set! (expn.idents e) (map-of c-who i32)))
   (let ([id (map-get (sure (expn.idents e)) atom 0)])
@@ -111,20 +120,12 @@
 ;; A name that a template joined from parts is its user's where the
 ;; macro has none of that name; any other word must be said.
 (func (not-taken! [id (@? form)])
-  (let ([e (expn-of id)]
-        [joined (expn.joined e)]
-        [name (form-name (sure c-forms) id)])
-    (for (i 0 (vec-count joined))
-      (when (= (vec-i32 joined i) (form-atom id)) (return)))
-    (oops (string-of "the macro " (str (macro-name e)) " wrote " (str name)
-                     ", which is no word of its own: if it means its "
-                     "user's, its template begins (user " (str name) ")"))))
-
-(func (joined! [e (@ expn)] [atom i32])
-  (let ([joined (expn.joined e)])
-    (for (i 0 (vec-count joined))
-      (when (= (vec-i32 joined i) atom) (return)))
-    (vec-push-i32! joined atom)))
+  (unless (form-id.joined (sure-is form-id id))
+    (let ([name (form-name (sure c-forms) id)])
+      (oops (string-of "the macro " (str (macro-name (expn-of id)))
+                       " wrote " (str name)
+                       ", which is no word of its own: if it means its "
+                       "user's, its template begins (user " (str name) ")")))))
 
 ;; Whether a template says that a word is its user's.
 (func (user-word? [e (@ expn)] [word (@? form)]) -> i32
@@ -140,8 +141,8 @@
 ;; ..., a row of these, one for each part that the ... took.
 (layout took
   [what i32]
-  [many i32]
-  [count i32])
+  [count i32])                          ; -1 for a single form, 0 for
+                                        ; an empty repetition
 
 ;; A variable, a symbol, and what it took. The ones of a use are a list.
 (layout bound [next (@? bound)] [name (@? form)] [took took])
@@ -153,7 +154,7 @@
 
 (func (bind-var [binds (@? bound)] [name (@? form)]) -> (@ bound)
   (let ([b (mem-new c-who bound)])
-    (memory.fill b 0 (size-of bound))
+    (set! (took.count (bound.took b)) -1)
     (set! (bound.next b) binds)
     (set! (bound.name b) name)
     b))
@@ -246,9 +247,28 @@
   -> (@? bound)
   (let ([part (form-car p)]
         [rest (form-cdr (form-cdr p))]
-        [n (- (form-length form) (form-length rest))]
-        [vars (vec-of c-who i32)])
+        [n (- (form-length form) (form-length rest))])
     (unless (and (form-list? form) (>= n 0)) (return (no-fit)))
+    ;; A repeated variable matches each input directly. Charge the
+    ;; same row and element costs before allocating its one row.
+    (when (and (= (form-kind part) kind-symbol)
+               (not (one-of (form-atom part) w-_ w-...)))
+      (macro-work! (* 2 n))
+      (let ([rows (mem-new c-who took (max 1 n))]
+            [b (bind-var binds part)])
+        (for (i 0 n)
+          (let ([t (+ rows i)])
+            (set! (took.what t) (i32 (form-car form)))
+            (set! (took.count t) -1))
+          (set! form (form-cdr form)))
+        (set! (took.what (bound.took b)) (i32 rows))
+        (set! (took.count (bound.took b)) n)
+        (return (match rest form b))))
+    (match-rows part rest n form binds)))
+
+(func (match-rows [part (@? form)] [rest (@? form)] [n i32]
+                  [form (@? form)] [binds (@? bound)]) -> (@? bound)
+  (let ([vars (vec-of c-who i32)])
     (pattern-vars! part vars)
     ;; Pay for the rows before allocating. Check the product in i64.
     (let ([slots (* (i64 n) (+ (i64 (vec-count vars)) 1))])
@@ -272,7 +292,6 @@
         (set! binds (bind-var binds ((@? form) (vec-i32 vars k))))
         (let ([t (bound.took (sure binds))])
           (set! (took.what t) (i32 (+ rows (* k n))))
-          (set! (took.many t) 1)
           (set! (took.count t) n)))
       (match rest form binds))))
 
@@ -312,7 +331,7 @@
 (func (part-text! [b (@ bound)] [e (@ expn)])
   (let ([t (bound.took b)]
         [x (took-form t)])
-    (when (took.many t) (took-many e (bound.name b)))
+    (when (>= (took.count t) 0) (took-many e (bound.name b)))
     (case (form-kind x)
       [(kind-symbol kind-ident)
        (text-str! (sure joining) (form-name (sure c-forms) x))]
@@ -323,10 +342,17 @@
                         (str (form-name (sure c-forms) (bound.name b)))
                         " took is no part of a name"))])))
 
+;; Only names containing an opening angle can refer to parts.
+(func (has-parts? [s (@ str)]) -> i32
+  (for (i 0 (str-len s))
+    (when (= (str-byte s i) #\<) (return 1)))
+  0)
+
 ;; Writes a template's symbol or string to `joining` with what its
 ;; variables took in their places, <variable> by <variable>, and
 ;; returns whether it held any.
 (func (join-text! [s (@ str)] [binds (@? bound)] [e (@ expn)]) -> i32
+  (unless (has-parts? s) (return 0))
   (let ([n (str-len s)]
         [i 0]
         [from 0]
@@ -372,7 +398,7 @@
      (let ([b (find-bound binds t)])
        (cond
          [b
-          (when (took.many (bound.took (sure b))) (took-many e t))
+          (when (>= (took.count (bound.took b)) 0) (took-many e t))
           (took-form (bound.took (sure b)))]
          [(user-word? e t)
           (if (expn.outer e)
@@ -381,8 +407,9 @@
          [(join-text! (form-name (sure c-forms) t) binds e)
           (let ([atom (atom! (sure c-atoms) (text-start (sure joining))
                              (text-size (sure joining)))])
-            (joined! e atom)
-            (expn-ident e atom))]
+            (let ([id (expn-ident e atom)])
+              (set! (form-id.joined id) 1)
+              id))]
          [else (expn-ident e (form-atom t))]))]
     [(kind-string)
      (if (join-text! (form-str t) binds e)
@@ -411,7 +438,7 @@
 ;; Adds a variable to a vector if it took many, and is not there.
 (func (many-var! [b (@? bound)] [vars (@ (vec i32))])
   (when-some (b b)
-    (when (took.many (bound.took b))
+    (when (>= (took.count (bound.took b)) 0)
       (for (i 0 (vec-count vars))
         (when (= (vec-i32 vars i) (i32 b)) (return)))
       (vec-push-i32! vars (i32 b)))))
@@ -456,6 +483,19 @@
 (func (instantiate-each [t (@? form)] [binds (@? bound)] [e (@ expn)]
                         [first (@? form)] [last (@? form)])
   -> ((@? form) (@? form))
+  ;; For a single repeated name the row already holds the forms
+  ;; to splice. A composite name can mention other variables too.
+  (when (and (= (form-kind t) kind-symbol)
+             (not (has-parts? (form-name (sure c-forms) t))))
+    (when-some (b (find-bound binds t))
+      (let ([row (bound.took b)] [n (took.count row)])
+        (when (>= n 0)
+          (for (i 0 n)
+            (let ([v (+ (took-row row) i)])
+              (when (>= (took.count v) 0) (took-many e t))
+              (set! (values first last)
+                    (list-add first last (took-form v)))))
+          (return first last)))))
   (let ([vars (vec-of c-who i32)])
     (many-vars! t binds vars)
     (let ([count (vec-count vars)]

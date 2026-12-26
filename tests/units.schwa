@@ -2793,6 +2793,22 @@
   [(sum-rows) 0]
   [(sum-rows (n more ...) row ...) (+ n more ... (sum-rows row ...))])
 
+;; Match zero or more forms before a suffix and splice the same
+;; row twice. The order of effects distinguishes replay from sharing.
+(macro (repeat-before x ... tail)
+  (begin x ... x ... tail))
+
+;; The first and last names use different parts of the expansion's
+;; identifier table. Joined and literal spellings must name the same
+;; local, including when another macro requests it at its use site.
+(macro (read-late)
+  (user late)
+  late)
+
+(macro (many-names suffix x)
+  (let ([early 1] [two 2] [three 3] [four 4] [five 5] [la<suffix> 6])
+    (+ early two three four five late (read-late) x)))
+
 ;; Static choice stops expansion at the base of the recursion.
 (macro (count-down n)
   (static-if (> n 0)
@@ -2820,6 +2836,11 @@
     (while (> sum 10)
       (dec! sum))
     (check (= sum 10)))
+  (check (= (repeat-before 37) 37))
+  (let ([n 0])
+    (check (= (repeat-before (inc! n) (set! n (* 2 n)) n) 6)))
+  (let ([early 10] [late 20])
+    (check (= (many-names te (+ early late)) 57)))
   (check (= (sum-rows) 0))
   (check (= (sum-rows (1 2 3) (4) (5 6)) 21))
   (check (= (count-down 5) 5))

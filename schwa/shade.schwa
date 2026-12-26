@@ -1701,13 +1701,13 @@
 
 ;; Where an instruction that goes to memory was given a place of
 ;; things that are whole words, the expander made bytes of it for
-;; WebAssembly, by an instruction that has the place's type: returns
+;; WebAssembly, by an instruction marked as a word index: returns
 ;; that one, or 0. A shader's memory is words, and the place is what
 ;; says which: the bytes are never made here. A place of bytes, or one
 ;; that a byte of a word is read by, is the address that it was made.
 (func (indexed-by [i (@ instr)]) -> (@? instr)
   (let ([a (instr.args i)])
-    (if (and a (counts? (instr.type (sure a)))
+    (if (and a (= (instr.type a) instr-word-index)
              (one-of (instr.op (sure a)) op-i32.shl op-i32.mul)
              (= (instr-shape (instr.op i)) shape-memarg)
              (not (byte-op? (instr.op i)))
