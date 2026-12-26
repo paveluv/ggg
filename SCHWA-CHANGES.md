@@ -3,10 +3,136 @@
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
-explicit source selection (M3B), read-only queries (M3C) and the first
-checked memory kernel (M4 in progress). See the
+explicit source selection (M3B), read-only queries (M3C) and checked
+read-only slices (M4 in progress). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M4 continued. Subviews and indexed reads
+
+[The example](examples/slices.schwa) exercises `slice-sub`, `slice-at`
+and `slice-at?` in the same closed CPU subset as the prefix sum.
+The [guide](schwa-manual/language.md#subviews-and-indexed-reads) gives
+the surface rules. The host contract is unchanged.
+
+- [Schwa](schwa/checked.schwa) and [Chez](meta/checked.ss) now use
+  one rule for prefixes and subviews. Both evaluate the parent first,
+  then capture start and count in order. Each level checks start
+  against its own parent and count against the remaining length.
+  No wrapping end calculation can validate an out-of-bounds interval.
+  A valid empty suffix can be walked without creating an address.
+- The proof holds an offset in root elements and the subview's length.
+  The parent bound can establish an impossible access even when the
+  exact length is dynamic. A walk computes the exclusive end once
+  after the range checks, when the root bound proves the sum fits.
+- A required lookup checks at construction. An optional lookup
+  captures the operands and retains a predicate over those immutable
+  values. `if-some` uses that predicate directly. Only its successful
+  arm can read the new element. An unused optional result still
+  evaluates its operands. A known miss keeps the successful arm's
+  type check without forming an invalid address there.
+- The ordinary constant folder also handles closed integer arithmetic
+  in a checked operand. `S4001` diagnoses statically impossible required
+  ranges and indices. Mutable inputs get snapshots. A copied view,
+  element or optional result keeps its proof. Explicit `(@ i32)` and
+  `(@? i32)` local types require matching evidence.
+- [Queries](schwa-manual/tools.md#checking-a-prefix) distinguish
+  range traps from optional misses and show the root, captured start
+  expressions, length and index through aliases. Every dynamic lookup
+  currently checks its own view. Reusing bounds from an earlier source
+  test and asserting `no-checks` remain for the next M4 increment.
+
+### Verification
+
+[The slice tests](tests/checked-slices.mjs) compare whole modules from
+both compilers. They check all 4,096 valid indices, overflow attempts,
+an empty suffix, adjacent roots, order of effects and traps, optional
+misses, stale indices, typed copies and 30 rejections. An independent
+BigInt oracle checked 6,561 pairs of nested subviews, 70 valid.
+The [WAT control](tests/reference-slices.wat) and the checked example
+passed the same read and window tests.
+
+| Function | Schwa body | Hand WAT body | Difference |
+|---|---:|---:|---|
+| `get` | 20 | 20 | Byte-identical |
+| `get-or` | 22 | 22 | Byte-identical |
+| `sum-window` | 71 | 69 | One private index copy before entry |
+| Original prefix sum | 49 | 49 | Byte-identical |
+
+The window body has two range traps and no per-item guard or subview
+offset addition in the loop. Hand WAT reuses a dead parameter. Schwa
+takes two extra bytes for `local.tee` before entry. Keeping a private
+index protects later references to the original start. A general
+last-use analysis could recover those bytes. The current implementation
+keeps that difference visible in the regression test.
+
+- The prefix pilot compiler, Chez, both self-builds and the high-memory
+  build agreed. The suite passed 37 fixtures, 50 common programs and
+  13 self-host-only programs. All 400 meta checks, 142 units in both
+  modes, 22 expansion cases, cancellation and 60 read-only query
+  comparisons passed. The generated card exercised 117 examples and
+  366 numeric instructions.
+- Both compiler sessions agreed on 24 statements and 19 pieces.
+  Shrinking a root rebuilt its readers. Failed edits rolled back.
+  Checked terminal output was unchanged with a sweep after every
+  answer. Ordinary reloads, threads and long sessions passed too.
+- The memory-instrumented compiler passed both slice suites, layout
+  checks, 98 module comparisons, 603 diagnostics, 70 header cases
+  and 240 malformed inputs. Compared with `fa5f0bc`, all 13 benchmarks,
+  all 37 fixtures and 61 of 63 programs kept their bytes. Console
+  (+2,243) and desktop core (+2,097) include the compiler.
+
+### Compiler growth
+
+Against `fa5f0bc`, **schwac grew from 359,693 to 361,779 bytes**
+(+2,086, +0.58%). The REPL grew from 309,260 to 311,357 bytes and
+the tool backend from 368,866 to 371,108. Files under `meta/` and
+`schwa/` gained 346 lines and lost 114, a net **+232**.
+
+| Input | Median ms, old → new | Change | Repeat | Third | p95 ms, old → new |
+|---|---:|---:|---:|---:|---:|
+| Compiler | 147.88 → 148.97 | +0.74% | +0.77% | −0.74% | 159.58 → 157.64 |
+| Tailwind | 56.55 → 56.37 | −0.32% | −0.58% | 0.00% | 58.93 → 57.57 |
+| Tiny | 22.48 → 22.79 | +1.38% | −13.01% | −4.64% | 24.19 → 25.05 |
+
+[Compiler growth](tools/compiler-growth.mjs) alternated 61 pairs per
+run after three warmups, with fresh Node 26.14.0 processes pinned to
+CPU 3 of a Threadripper PRO 9965WX. Other cores ran tests during some
+samples. The tiny build varied widely. The second and third self-build
+medians were 151.05 → 152.22 and 158.03 → 156.86 ms. The 31-pair inline
+run kept both sizes, taking 59.94 → 59.82 ms nested and 24.56 → 24.55 ms
+wide. Chez bootstrap took 674.74 → 693.47 ms (+2.77%) over 15 alternating
+pairs. The warm session tests on CPU 4 took 10.65 → 10.80 and
+10.68 → 10.75 microseconds per edit over 101 batches of 50 after
+20 warmup batches.
+
+Since `acb3890`, the compiler has grown **16,599 bytes (+4.81%)**
+and **2,420 lines** under `meta/` and `schwa/`. Two 61-pair runs
+measured self-build changes of +7.46% and +7.51%, Tailwind +3.95%
+and +3.57%, and the tiny module −2.06% and −0.48%. There are **660
+bytes** left before the 5% size review threshold. Profile growth if
+the next step crosses that threshold or repeatedly exceeds 10% in
+median build time. Peak arena use, phase costs and agent repair rates
+remain unmeasured.
+
+### Runtime spot checks
+
+On CPU 4 the following times include 4,096 calls from JS per sample,
+each summing 4,096 elements. The window arguments were `(0, 4096)`.
+Numbers are median / p95 milliseconds over 32 rounds after four warmups
+with rotating order. The prefix rows use the `--time` option in
+[the prefix test](tests/checked-prefix.mjs). The window pair ran
+separately with the same inputs and
+protocol. These results only describe the two V8 tiers on this machine.
+
+| Function | Liftoff | Optimizing tier |
+|---|---:|---:|
+| Hand window | 8.229 / 8.853 | 3.296 / 3.696 |
+| Checked window | 8.243 / 8.727 | 3.297 / 4.687 |
+| Hand prefix | 9.749 / 12.720 | 3.289 / 3.545 |
+| Checked prefix | 9.778 / 12.630 | 3.288 / 3.936 |
+| Review guarded `for` | 9.016 / 9.238 | 3.299 / 3.611 |
+| Current guarded `for` | 9.140 / 9.230 | 3.292 / 3.826 |
 
 ## M4 started. One checked prefix sum
 
@@ -127,16 +253,12 @@ self-build median changes of +7.21% and +7.13%, Tailwind +3.00% and
 +3.87%, and the tiny module +1.42% and +0.15%. The review thresholds
 are +5% bytes and +10% median time. The size margin is 2,746 bytes.
 
-### Still open in M4
+### Open at the end of the prefix pilot
 
-The next step is `slice-sub` with two ordered, non-wrapping checks.
-`slice-at`, `slice-at?`, invalidation of arbitrary index
-facts and `no-checks` (`S4002`) remain. `S4001` currently covers literal
-counts beyond a known upper bound. Folded arithmetic can still trap
-at runtime. More than 200 separate prefix captures in one binding list
-hit an expansion depth limit. Writes require the later permissions work.
-A second engine and CPU, per-phase timing, peak arena use and agent
-repair rates remain unmeasured.
+At that point `S4001` covered literal prefix counts only. The subview
+increment above extends the diagnosis to closed integer expressions.
+More than 200 separate dynamic captures in one binding list still hit
+an expansion depth limit. Writes require the later permissions work.
 
 ## M3C. Read-only queries
 

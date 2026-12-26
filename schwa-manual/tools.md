@@ -143,6 +143,25 @@ the unit-step loop bound. Here the entry guard is `n <=u 4096` and the
 loop establishes `i <u n`. There are zero item guards. This layout gives
 `i32.load offset=16` and a 49-byte function body.
 
+For [subviews and indexed reads](language.md#subviews-and-indexed-reads)
+try the following queries.
+
+```sh
+./schwa-tool describe examples/slices.schwa slice-sub --jsonl
+./schwa-tool explain examples/slices.schwa --byte 91 --jsonl
+./schwa-tool explain examples/slices.schwa --byte 206 --jsonl
+./schwa-tool explain examples/slices.schwa --byte 369 --jsonl
+```
+
+Byte 91 selects a required read. Its `guards` entry says `trap` in
+`onFailure`. Byte 206 selects the successful optional read, whose
+miss yields `none`. Byte 369 shows both ordered subview guards and
+zero item guards. On the constructor itself (byte 300), `view` reports
+the root, captured length and starts relative to each parent. A lookup
+also records its index, optionality and known or dynamic outcome.
+The labels use the original expressions even when a local has since
+changed. The proof refers to the captured values.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The

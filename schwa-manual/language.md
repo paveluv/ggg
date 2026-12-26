@@ -51,14 +51,9 @@ in order. The sum wraps like `i32.add`. See
   once each. It traps unless `n <=u length`. A nested prefix must fit
   its immediate parent. The count stays fixed if the variable that
   supplied it changes. `(slice-len view)` gives that count in elements.
-- `(each (p view) body ...)` evaluates the view once. Only the loop
-  creates an element. `(^ p)` reads one `i32`. Copying a view or
-  element with `let` preserves its origin and bound. Both bindings are
-  immutable and local to the function. The loop index is private.
-- `S4000` reports a violation of the checked subset. `S4001` reports
-  a literal prefix count that cannot fit even the known upper bound.
-  Other count expressions can require a runtime check, including
-  arithmetic the ordinary compiler later folds.
+- `(each (p view) body ...)` evaluates the view once. Each iteration
+  supplies one read-only element. `(^ p)` reads its `i32` value.
+  The loop index is private. An empty view skips the body.
 
 The header must contain only `(checked)`. Functions take scalar
 parameters and return a scalar or no value. The scalar types are
@@ -67,8 +62,8 @@ parameters and return a scalar or no value. The scalar types are
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
 raw addresses and loads, stores, shared memory and the three-part
-`each`. Ordinary modules keep that walk. General subviews, indexed
-lookups and `no-checks` remain outside this pilot.
+`each`. Ordinary modules keep that walk. `no-checks` remains outside
+this pilot.
 
 **Host contract.** A successfully instantiated module uses unshared
 Wasm32 memory. The host can initialize the declared scalar buffers
@@ -77,6 +72,67 @@ access memory nor reenter the module. Under that contract a checked
 load stays inside its own initialized buffer or execution stops before
 the access. This guarantee covers CPU reads only. Programs can still
 trap, exhaust resources, loop forever or compute a wrong answer.
+
+### Subviews and indexed reads
+
+The [slice example](../examples/slices.schwa) defines these functions
+in a checked module with `(buffer words i32 4096)`.
+
+```scheme
+(func (get [i i32]) -> i32
+  (^ (slice-at words i)))
+
+(func (get-or [i i32] [fallback i32]) -> i32
+  (if-some (p (slice-at? words i))
+    (then (^ p))
+    (else fallback)))
+
+(func (sum-window [start i32] [count i32]) -> i32
+  (let ([part (slice-sub words start count)] [sum 0])
+    (each (p part) (inc! sum (^ p)))
+    sum))
+```
+
+Positions and counts are `i32` values in elements. Comparisons are
+unsigned. With `n` the length of `xs`, the operations behave as follows.
+
+| Form | Required conditions, in order | On a dynamic miss |
+|---|---|---|
+| `(slice-sub xs a k)` | `a <=u n`, then `k <=u n - a` | Trap |
+| `(slice-at xs i)` | `i <u n` | Trap |
+| `(slice-at? xs i)` | `i <u n` | Return `none` |
+
+A subview begins at position `a` of its immediate parent and contains
+`k` elements. Its own index zero names the parent's element `a` when
+`k` is positive. `(slice-sub words 4096 0)` is a valid empty suffix.
+Neither that suffix nor an adjacent buffer grants access to element
+4096 of `words`.
+
+Each operation evaluates its operands once from left to right, then
+checks its bounds. For `slice-sub` the count expression runs even if
+the captured start will fail the first check. A trap constructing the
+parent stops evaluation before the child's operands. A failed required
+lookup traps even if its result goes unused. An optional miss preserves
+all earlier effects and traps.
+
+A required lookup produces one read-only `(@ i32)`. An optional lookup
+produces `(@? i32)`. Only the success arm of `if-some` gets a new name
+for the proven element. A `let` can copy a view, an element or an
+optional result. An explicit place annotation must match the evidence.
+
+```scheme
+(let ([p (@ i32) (slice-at words i)] [q p])
+  (inc! i)
+  (^ q))                      ; reads the original position
+```
+
+All these bindings are immutable and cannot leave the function.
+`S4000` reports unsupported operations such as reading an unmatched
+optional result. `S4001` reports an impossible required range or index.
+The compiler uses literal and folded integer bounds and the maximum
+length available from the parent. A known optional miss selects the
+fallback. Both arms still have to type-check. Other expressions can
+require a runtime check.
 
 ## Libraries and modules
 
