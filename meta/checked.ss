@@ -37,10 +37,81 @@
 
 ;; Positions count elements from the declaration, never bytes.
 ;; A pending step evaluates its operands before testing the new bound.
-(define-record-type proof (fields root count bound offset index hit steps))
+(define-record-type proof (fields root count bound offset index hit steps key))
+
+;; Only checked-body issues these. Decide a guard when its code is
+;; expanded, in execution order, with the ordinary branch facts.
+(define-record-type checked-note (fields mode source code id key assert?))
+
+(record-writer (record-type-descriptor checked-note)
+  (lambda (x port write) (write (form->datum (checked-note-source x)) port)))
+
+(define (guard-cost note other)
+  (let ([x (checked-note-source note)])
+    (when other
+      (let origin ([p (caddr other)])
+        (if (watch? p) (origin (watch-left p))
+            (schwa-error "S4002: ~a requires a bounds check. Found ~a for \
+                          an independent view. Need ~a <u len(~a)"
+                         (short-form x) (short-form p)
+                         (short-form (checked-note-id note))
+                         (short-form (cadr x))))))
+    (schwa-error "S4002: no-checks: ~a ~a"
+                 (short-form x)
+                 (case (checked-note-mode note)
+                   [(call) "is an opaque call"]
+                   [(slice-at?) "requires a presence test"]
+                   [else "requires a bounds check"]))))
+
+(define (ex-checked-note note vars hint)
+  (let* ([x (checked-note-source note)] [code (checked-note-code note)]
+         [mode (checked-note-mode note)] [id (checked-note-id note)]
+         [key (checked-note-key note)] [b (and (id? id) (assq id vars))]
+         [known (and b (index-fact b key *facts*))]
+         [other (and b (assq b *facts*))]
+         [guard? (not (memq mode '(<u >=u)))])
+    (cond
+      [(eq? mode 'loop)
+       (for-each (lambda (name) (forget-index! (assq name vars))) id)
+       (ex code vars hint)]
+      [(eq? mode 'snapshot)
+       (when known
+         (set! *facts* (cons (list (assq code vars) (gensym)
+                                    (caddr known) key)
+                              *facts*)))
+       (make-node '(%seq) 'void)]
+      [(and guard? known)
+       (if (eq? mode 'slice-at?) (make-node 1 'lit) (make-node '(%seq) 'void))]
+      [else
+       (when (and guard? (checked-note-assert? note) (not *observed*))
+         (guard-cost note other))
+       (let ([n (ex code vars hint)])
+         (if b
+             (let* ([version (if other (cadr other) (gensym))]
+                    [yes (cons (list b version x key)
+                               (if known (remq known *facts*) *facts*))])
+               (case mode
+                 [(slice-at) (set! *facts* yes) n]
+                 [(>=u) (test-result n *facts* yes)]
+                 [else (test-result n yes *facts*)]))
+             n))])))
 
 (define (checked-body forms params)
   (define home (base-lib))
+  (define asserted? #f)
+  (define (note mode x code id key)
+    (make-checked-note mode x code id key asserted?))
+  (define (cost mode x code)
+    (if asserted? (note mode x code #f #f) code))
+  ;; A marker belongs to one each. Only a write reaching past the
+  ;; marker can change a scalar already in scope on loop entry.
+  (define loop-id (gensym))
+  (define (mark-writes! vars name)
+    (let loop ([v (car vars)] [rest (cdr vars)])
+      (unless (eq? (car v) name)
+        (when (and (eq? (car v) loop-id) (not (memq name (cdr v))))
+          (set-cdr! v (cons name (cdr v))))
+        (loop (car rest) (cdr rest)))))
   (define (private name)
     (set! *serial* (+ *serial* 1))
     (make-ident name (make-expn 'checked home #f *serial*
@@ -98,6 +169,8 @@
           [(and (integer? a) (integer? b)) (+ a b)]
           [else `(+ ,a ,b)]))
   (define (subview x vars sub?)
+    (define (guard a b)
+      (list `(if (>u ,a ,b) (then (unreachable)))))
     (unless (= (length x) (if sub? 4 3)) (outside))
     (let*-values ([(v) (view (cadr x) vars)]
                   [(a as) (if sub? (snap (caddr x) vars) (values 0 '()))]
@@ -109,19 +182,26 @@
                [shift? (not (eqv? a 0))]
                [check? (and shift? (not (and (integer? a) (integer? size))))]
                [limit (cond [check? `(- ,size ,a)] [shift? bound] [else size])]
-               [offset (proof-offset v)])
+               [offset (proof-offset v)]
+               [tests (append (if check? (guard a size) '())
+                              (if (and (integer? n)
+                                       (or (= n 0) (integer? limit)))
+                                  '() (guard n limit)))])
           (when (and (integer? n) (not (<= 0 n bound))) (impossible))
           (make-proof
            (proof-root v) n (if (integer? n) n bound)
            (if shift? (plus offset a) offset) #f #f
            (step v (append as ns)
-                 `(,@(if check? `((if (>u ,a ,size) (then (unreachable)))) '())
-                   ,@(if (and (integer? n) (or (= n 0) (integer? limit))) '()
-                         `((if (>u ,n ,limit) (then (unreachable))))))))))))
+                 (if (pair? tests)
+                     (cons (cost 'guard x (car tests)) (cdr tests))
+                     tests))
+           (gensym))))))
   (define (lookup-at x vars maybe?)
     (unless (= (length x) 3) (outside))
     (let*-values ([(v) (view (cadr x) vars)]
                   [(i bs) (snap (caddr x) vars)]
+                  [(id) (and (pair? bs) (id? (caddar bs)) (caddar bs))]
+                  [(key) (proof-key v)]
                   [(limit) (proof-count v)]
                   [(bound) (proof-bound v)]
                   [(miss?) (or (= bound 0)
@@ -131,20 +211,37 @@
                                               (integer? limit))))])
       (when (and miss? (not maybe?)) (impossible))
       (make-proof (proof-root v) limit bound (proof-offset v) i
-                  (and maybe? (cond [miss? 0] [test? `(<u ,i ,limit)] [else 1]))
-                  (step v bs (if (and test? (not maybe?))
-                                 `((if (>=u ,i ,limit) (then (unreachable))))
-                                 '())))))
+                  (and maybe? (cond [miss? 0]
+                                    [test? (list x id `(<u ,i ,limit))]
+                                    [else 1]))
+                  (step v bs
+                        (cond
+                          [(and test? (not maybe?))
+                           (let ([code `(if (>=u ,i ,limit)
+                                          (then (unreachable)))])
+                             (list (note 'slice-at x code id key)))]
+                          [(and test? id)
+                           (list (note 'snapshot x i id key))]
+                          [else '()]))
+                  key)))
   (define (element v i)
     (make-proof (proof-root v) (proof-count v) (proof-bound v)
-                (proof-offset v) i #f '()))
+                (proof-offset v) i #f '() (proof-key v)))
   (define (match-element x vars)
     (unless (and (memv (length x) '(3 4)) (list? (cadr x))
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (outside))
     (let ([v (value (cadadr x) vars)])
       (unless (and (proof? v) (proof-hit v)) (outside))
-      (let* ([hit (proof-hit v)]
+      ;; A saved optional has its own snapshot. Its source index
+      ;; could have changed or been shadowed before this match.
+      (let* ([test (proof-hit v)]
+             [hit (if (pair? test)
+                      (note 'slice-at? (car test) (caddr test)
+                            (if (pair? (proof-steps v)) (cadr test)
+                                (proof-index v))
+                            (proof-key v))
+                      test)]
              [p (element v (if (eqv? hit 0) 'none (proof-index v)))]
              [inner (cons (cons (caadr x) p) vars)]
              [yes (branch (caddr x) inner)]
@@ -161,18 +258,18 @@
            [limit (plus a count)]
            [end (if (and a (not (integer? limit))) (private 'end) limit)]
            [init (if a `(,i i32 ,a) `(,i ,(private 'i32)))]
-           [p (make-proof (proof-root v) count (proof-bound v) #f i #f '())]
-           [inner (cons (cons (caadr x) p) vars)]
+           [p (make-proof (proof-root v) count (proof-bound v) #f i #f '()
+                          (proof-key v))]
+           [writes (cons loop-id '())]
+           [inner (cons* (cons (caadr x) p) writes vars)]
            [bs (if (eq? end limit) (list init)
                    (list init `(,end i32 (+ ,i ,count))))]
-           [loop `(let ,bs
-                    (if ,count
-                      (then
-                        (loop ,more
-                          ,@(body (cddr x) inner)
-                          (br_if ,more
-                            (<u (local.tee ,i (+ ,i 1)) ,end))))))])
-      (car (capture v (list loop)))))
+           [turn `(loop ,more
+                    ,@(body (cddr x) inner)
+                    (br_if ,more (<u (local.tee ,i (+ ,i 1)) ,end)))]
+           [loop (if (null? (cdr writes)) turn
+                     (note 'loop x turn (cdr writes) #f))])
+      (car (capture v (list `(let ,bs (if ,count (then ,loop))))))))
   (define (read-one x vars)
     (unless (= (length x) 2) (outside))
     (let ([p (value (cadr x) vars)])
@@ -232,7 +329,7 @@
                            (make-proof (proof-root init) (proof-count init)
                                        (proof-bound init) (proof-offset init)
                                        (proof-index init)
-                                       (proof-hit init) '())])
+                                       (proof-hit init) '() (proof-key init))])
                       (wrap bs (capture init (go saved '())))))]
                [else
                 (go 'scalar (cons (if typed? (list name a init)
@@ -242,11 +339,24 @@
     (if (and (pair? x) (id? (car x)) (memq (id-name (car x)) '(then else)))
         (cons (car x) (body (cdr x) vars))
         (scalar x vars)))
+  ;; Only a direct comparison against the length of a named view
+  ;; certifies the current index. Neither operand can write it.
+  (define (comparison x vars op code)
+    (let* ([forward? (memq op '(<u >=u))]
+           [id (if forward? (cadr x) (caddr x))]
+           [len (if forward? (caddr x) (cadr x))])
+      (if (and (id? id) (pair? len) (named? (car len) 'slice-len)
+               (id? (cadr len)))
+          (note (if (memq op '(<u >u)) '<u '>=u) x code id
+                (proof-key (view (cadr len) vars)))
+          code)))
   (define (operation x vars)
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
         [(let) (cons 'begin (bindings x vars))]
+        [(no-checks)
+         (fluid-let ([asserted? #t]) (cons 'begin (body (cdr x) vars)))]
         [(if)
          (unless (pair? (cdr x)) (outside))
          (cons* 'if (scalar (cadr x) vars)
@@ -256,6 +366,7 @@
                       (let ([p (assq (cadr x) vars)])
                         (and p (eq? (cdr p) 'scalar))))
            (schwa-error "S4000: checked code permits only scalar locals here"))
+         (mark-writes! vars (cadr x))
          (cons* head (cadr x) (body (cddr x) vars))]
         [(slice-prefix slice-sub) (subview x vars (eq? head 'slice-sub))]
         [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
@@ -284,7 +395,12 @@
                                i32 i64 f32 f64 i64-u f32-u not and or
                                abs sqrt floor ceil trunc nearest))
                   (and (fn? d) (eq? (fn-lib d) home)))
-              (cons (car x) (body (cdr x) vars))]
+              (let ([code (cons (car x) (body (cdr x) vars))])
+                (cond
+                  [(fn? d) (cost 'call x code)]
+                  [(and (memq head '(<u >u <=u >=u)) (= (length x) 3))
+                   (comparison x vars head code)]
+                  [else code]))]
              [else (outside)]))])))
   (define (value x vars)
     (expansion-charge! 3 1)
@@ -296,7 +412,7 @@
            [(pair? d) (if (eq? (cdr d) 'scalar) x (cdr d))]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([n (quotient (hashtable-ref *data-sizes* d #f) 4)])
-              (make-proof d n n #f #f #f '()))]
+              (make-proof d n n #f #f #f '() d))]
            [else (outside)]))]
       [(pair? x)
        (fluid-let ([*cur-forms* (if (prelude-id? (car x)) *cur-forms*

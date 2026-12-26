@@ -60,7 +60,8 @@ assert.deepEqual(part.view.starts, ['start']);
 assert.deepEqual(part.guards.map(g => g.condition),
                  ['start <=u 4096', 'count <=u 4096 - start']);
 
-for (const name of ['checked', 'each', 'slice-prefix', 'slice-len', '^',
+for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
+                    'slice-len', '^',
                     'slice-sub', 'slice-at', 'slice-at?', 'if-some']) {
   const [d] = ask(0, 'describe', sum, name);
   assert.equal(d.checked, true);
@@ -123,7 +124,99 @@ try {
   writeFileSync(file, readFileSync(file, 'utf8').replace('b i32', 'b i64'));
   assert.equal(ask(1, 'check', file)[0].code, 'S4000');
 
+  // A user comparison justifies the load without an inserted guard.
+  const test = '(<u n (slice-len a))';
+  const load = '(^ (slice-at a n))';
+  source(`(no-checks (when ${test} (inc! s ${load})))`);
+  const hit = explain(file, load);
+  assert.equal(hit.access.itemGuards, 0);
+  assert.equal(hit.access.lookup.outcome, 'hit');
+  assert.deepEqual(hit.guards, []);
+  const proof = hit.facts.find(f => f.reused);
+  assert.equal(proof.condition, 'n <u 4');
+  assert.equal(proof.dynamic, false);
+  assert.equal(proof.origins[0].source, test);
+  assert.deepEqual(hit.access.explicitChecks, proof.origins);
+  const lookup = explain(file, '(slice-at a n)');
+  assert.deepEqual(lookup.facts.find(f => f.reused), proof);
+  assert.deepEqual(lookup.guards, []);
+  source(`(when ${test} (no-checks
+            (if-some (p (slice-at? a n)) (then (inc! s (^ p))))))`);
+  const optional = explain(file, '(^ p)');
+  assert.equal(optional.access.lookup.optional, true);
+  assert.equal(optional.access.itemGuards, 0);
+  assert.equal(optional.facts.find(f => f.reused).origins[0].source, test);
+  assert.deepEqual(optional.guards, []);
+
+  // Only a consumed predicate needs a test. A second match of the
+  // saved snapshot can reuse the first test even after a write.
+  source('(no-checks (let ([q (slice-at? a n)]) (inc! n)))');
+  const pending = explain(file, '(slice-at? a n)');
+  assert.equal(pending.view.lookup.outcome, 'deferred');
+  assert.deepEqual(pending.guards, []);
+  source(`(let ([q (slice-at? a n)])
+            (if-some (p q)
+              (then (inc! s (^ p)) (inc! n)
+                (no-checks (if-some (r q) (then (inc! s (^ r))))))))`);
+  assert.equal(explain(file, '(^ p)').access.itemGuards, 1);
+  const repeat = explain(file, '(^ r)');
+  assert.equal(repeat.access.itemGuards, 0);
+  assert.deepEqual(repeat.access.explicitChecks, []);
+  assert.equal(explain(file, '(slice-at? a n)').guards.length, 1);
+
+  // A previous checked access can itself be the proof.
+  source(`(let ([p (slice-at a n)]) (inc! s (+ (^ p) ${load})))`);
+  const later = explain(file, load);
+  assert.equal(later.access.itemGuards, 0);
+  const [prior] = later.facts.find(f => f.reused).origins;
+  assert.equal(prior.source, '(slice-at a n)');
+  assert.ok(prior.range[1] < later.range[0]);
+  assert.equal(explain(file, '(^ p)').access.itemGuards, 1);
+
+  // A join keeps both justifications. A write kills both.
+  const exit = `(unless ${test} (return 0))`;
+  const join = `(if n (then ${exit}) (else ${exit}))`;
+  source(`${join} (no-checks (inc! s ${load}))`);
+  const joined = explain(file, load).facts.find(f => f.reused);
+  assert.deepEqual(joined.origins.map(o => o.source), [test, test]);
+  assert.notDeepEqual(joined.origins[0].range, joined.origins[1].range);
+  source(`${join} (inc! n) (inc! s ${load})`);
+  const stale = explain(file, load);
+  assert.equal(stale.access.itemGuards, 1);
+  assert.equal(stale.facts.some(f => f.reused), false);
+
+  source(`(let ([xs (slice-prefix a 4)] [ys (slice-prefix b 2)])
+            (when (<u n (slice-len xs))
+              (no-checks (inc! s (^ (slice-at ys n))))))`);
+  const [bad] = ask(1, 'check', file);
+  assert.equal(bad.code, 'S4002');
+  assert.equal(readFileSync(file).subarray(...bad.range).toString(),
+               '(slice-at ys n)');
+  assert.equal(bad.required, 'n <u len(ys)');
+  const found = bad.related.find(r => r.source === '(<u n (slice-len xs))');
+  assert.match(found.reason, /independent/);
+  assert.equal(readFileSync(file).subarray(...found.range).toString(),
+               found.source);
+  assert.equal(bad.repairs.length, 2);
+  assert.match(bad.repairs[0].consequence, /skip/i);
+  assert.match(bad.repairs[1].consequence, /trap/i);
+  assert.deepEqual(bad.edits, []);
+
+  source(`(when ${test} (no-checks (inc! s (fetch b n))))`);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('(func (f',
+    '(macro (fetch v i) (^ (slice-at v i)))\n(func (f'));
+  const [expanded] = ask(1, 'check', file);
+  assert.equal(expanded.code, 'S4002');
+  assert.equal(expanded.required, 'n <u len(b)');
+  assert.equal(expanded.repairs.length, 2);
+  assert.deepEqual(expanded.edits, []);
+  assert.equal(readFileSync(file).subarray(...expanded.range).toString(),
+               '(fetch b n)');
+
   for (const [expr, code, blame = expr] of [
+    ['(no-checks (^ (slice-at a n)))', 'S4002', '(slice-at a n)'],
+    ['(no-checks (slice-len (slice-prefix a n)))', 'S4002',
+     '(slice-prefix a n)'],
     ['(slice-len (slice-prefix b 3))', 'S4001', '(slice-prefix b 3)'],
     ['(slice-len (slice-sub b 1 2))', 'S4001', '(slice-sub b 1 2)'],
     ['(^ (slice-at b (+ 1 1)))', 'S4001', '(slice-at b (+ 1 1))'],

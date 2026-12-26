@@ -45,7 +45,7 @@ const exampleContext = `(layout item [kind i32])
 (const tree ((@ item) leaves))`;
 const assignment = {
   mutations: 'Writes the destination.',
-  invalidation: 'Assigning a local ends its presence proof.',
+  invalidation: 'Assigning a local ends its presence and index proofs.',
   failure: 'A read-only target fails to build. A memory access can trap.',
 };
 const staticTest = {
@@ -196,11 +196,26 @@ const elements = name => [name, 'value', 'elements', 'i32'];
 const index = elements('index');
 const frozen = {
   ...checked,
-  invalidation: 'Reassigning an operand leaves the captured position fixed.',
+  invalidation: 'Writing the index ends its bounds proof for later lookups. ' +
+    'An element already captured keeps its position.',
 };
 add('checked', [], 'Select the checked subset for the module.',
   '(slice-len words)', 4, {
     ...checked, hostContract, failure: 'S4000 for an unsupported operation.',
+  });
+add('no-checks', [body],
+  'Run the body in order. Require no implicit guards and no opaque calls.',
+  `(let ([i 2])
+  (if (<u i (slice-len words))
+      (no-checks (+ 1 (^ (slice-at words i))))
+      0))`, 1, {
+    ...checked,
+    constraints: 'Checked code only. Explicit tests, traps and loop control ' +
+      'remain. The assertion never suppresses a guard.',
+    invalidation: 'An index proof applies to one view and the current ' +
+      'index value. Writing the index ends the proof.',
+    failure: 'S4002 if a compiler-inserted bounds, presence or validity ' +
+      'check remains in the body or a call is opaque.',
   });
 add('slice-prefix', [view, elements('n')],
   'Evaluate the view and then n once. Capture the first n elements.',
@@ -217,9 +232,11 @@ add('slice-sub', [view, elements('start'), elements('count')],
       'Impossible literals give S4001. A dynamic violation traps.',
   });
 add('slice-at', [view, index],
-  'Evaluate the view and index once in order. Require index <u length.',
+  'Evaluate the view and index once in order. Reuse a proven bound.',
   '(let ([p (slice-at words 2)] [q p]) (^ q))', 0, {
     ...frozen, returns: '(@ i32)',
+    constraints: 'Require index <u length for this view. An explicit test ' +
+      'such as (<u i (slice-len xs)) can establish the bound.',
     failure: 'An impossible literal gives S4001. A dynamic miss traps.',
   });
 add('slice-at?', [view, index],
@@ -235,7 +252,8 @@ add('if-some', [binding, ['element', 'value', 'address', '(@? i32)'], yes, no],
   '(let ([q (slice-at? words 1)]) (if-some (p q) (then (^ p)) (else 7)))',
   0, {
     ...checked, ...snapshot, signature: '(if-some (name element) yes [no])',
-    failure: 'On none, run only the else arm if supplied.',
+    failure: 'On none, run only the else arm if supplied. A dynamic ' +
+      'presence test in no-checks gives S4002.',
   });
 add('slice-len', [view], 'Evaluate once and return the captured element count.',
   '(slice-len words)', 4, { ...checked, returns: 'i32', unit: 'elements' });

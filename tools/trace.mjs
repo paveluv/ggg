@@ -4,7 +4,7 @@ export function trace(index, read, query) {
   const { location, syntax, forms, atLine, contains } = index;
   const stack = [], errors = [], matches = [];
   const binders = new Map(), scopes = new Map();
-  let root, reason, rule, replacement, edit;
+  let root, reason, rule, replacement, edit, other;
   const proofs = new Map(), functions = new Map(), order = new Map();
   const nodes = new Map(), instructions = new Map();
   const elements = new Map(), limits = new Map();
@@ -48,7 +48,7 @@ export function trace(index, read, query) {
   function context(form) {
     stack.length = 0;
     root = forms.get(form);
-    reason = rule = replacement = undefined;
+    reason = rule = replacement = other = undefined;
     last = active = blame = mismatch = undefined;
   }
   function diagnostic(at, text, path, line, form) {
@@ -70,7 +70,7 @@ export function trace(index, read, query) {
         location(atLine(file, line))
       : location(item);
     const code = rule ?? (mismatch ? 'S1001' : blame ? 'name' : 'compiler');
-    if (where && blame && !trace.length && replacement) {
+    if (code === 'name' && where && blame && !trace.length && replacement) {
       edit = { ...where, replacement };
     }
     if (at >= 0) kept++;
@@ -79,13 +79,14 @@ export function trace(index, read, query) {
       kind: 'diagnostic', severity: 'error', code,
       file: where?.file ?? file, line, range: where?.range ?? [0, 0],
       message, ...mismatch, related, expansion: trace, edits: [],
+      ...(code === 'S4002' && other && viewMismatch(related)),
     });
     context();
   }
 
   // A proof can be shared at a join or inherited by a loop. Traverse the
-  // graph only for the requested expression, visiting each node once.
-  function origins(id) {
+  // graph only for the requested expression or diagnostic.
+  function origins(id, explicit) {
     const seen = new Set(), todo = [id], result = [];
     while (todo.length) {
       const key = todo.pop();
@@ -93,9 +94,33 @@ export function trace(index, read, query) {
       seen.add(key);
       const proof = proofs.get(key);
       if (proof?.inputs) todo.push(...proof.inputs);
-      if (proof?.origin) result.push(syntax(proof.origin));
+      if (proof?.origin) {
+        const site = syntax(proof.origin);
+        result.push(site);
+        if (explicit && !limits.has(proof.test)) explicit.push(site);
+      }
     }
     return result;
+  }
+  function viewMismatch(related) {
+    for (const proof of origins(other.fact)) {
+      related.push({ ...proof, reason:
+        'This proof covers another view. The lengths are independent.' });
+    }
+    const { index, view, optional } = other;
+    return {
+      required: `${index} <u len(${view})`,
+      repairs: [
+        { action: 'Test both lengths before entering no-checks.',
+          consequence: 'Skip the pair if either element is missing.' },
+        { action: 'Keep the first test. Move the ' +
+                  (optional ? 'if-some' : 'lookup') +
+                  ' outside no-checks within that branch.',
+          consequence: optional
+            ? 'Take the missing case if the second element is absent.'
+            : 'Trap if the second element is missing.' },
+      ],
+    };
   }
   function attach(id, match) {
     if (id && match) instructions.set(id, match);
@@ -108,12 +133,33 @@ export function trace(index, read, query) {
     },
     rule(code) { rule = read(code); },
     rejected(id) { blame = forms.get(id) ?? occurrence(id); },
+    other(fact, index, view, optional) {
+      other = { fact, index: read(index), view: read(view), optional };
+    },
     guard(id, parent, op, name, capacity, limit, start, dynamic, miss) {
-      if (explaining) limits.set(id, {
-        id, parent: limits.get(parent), op: read(op), limit,
+      if (!explaining) return;
+      op = read(op);
+      limits.set(id, {
+        id, parent: limits.get(parent), op, limit,
+        ambiguous: limits.has(id),
+        pending: Boolean(dynamic) && op === 'slice-at?',
         root: { name: read(name), elements: capacity, elementBytes: 4 },
         start: Boolean(start), dynamic: Boolean(dynamic), miss: Boolean(miss),
       });
+    },
+    predicate(id, test) {
+      const source = limits.get(id);
+      if (source) limits.set(test, { ...source });
+    },
+    reuse(id, test, fact) {
+      // The element's cost belongs to the individual match. The
+      // constructor reports a test if any of its matches needs it.
+      const match = limits.get(test);
+      const source = limits.get(id);
+      if (!source || source.ambiguous) return;
+      const result = { proof: fact, dynamic: !fact, pending: false };
+      if (match) Object.assign(match, result);
+      if (!match || source.pending || !fact) Object.assign(source, result);
     },
     element(id, name, capacity, source, walk) {
       if (!explaining) return;
@@ -191,17 +237,17 @@ export function trace(index, read, query) {
       }
     },
     test(fact, test) {
-      if (explaining && test) {
+      if (test) {
         const origin = forms.get(test) ??
           (last?.id === test ? last.item : current());
-        proofs.set(fact, { origin });
+        proofs.set(fact, { test, origin });
       }
     },
     copy(fact, from) {
-      if (explaining) proofs.set(fact, { inputs: [from] });
+      proofs.set(fact, { inputs: [from] });
     },
     derived(fact, left, right) {
-      if (explaining) proofs.set(fact, { inputs: [left, right] });
+      proofs.set(fact, { inputs: [left, right] });
     },
     fact(id, binding, name) {
       const fact = { id, binding, name: read(name), origins: origins(id) };
@@ -253,7 +299,7 @@ export function trace(index, read, query) {
     const chain = [];
     for (let v = source; v; v = v.parent) chain.push(v);
     let count = String(root.elements);
-    const starts = [];
+    const starts = [], explicitChecks = [];
     let lookup;
     for (const v of chain.reverse()) {
       const { id, op, limit, start, dynamic, miss } = v;
@@ -264,7 +310,9 @@ export function trace(index, read, query) {
       const bound = limit < 0 ? `len(${from})` : String(limit);
       function check(condition, dynamic, onFailure = 'trap') {
         facts.push({ kind: 'bounds', condition, dynamic, used: true,
-                     origins: origin ? [origin] : [] });
+          ...(v.proof
+            ? { reused: true, origins: origins(v.proof, explicitChecks) }
+            : { origins: origin ? [origin] : [] }) });
         if (dynamic) guards.push({
           ...origin, kind: 'bounds', condition, onFailure,
         });
@@ -272,6 +320,10 @@ export function trace(index, read, query) {
       if (op === 'slice-at' || op === 'slice-at?') {
         const index = operand(2) ?? 'index';
         const optional = op === 'slice-at?';
+        if (v.pending) {
+          lookup = { index, optional, outcome: 'deferred' };
+          continue;
+        }
         lookup = { index, optional, outcome: miss ? 'none' :
           dynamic ? 'dynamic' : 'hit' };
         check(`${index} ${miss ? '>=u' : '<u'} ${bound}`, dynamic,
@@ -287,7 +339,7 @@ export function trace(index, read, query) {
         check(`${count} <=u ${bound}`, dynamic);
       }
     }
-    return { root, capturedLength: count, starts, lookup };
+    return { root, capturedLength: count, starts, lookup, explicitChecks };
   }
 
   function checkedAccess(match, facts, guards) {

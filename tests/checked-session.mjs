@@ -28,6 +28,8 @@ for (const flags of [[], ['--chez']]) {
   assert.match(text, /> \(one 2\)\n0\n> \(maybe 0\)\n0\n> \(maybe 1\)\n7/);
   assert.match(text, /> \(one 2\)\nit stopped: unreachable\n> \(one 1\)\n0/);
   assert.match(text, /one: S4001:/);
+  assert.match(text, /safe: S4002:/);
+  assert.match(text, /> \(safe 1\)\n0\n> \(safe 2\)\n-9/);
   assert.match(text, /> \(one 0\)\n0\n> \(maybe -1\)\n7/);
   assert.match(text, /> \(len 3\)\nit stopped: unreachable\n> \(len 2\)\n2/);
   const mix = repl('', [...flags, '(checked)', '(ggg base)'], 1);

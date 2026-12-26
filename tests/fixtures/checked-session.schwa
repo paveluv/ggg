@@ -23,3 +23,11 @@
 (len 3)
 (len 2)
 (import (ggg base))
+(func (safe [i i32]) -> i32
+  (if (<u i (slice-len words)) (no-checks (^ (slice-at words i))) -9))
+(safe 2)
+(func (safe [i i32]) -> i32
+  (if (<u i (slice-len words))
+      (then (inc! i) (no-checks (^ (slice-at words i)))) -9))
+(safe 1)
+(safe 2)

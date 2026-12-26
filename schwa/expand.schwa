@@ -544,12 +544,13 @@
     (set! (binding.said b) said)
     b))
 
-;;; Presence belongs to a version of a logical binding. Never key it by
-;;; a local number (which may be borrowed), spelling or memory address.
+;;; Presence and index bounds belong to a version of a binding. Never
+;;; key them by a borrowed local number, spelling or memory address.
 ;;; A branch saves a head pointer. Restoring it restores all versions
 ;;; and their tests together. The lists share unchanged suffixes.
 (layout fact
   [next (@? fact)] [id (@ binding)] [version i32] [test (@? form)]
+  [view i32]                          ; zero for presence or a write
   [why (@? proof)])                    ; none for a direct test
 
 ;; A join needs both paths. A loop needs the incoming proof and the
@@ -583,12 +584,13 @@
     (when (= (fact.id f) b) (return f)))
   none)
 
-(func (fact-new [b (@ binding)] [test (@? form)]) -> (@ fact)
+(func (fact-new [b (@ binding)] [test (@? form)] [view i32]) -> (@ fact)
   (let ([f (mem-new c-who fact)])
     (observing (see-test (i32 f) (i32 test)))
     (set! (fact.id f) b)
     (set! (fact.version f) (if test (i32 b) (i32 f)))
     (set! (fact.test f) test)
+    (set! (fact.view f) view)
     (set! (fact.why f) none)
     (set! (fact.next f) none)
     f))
@@ -602,20 +604,26 @@
                           (binding.depth vars))) (break))
       (set! facts (fact.next f)))))
 
-;; Keep one entry per changed binding in descending scope depth.
-;; A write starts a fresh version. Testing an existing one keeps it.
-(func (binding-facts [b (@ binding)] [test (@? form)]) -> (@ fact)
-  (let ([f (fact-new b test)]
+;; Descending by depth, then by captured view. A write supersedes
+;; every test of this binding. A new test preserves the version.
+(func (binding-facts [b (@ binding)] [test (@? form)] [view i32]) -> (@ fact)
+  (let ([f (fact-new b test view)]
         [head f]
         [last (@? fact) none]
         [rest facts])
     (while rest
       (let ([p (@ fact) rest])
-        (when (<= (binding.depth (fact.id p)) (binding.depth b))
-          (when (= (fact.id p) b)
-            (when test (set! (fact.version f) (fact.version p)))
-            (set! rest (fact.next p)))
-          (break))
+        (when (< (binding.depth (fact.id p)) (binding.depth b)) (break))
+        (when (= (fact.id p) b)
+          (unless test
+            (while (and rest (= (fact.id rest) b))
+              (set! rest (fact.next rest)))
+            (break))
+          (set! (fact.version f) (fact.version p))
+          (when (<=u (fact.view p) view)
+            (when (or (= (fact.view p) view) (not (fact.test p)))
+              (set! rest (fact.next p)))
+            (break)))
         (let ([copy (mem-new c-who fact)])
           (memory.copy copy p (size-of fact))
           (observing (see-copy (i32 copy) (i32 p)))
@@ -629,7 +637,7 @@
     head))
 
 (func (derived [x (@ fact)] [y (@? fact)]) -> (@ fact)
-  (let ([f (fact-new (fact.id x) (fact.test x))])
+  (let ([f (fact-new (fact.id x) (fact.test x) (fact.view x))])
     (observing (see-derived (i32 f) (i32 x) (i32 y)))
     (when (fact.test x)
       (let ([p (mem-new c-who proof)])
@@ -662,8 +670,13 @@
                    (str (name-of (binding.name b)))
                    ". Test it inside the loop")))
 
+(func (forget-bounds! [b (@ binding)])
+  (when (and facts (= (binding.type b) t-i32) (fact-of b facts))
+    (set! facts (binding-facts b none 0))))
+
 (func (assigned! [b (@ binding)])
   (observing (see-write (i32 b)))
+  (forget-bounds! b)
   (when (at-maybe? (binding.type b))
     (let ([ls labels])
       (while-some (l ls (label.next l))
@@ -673,7 +686,7 @@
             (when-some (p (fact.why f))
               (when-some (who (proof.used p)) (loop-write b who))
               (set! (proof.written p) 1))))))
-    (set! facts (binding-facts b none))))
+    (set! facts (binding-facts b none 0))))
 
 ;; Both reaching paths must prove presence. Two different versions
 ;; create a new version at the join. A common suffix is already valid.
@@ -682,9 +695,13 @@
     (while (and a b (!= a b))
       (let ([x (@ fact) a] [y (@ fact) b]
             [i (binding.depth (fact.id x))] [j (binding.depth (fact.id y))])
+        (when (= i j)
+          (set! i (fact.view x))
+          (set! j (fact.view y)))
         (when (>=u i j) (set! a (fact.next x)))
         (when (>=u j i) (set! b (fact.next y)))
-        (when (and (= (fact.id x) (fact.id y)) (fact.test x) (fact.test y))
+        (when (and (= i j) (= (fact.id x) (fact.id y))
+                   (fact.test x) (fact.test y))
           (let ([f (derived x y)])
             (if-some (last last)
               (then (set! (fact.next last) f))
@@ -718,7 +735,7 @@
 
 (func (test-paths [n (@ node)] [test (@? form)]) -> (@? edges)
   (when (and (node.source n) (at-maybe? (node.type n)))
-    (return (split (binding-facts (sure (node.source n)) test) facts)))
+    (return (split (binding-facts (sure (node.source n)) test 0) facts)))
   (node.paths n))
 
 (func (on-edge [e (@? edges)] [yes i32]) -> (@? fact)
@@ -9288,6 +9305,69 @@
         (set! any-binding was)
         (node-of (if result result t-void) call)))))
 
+(func (guard-cost [p (@ form-bound)] [other (@? fact)]) -> never
+  (let ([x (form-bound.site p)] [op (form-bound.op p)])
+    (observing
+      (see-rule "S4002") (see-rejected (i32 x))
+      (when other
+        (see-other (i32 other) (short-form (form-bound.index p))
+                   (short-form (form-car (form-cdr x))) (= op w-slice-at?))))
+    (when other
+      (oops (string-of "S4002: " (str (short-form x))
+                       " requires a bounds check. Found "
+                       (str (short-form (fact.test other)))
+                       " for an independent view. Need "
+                       (str (short-form (form-bound.index p))) " <u len("
+                       (str (short-form (form-car (form-cdr x)))) ")")))
+    (oops (string-of "S4002: no-checks: " (str (short-form x))
+                     (str (case op
+                            [(w-call) " is an opaque call"]
+                            [(w-slice-at?) " requires a presence test"]
+                            [else " requires a bounds check"]))))))
+
+;; Only a pure comparison or a successful check establishes a bound.
+;; Cost assertions inspect the same decision as ordinary compilation.
+(func (ex-bound [p (@ form-bound)] [vars (@? binding)] [hint i32])
+  -> (@ node)
+  (let ([op (form-bound.op p)] [id (form-bound.index p)]
+        [view (form-bound.view p)] [x (form-bound.site p)]
+        [code (form-bound.code p)])
+    (when (= op w-loop)
+      (while id
+        (when-some (b (find-var vars (form-car id))) (forget-bounds! b))
+        (set! id (form-cdr id)))
+      (return (ex code vars hint)))
+    (let ([b (if id (find-var vars id) none)]
+          [other (@? fact) none])
+      (unless (one-of op w-<u w->=u)
+        (when b
+          (let ([pending facts])
+            (while-some (f pending (fact.next f))
+              (when (and (= (fact.id f) b) (fact.test f))
+                (when (= (fact.view f) view)
+                  (when (= op w-let)
+                    (let ([to (sure (find-var vars code))])
+                      (set! facts (binding-facts to (fact.test f) view))
+                      (observing (see-copy (i32 (fact-of to facts)) (i32 f))))
+                    (return (node-new t-void none none)))
+                  (observing (see-reuse (i32 x) (i32 p) (i32 f)))
+                  (return (if (= op w-slice-at?) (node-whole 1)
+                              (node-new t-void none none))))
+                (set! other f)))))
+        (when (= op w-let) (return (node-new t-void none none)))
+        (observing
+          (when (= op w-slice-at?) (see-reuse (i32 x) (i32 p) 0)))
+        (when (and (form-bound.asserted p) (not erasing))
+          (guard-cost p other)))
+      (let ([n (ex code vars hint)])
+        (when b
+          (let ([yes (binding-facts b x view)])
+            (case op
+              [(w-slice-at) (set! facts yes)]
+              [(w->=u) (return (with-paths n (split facts yes)))]
+              [else (return (with-paths n (split yes facts)))])))
+        n))))
+
 ;; A form that begins with a name, or with a type. A macro's use is what
 ;; it stands for, and is expanded here: a macro in a macro in a macro
 ;; has this function's few variables on the stack for each, and not the
@@ -9577,7 +9657,7 @@
     (when (see-enter? (i32 form) (i32 cur-fn) erasing)
       (let ([here facts])
         (while-some (f here (fact.next f))
-          (when (fact.test f)
+          (when (and (fact.test f) (= (fact.view f) 0))
             (let ([b (fact.id f)])
               (see-fact (i32 f) (i32 b) (name-of (binding.name b)))))))))
   (trace-result result
@@ -9590,6 +9670,7 @@
                    (lit? result) (node.whole result) (node.value result)
                    (i32 (node.first result)) (i32 (node.last result)))))
   (case (form-kind form)
+    [(kind-bound) (ex-bound (sure-is form-bound form) vars hint)]
     [(kind-int) (node-whole (form-int-value form))]
     [(kind-float) (node-float (form-float-value form))]
     [(kind-string)

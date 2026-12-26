@@ -2428,9 +2428,9 @@
      (hashtable-set! *special* 'name (lambda (form vars hint) body ...))]))
 
 ;; A fact uses the resolved binder, not the WAT name two independent
-;; variables may borrow. Each entry is (id version origin). A write
-;; replaces its version and removes the proof. Lists are persistent,
-;; so restoring an alternative's entry state takes one set!.
+;; variables may borrow. Facts are (id version origin) for presence
+;; or (id version origin view) for an index. A write kills every fact
+;; of that binding. Restoring an alternative takes one set!.
 (define *facts* '())
 (define *loop-entries* '())               ; provisional facts, innermost first
 (define *exits* '())                      ; label -> reaching facts or #f
@@ -2445,6 +2445,15 @@
     (cons (list b version origin)
           (if prior (remq prior *facts*) *facts*))))
 
+(define (index-fact b view facts)
+  (find (lambda (f)
+          (and (eq? (car f) b) (pair? (cdddr f)) (eq? (cadddr f) view)))
+        facts))
+
+(define (forget-index! b)
+  (when (and (pair? *facts*) (assq b *facts*))
+    (set! *facts* (remp (lambda (f) (eq? (car f) b)) *facts*))))
+
 ;; An entry proof is provisional until the entire loop has expanded.
 ;; A branch can already have carried it out when a later write to that
 ;; binding invalidates it. Keep the same watch on every such edge.
@@ -2453,7 +2462,7 @@
 
 (define (loop-entry f)
   (if (caddr f)
-      (list (car f) (cadr f) (make-watch (caddr f) #f #f #f))
+      (cons* (car f) (cadr f) (make-watch (caddr f) #f #f #f) (cdddr f))
       f))
 
 (define (loop-write-error who b)
@@ -2472,6 +2481,7 @@
     (rely-on! (watch-right proof) who b)))
 
 (define (wrote! b)
+  (when (eq? (cddr b) 'i32) (forget-index! b))
   (when (nullable-local? b)
     (for-each
      (lambda (entry)
@@ -2491,13 +2501,17 @@
     [else
      (fold-left
       (lambda (out x)
-        (let ([y (assq (car x) b)])
+        (let ([y (if (pair? (cdddr x))
+                     (index-fact (car x) (cadddr x) b)
+                     (assq (car x) b))])
           (cond
             [(eq? x y) (cons x out)]
             [(and y (caddr x) (caddr y))
-             (cons (list (car x)
-                         (if (eq? (cadr x) (cadr y)) (cadr x) (gensym))
-                         (make-watch (caddr x) (caddr y) #f #f)) out)]
+             (cons (cons* (car x)
+                          (if (eq? (cadr x) (cadr y)) (cadr x) (gensym))
+                          (make-watch (caddr x) (caddr y) #f #f)
+                          (cdddr x))
+                   out)]
             [else out])))
       '() a)]))
 
@@ -2609,6 +2623,7 @@
                                  *cur-forms*
                                  (cons form *cur-forms*))])
        (ex-pair form vars hint))]
+    [(checked-note? form) (ex-checked-note form vars hint)]
     [else (schwa-error "~s is not a form" form)]))
 
 ;; Remember a direct read by the binding it resolved to. A macro or a

@@ -60,7 +60,8 @@
 (layout evidence
   [root (@ konst)] [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
-  [source (@? form)] [walk (@? form)])
+  [source (@? form)] [walk (@? form)]
+  [view i32] [subject (@? form)])
 
 (func (copy-proof [v (@ evidence)]) -> (@ evidence)
   (let ([p (mem-new c-who evidence)])
@@ -68,7 +69,8 @@
     p))
 
 (layout local
-  [name (@? form)] [proof (@? evidence)] [outer (@? local)])
+  [name (@? form)] [proof (@? evidence)] [outer (@? local)]
+  [asserted i32] [writes (@? form)])
 
 (func (remember [vars (@? local)] [name (@? form)] [proof (@? evidence)])
   -> (@ local)
@@ -76,6 +78,8 @@
     (set! (local.name b) name)
     (set! (local.proof b) proof)
     (set! (local.outer b) vars)
+    (set! (local.asserted b) (and vars (local.asserted vars)))
+    (set! (local.writes b) none)
     b))
 
 (func (find [vars (@? local)] [name (@? form)]) -> (@? local)
@@ -95,6 +99,28 @@
 (macro row
   [(row) none]
   [(row x xs ...) (pair x (row xs ...))])
+
+;; The facts themselves live in the ordinary expander. Mark the
+;; operation that would emit a guard, including a deferred match.
+(func (note [vars (@? local)] [op i32] [x (@? form)] [code (@? form)]
+            [index (@? form)] [view i32]) -> (@ form)
+  (let ([p (mem-new c-who form-bound)])
+    (set! (form-bound.kind p) kind-bound)
+    (set! (form-bound.op p) op)
+    (set! (form-bound.site p) x)
+    (set! (form-bound.code p) code)
+    (set! (form-bound.asserted p) (and vars (local.asserted vars)))
+    (set! (form-bound.index p) index)
+    (set! (form-bound.view p) view)
+    p))
+
+;; Anonymous scopes mark loop heads. Record writes on every enclosing
+;; loop up to the actual binder, even through a macro or nested walk.
+(func (written! [vars (@? local)] [b (@ local)])
+  (while-some (v vars (local.outer v))
+    (when (= v b) (return))
+    (unless (local.name v)
+      (set! (local.writes v) (pair (local.name b) (local.writes v))))))
 
 (func (scalar [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([(code proof) (value x vars)])
@@ -218,6 +244,10 @@
         (set! tests (guard w->u n limit none)))
       (observe-range x v check (!= tests none) 0)
       (when check (set! tests (guard w->u a (evidence.count v) tests)))
+      (when (and tests vars (local.asserted vars))
+        (set! tests (pair (note vars w-slice-sub x (first tests) none 0)
+                          (rest tests))))
+      (set! (evidence.view p) (i32 p))
       (set! (evidence.count p) n)
       (set! (evidence.bound p) bound)
       (step! p x bindings tests)
@@ -236,12 +266,22 @@
         [test (not (or miss (and (literal? i) (literal? limit))))]
         [tests (@? form) none])
     (set! (evidence.index p) i)
+    (when (and bs (form-id? (third (first bs))))
+      (set! (evidence.subject p) (third (first bs))))
     (cond
       [maybe
        (set! (evidence.hit p) (if test (row (sym w-<u) i limit)
-                                  (number (not miss))))]
+                                  (number (not miss))))
+       ;; Transfer any existing bound to the private index snapshot.
+       ;; Future writes to the source cannot change that index.
+       (when (and test (evidence.subject p))
+         (set! tests (row (note vars w-let x i (evidence.subject p)
+                                (evidence.view p)))))]
       [miss (impossible x)]
-      [test (set! tests (guard w->=u i limit none))])
+      [test
+       (let ([code (first (guard w->=u i limit none))])
+         (set! tests (row (note vars w-slice-at x code (evidence.subject p)
+                                (evidence.view p)))))])
     (observe-range x v 0 test miss)
     (step! p x bs tests)
     p))
@@ -333,7 +373,8 @@
     (set! (evidence.index p) i)
     (set! (evidence.walk p) source)
     (set! (evidence.steps p) none)
-    (let ([vars (remember vars (first head) p)]
+    (let ([scope (remember vars none none)]
+          [vars (remember scope (first head) p)]
           [forms (body (after x) vars 0)]
           [add (row (sym w-+) i (form-int (sure c-forms) 1))]
           [next (row (sym w-local.tee) i add)]
@@ -345,7 +386,10 @@
             (form-set-cdr! end (row again)))
           (set! forms (row again)))
       (let ([looping (pair (sym w-loop) (pair more forms))]
-            [start (row (sym w-if) count (row (sym w-then) looping))])
+            [writes (local.writes scope)]
+            [code (if writes (note vars w-loop source looping writes 0)
+                      looping)]
+            [start (row (sym w-if) count (row (sym w-then) code))])
         (capture v (row (sym w-let) init start))))))
 
 (func (read-one [x (@? form)] [vars (@? local)]) -> (@ form)
@@ -381,12 +425,39 @@
           [yes (remember vars (first head) p)])
       (set! (evidence.hit p) none)
       (set! (evidence.steps p) none)
+      ;; A saved optional tests its snapshot, which need no longer
+      ;; be the current version of the source variable.
+      (unless (literal? hit)
+        (set! hit (note vars w-slice-at? (evidence.source v) hit
+                        (if (evidence.steps v) (evidence.subject v)
+                            (if (form-id? (evidence.index v))
+                                (evidence.index v) none))
+                        (evidence.view v)))
+        (observing
+          ;; Two matches of the same snapshot can have different costs.
+          (see-predicate (i32 (evidence.source v)) (i32 hit))
+          (set! (evidence.source p) hit)))
       (when (and (literal? hit) (= (form-int-value hit) 0))
         (set! (evidence.index p) (sym w-none)))
       (let ([then (body (row (third x)) yes 1)]
             [arms (rest (after x))])
         (form-set-cdr! then (body arms vars 1))
         (capture v (pair (sym w-if) (pair hit then)))))))
+
+;; Only a named view has a stable, effect-free length here. A fresh
+;; constructor on the right could even have assigned the left operand.
+(func (comparison [vars (@? local)] [x (@? form)] [op i32] [code (@ form)])
+  -> (@ form)
+  (when (and (one-of op w-<u w->=u w->u w-<=u) (= (form-length x) 3))
+    (let ([forward (one-of op w-<u w->=u)]
+          [id (if forward (second x) (third x))]
+          [len (if forward (third x) (second x))])
+      (when (and (form-id? id) (at-head len w-slice-len)
+                 (form-id? (second len)))
+        (let ([v (view (second len) vars)])
+          (return (note vars (if (one-of op w-<u w->u) w-<u w->=u)
+                        x code id (evidence.view v)))))))
+  code)
 
 ;; The ordinary resolver will recheck signatures and scalar types.
 ;; Record dependencies here too, including uses erased by this pass.
@@ -403,6 +474,10 @@
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
     (case op
       [(w-let) (values (bindings x vars) none)]
+      [(w-no-checks)
+       (let ([scope (remember vars (private "assertion") none)])
+         (set! (local.asserted scope) 1)
+         (values (pair (sym w-begin) (body args scope 0)) none))]
       [(w-if)
        (unless args (outside x))
        (values (pair head (pair (scalar (first args) vars)
@@ -411,7 +486,8 @@
        (let ([b (if args (find vars (first args)) none)])
          (unless (and b (not (local.proof (sure b))))
            (observing (see-rule "S4000") (see-rejected (i32 x)))
-           (oops "S4000: checked code permits only scalar locals here")))
+           (oops "S4000: checked code permits only scalar locals here"))
+         (written! vars (sure b)))
        (values (pair head (pair (first args) (body (rest args) vars 0))) none)]
       [(w-slice-prefix w-slice-sub)
        (values none (subview x vars (= op w-slice-sub)))]
@@ -442,7 +518,11 @@
                              w-i64-u w-f32-u)
                      (and (is? fn d) (= (def.lib (sure d)) (base-lib))))
            (outside x))
-         (values (pair head (body args vars 0)) none))])))
+         (let ([code (pair head (body args vars 0))])
+           (values (if (and (is? fn d) vars (local.asserted vars))
+                       (note vars w-call x code none 0)
+                       (comparison vars x op code))
+                   none)))])))
 
 (func (value [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (expression-work!)
@@ -458,6 +538,7 @@
              [v (mem-new c-who evidence)])
          (memory.fill v 0 (size-of evidence))
          (set! (evidence.root v) k)
+         (set! (evidence.view v) (i32 k))
          (set! (evidence.count v) (form-int (sure c-forms) (i64 n)))
          (set! (evidence.bound v) n)
          (values none v)))]

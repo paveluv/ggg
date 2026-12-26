@@ -356,6 +356,7 @@ node tests/language-card.mjs
 node tests/layout-overflow.mjs
 node tests/checked-prefix.mjs
 node tests/checked-slices.mjs
+node tests/checked-cost.mjs
 node tests/checked-tool.mjs
 node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs

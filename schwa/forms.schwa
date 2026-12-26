@@ -39,7 +39,7 @@
           (schwa float))
   (export forms forms-new forms-who forms-atoms
           kind-nil kind-symbol kind-int kind-float kind-string kind-pair
-          kind-ident
+          kind-ident kind-bound form-bound
           form form-whole form-flo form-text form-pair form-sym form-id
           form-kind form-id?
           form-symbol form-symbol-named form-int form-float form-string
@@ -52,7 +52,7 @@
 
 (consts 0
   kind-nil kind-symbol kind-int kind-float kind-string kind-pair
-  kind-ident)
+  kind-ident kind-bound)
 
 ;;; ---------------------------------------------------------------- records
 
@@ -88,9 +88,16 @@
 ;; a use, so that two are the same name if they are one address.
 (layout form-id (sub form-sym) [expn i32])
 
+;; Only the checked pass constructs these. The ordinary expander
+;; discharges the obligation in evaluation order, at the site of code.
+(layout form-bound (sub form)
+  [op i32] [site (@? form)] [code (@? form)] [asserted i32]
+  [index (@? form)] [view i32])
+
 (sum-layout (form f) (form.kind f)
   [kind-symbol form-sym] [kind-int form-whole] [kind-float form-flo]
-  [kind-string form-text] [kind-pair form-pair] [kind-ident form-id])
+  [kind-string form-text] [kind-pair form-pair] [kind-ident form-id]
+  [kind-bound form-bound])
 
 (layout forms
   [who (@? arena)]                      ; who gives the forms' memory
@@ -263,6 +270,7 @@
 ;; Writes form f to a text.
 (func (form-dump! [fs (@ forms)] [out (@ (vec u8))] [f (@? form)])
   (case-is f
+    [(b form-bound) (form-dump! fs out (form-bound.site b))]
     [(_ form-sym form-id) (text-str! out (form-name fs f))]
     [(n form-whole) (text-int! out (form-int-value n))]
     ;; a float's bits, and the float as it is written
@@ -307,6 +315,7 @@
 ;; a truth as they were written.
 (func (form-write! [fs (@ forms)] [out (@ (vec u8))] [f (@? form)])
   (case-is f
+    [(b form-bound) (form-write! fs out (form-bound.site b))]
     [(_ form-sym form-id) (text-str! out (form-name fs f))]
     [(n form-whole)
      (case (form-whole.written n)

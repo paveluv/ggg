@@ -146,10 +146,20 @@ A view retains its bounds even if the original locals change. For a
 subview, check \`start <=u length\` before \`count <=u length - start\`.
 An empty suffix at the end is valid.
 
-A required lookup checks \`index <u length\` before computing an address.
+A required lookup needs \`index <u length\` before computing an address.
 An impossible literal gives \`S4001\`. A dynamic miss traps. An optional
 lookup returns \`none\` on any miss. Use \`if-some\` to bind the element
 before a read. Earlier traps in the operands still stop the call.
+
+A successful \`(<u i (slice-len xs))\` test can prove a later read at
+\`i\` in \`xs\`. Writing \`i\` ends that proof. A different view needs its
+own bound. An element already captured keeps its original position.
+
+\`no-checks\` reports \`S4002\` if the body still needs an implicit guard
+or contains an opaque call. The assertion never removes a check.
+Matching an optional lookup inside the body can require a guard even
+if the lookup was bound earlier. Explicit tests, traps and loop
+control remain.
 
 These function bodies use a zeroed buffer in a checked module.
 
@@ -158,7 +168,7 @@ ${checkedDescription('each').exampleContext}
 
 ${examples(checkedDescription, ['slice-prefix', 'slice-sub', 'slice-len',
                                'slice-at', 'slice-at?', 'if-some', 'each',
-                               '^'])}
+                               '^', 'no-checks'])}
 \`\`\`
 
 ${hostContract.replace('. ', '.\n')}
