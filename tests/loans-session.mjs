@@ -21,6 +21,19 @@ const lines = [
   '(fill (slice-prefix words 2) 9)',
   '(^ (slice-at words 0))',
   '(^ (slice-at words 2))',
+  '(func (vec-count [x i32]) -> i32 x)',
+  '(macro (vec-clear! v) (nop))',
+  '(func (roundtrip [i i32]) -> i32 (with-frame (r) ' +
+    '(let ([v (vec-of r i32)] [a v] [sum 0]) ' +
+    '(vec-append-one! v 12) (vec-append-one! v 14) ' +
+    '(with-view (xs v) ' +
+    '(each (p xs) (when (= (^ p) 12) (continue)) ' +
+    '(inc! sum (^ p)) (break)) ' +
+    '(when (<u i (vec-count a)) ' +
+    '(inc! sum (no-checks (^ (slice-at xs i)))))) ' +
+    '(vec-clear! v) (+ sum (vec-count v)))))',
+  '(roundtrip 0)',
+  '(roundtrip 2)',
 ];
 
 for (const flags of [[], ['--chez']]) {
@@ -33,7 +46,8 @@ for (const flags of [[], ['--chez']]) {
   assert.match(log, /then caller no longer builds:\ncaller: S6001/);
   assert.match(log, /S6001: competing access/);
   assert.equal(log.match(/S6001/g)?.length, 2, log);
-  assert.deepEqual(log.match(/^\d+$/gm), ['7', '7', '7', '4', '8', '9', '7'],
-                   log);
+  assert.equal(log.match(/S4000: reserved checked operation/g)?.length, 2, log);
+  assert.deepEqual(log.match(/^\d+$/gm),
+                   ['7', '7', '7', '4', '8', '9', '7', '26', '14'], log);
 }
 console.log('both sessions recheck slice rights and roll back failed edits');

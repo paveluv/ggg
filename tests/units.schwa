@@ -58,6 +58,19 @@
     (check (= (frame-alloc frame-bytes) (i32 mark))))
   (frame-reset!))
 
+(test walk-frame-transfers
+  (frame-reset!)
+  (let ([start (frame-mark)] [n 0])
+    (each (p start 4)
+      (with-frame (r)
+        (check (= (frame-alloc 8) (i32 start)))
+        (inc! n)
+        (when (= n 1) (continue))
+        (check (= p (+ start 1)))
+        (break)))
+    (check (= n 2))
+    (check (= (frame-mark) start))))
+
 ;; Each takes more than half of the frame, writes there, and gives none
 ;; back: a test begins with none of it taken, by a test before or by one
 ;; that trapped, in the first frame or in one after (tools/test.mjs). In

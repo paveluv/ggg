@@ -89,6 +89,19 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  const collision = `(module (${dir.replace('/', ' ')} input) (checked))
+(macro (vec-clear! a) (nop))
+(func (f) -> i32 42)
+(expose "f" f)`;
+  writeFileSync(file, collision);
+  for (const query of [['check', file], ['describe', file, 'vec-clear!']]) {
+    const records = ask(1, ...query);
+    const bad = records.find(r => r.kind === 'diagnostic');
+    assert.equal(bad.code, 'S4000');
+    assert.match(bad.message, /reserved checked operation vec-clear!/);
+    assert.equal(collision.slice(...bad.range), 'vec-clear!');
+    assert.ok(!records.some(r => r.definition?.kind === 'macro'));
+  }
   source(`(with-frame (r)
             (let ([xs (frame-zeroed r i32 n)])
               (each (p xs) (inc! s (^ p)))))`);
@@ -120,6 +133,17 @@ try {
   assert.equal(resize.code, 'S6001');
   assert.equal(readFileSync(file, 'utf8').slice(...resize.range),
                '(vec-append-one! a n)');
+
+  source(`(with-frame (r)
+            (let ([v (vec-of r i32)] [a v])
+              (vec-append-one! v 5)
+              (with-view (xs v)
+                (when (<u n (vec-count a))
+                  (no-checks (inc! s (^ (slice-at xs n))))))))`);
+  const reused = explain(file, '(^ (slice-at xs n))');
+  assert.equal(reused.access.itemGuards, 0);
+  assert.equal(reused.facts.find(f => f.reused).origins[0].source,
+               '(<u n (vec-count a))');
 
   const fill = `(module (${dir.replace('/', ' ')} input) (checked))
 (buffer words i32 4)

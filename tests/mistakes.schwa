@@ -3245,3 +3245,20 @@
 (func (bad) -> i32
   (with-frame (r)
     (let ([v (vec-of r i32)]) (with-view (xs v) xs))))
+;;; a checked operation cannot be a user macro
+(checked)
+(macro (vec-clear! v) (nop))
+;;; checked direct and tail calls share operation names
+(checked)
+(func (vec-count [n i32]) -> i32 (+ n 2))
+(func (bad) -> i32 (return_call vec-count 3))
+;;; only a trusted restore may unwind a frame
+(func (restore [mark i32]) (nop))
+(func (bad [m i32]) (frame-scope (restore m) (return)))
+;;; a store cannot invalidate its own destination
+(checked)
+(func (bad)
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [a v])
+      (with-view! (xs v)
+        (set! (^ (slice-at xs 0)) (begin (vec-clear! a) 7))))))

@@ -170,6 +170,93 @@ function scopes() {
   console.log('shared aliases, reborrows, branches and loop cleanup agree');
 }
 
+// Both transfers release the element and restore exactly the crossed
+// frames. Fill the arena on each turn and reuse it after the walk.
+function transfers() {
+  const e = instantiate(build(buffer + total + `
+(func (turns [n i32]) -> i32
+  (let ([xs (mut (slice i32)) words] [i 0])
+    (each (p (slice-sub xs 1 n))
+      (with-frame (a)
+        (drop (slice-len (frame-zeroed a i32 8192)))
+        (with-frame (b)
+          (drop (slice-len (frame-zeroed b i32 8192)))
+          (inc! i)
+          (set! (^ p) i)
+          (when (= i 1) (continue))
+          (when (= i 3) (break))
+          (set! (^ p) 20))))
+    (drop (with-frame (r) (slice-len (frame-zeroed r i32 16384))))
+    (total xs)))
+(func (nested) -> i32
+  (let ([n 0])
+    (block break
+      (each (p (slice-prefix words 3))
+        (let ([i 0])
+          (each (q words)
+            (inc! i)
+            (when (= i 1) (continue))
+            (inc! n i)
+            (break)))
+        (inc! n 10))
+      (inc! n 100))
+    n))
+(expose "turns" turns)
+(expose "nested" nested)`));
+  assert.equal(e.turns(0), 0);
+  assert.equal(e.turns(1), 1);
+  assert.equal(e.turns(2), 21);
+  assert.equal(e.turns(7), 24);
+  assert.equal(e.nested(), 136);
+  console.log('walk exits and steps restore frames and release loans');
+}
+
+// The target is checked and fixed before the RHS. The exclusive view
+// can lend to a non-invalidating helper until the final store.
+function reservations() {
+  const e = instantiate(build(buffer + clear + `
+(tag (stop))
+(func (run [i i32] [stop-now i32]) -> i32
+  (let ([xs (mut (slice i32)) words] [calls 0])
+    (try
+      (set! (^ (slice-at xs (begin (inc! calls) i)))
+        (begin
+          (inc! i)
+          (clear! xs)
+          (when stop-now (throw stop))
+          (+ 7 (^ (slice-at xs 0)))))
+      (catch (stop) (inc! calls 10)))
+    calls))
+(expose "run" run)`));
+  const { reset, read } = words(e);
+  reset();
+  assert.equal(e.run(2, 0), 1);
+  assert.deepEqual(read(), [0, 0, 7, 0, 0, 0, 0, 0]);
+  assert.equal(e.run(2, 1), 11);
+  assert.deepEqual(read(), Array(8).fill(0));
+  reset();
+  trap(() => e.run(8, 0));
+  assert.deepEqual(read(), values);
+}
+
+// Checked reservations apply to declarations, never to ordinary
+// libraries or local variable names.
+function contextual() {
+  const e = instantiate(build(`
+(func (run [vec-count i32]) -> i32
+  (with-frame (r)
+    (let ([new (vec-of r i32)])
+      (+ vec-count (vec-count new)))))
+(expose "run" run)`));
+  assert.equal(e.run(17), 17);
+  const plain = instantiate(build(`
+(func (vec-count [n i32]) -> i32 (+ n 2))
+(macro (vec-clear! v) (+ 1 v))
+(func (run) -> i32 (vec-clear! (vec-count 3)))
+(expose "run" run)`, undefined, ''));
+  assert.equal(plain.run(), 6);
+}
+
 function order() {
   const e = instantiate(build(buffer + `
 (func (score [a i32] [left (slice i32)] [b i32] [right (slice i32)] [c i32])
@@ -247,6 +334,28 @@ function diagnostics() {
 (func (run [n i32]) -> i32 ${expr})
 (expose "run" run)`, why);
     refused++;
+  }
+
+  for (const decl of [
+    '(macro (vec-clear! v) (nop))',
+    '(macro slice-at [(slice-at xs i) i])',
+    '(func (vec-count [n i32]) -> i32 n)',
+    '(signature (with-view! [x i32]))', '(buffer frame-zeroed i32 3)',
+    '(macro (wrap x y) y)', '(func (if-some) -> i32 0)',
+  ]) reject(decl, '0', /S4000: reserved checked operation/);
+
+  // Named elements suspend the parent. A temporary store permits
+  // word updates but its active view still excludes invalidation.
+  reject('', `(let ([xs (mut (slice i32)) words] [p (slice-at xs 0)])
+               (set! (^ p) (begin (clear! xs) 7)) 0)`, /S6001/);
+  for (const op of ['(vec-clear! a)', '(vec-reserve! v 1)',
+                    '(vec-append-one! a n)']) {
+    reject('', `(with-frame (r)
+                  (let ([v (vec-of r i32)] [a v])
+                    (vec-append-one! v 7)
+                    (with-view! (xs v)
+                      (set! (^ (slice-at xs 0)) (begin ${op} 42)))
+                    (vec-pop! v)))`, /S6001/);
   }
 
   // Whole roots participate, even when sibling windows appear disjoint.
@@ -343,6 +452,9 @@ try {
     parity();
     windows();
     scopes();
+    transfers();
+    reservations();
+    contextual();
     order();
     names();
   }

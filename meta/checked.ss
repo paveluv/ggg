@@ -48,6 +48,16 @@
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
+  ;; Reserve checked operations at the declaration, before resolving
+  ;; calls, tail calls or macro uses. Locals remain independent.
+  (when (pair? (cdr form))
+    (let* ([head (cadr form)] [name (if (pair? head) (car head) head)])
+      (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
+                         slice-at slice-at? each each-view ^ if-some is?
+                         case-is wrap unwrap with-frame frame-zeroed new
+                         vec-of with-view with-view! vec-count vec-reserve!
+                         vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
+        (schwa-error "S4000: reserved checked operation ~a" name))))
   (case (car form)
     [(buffer)
      (unless (and (= (length form) 4)
@@ -79,7 +89,7 @@
      (unless (and (= (length form) 3) (pair? (caddr form))
                   (let ([v (caddr form)])
                     (or (memq (car v) '(offset-of function))
-                        (and (eq? (car v) 'wrap) (not (lookup 'wrap))
+                        (and (eq? (car v) 'wrap)
                              (= (length v) 3)
                              (integer? (caddr v)) (exact? (caddr v))))))
        (outside))]
@@ -125,7 +135,8 @@
 
 ;; Every view of a vector captures its own base, but all those views
 ;; borrow the same owner. Only the latter identifies competing paths.
-(define-record-type vector-source (fields owner base))
+(define-record-type vector-source
+  (fields owner base (mutable address) (mutable length)))
 
 ;; Only checked-body issues these. Decide a guard when its code is
 ;; expanded, in execution order, with the ordinary branch facts.
@@ -305,6 +316,11 @@
     (cond [(not a) b]
           [(and (integer? a) (integer? b)) (+ a b)]
           [else `(+ ,a ,b)]))
+  (define (extent p)
+    (let ([r (proof-root p)])
+      (when (and (vector-source? r) (eq? r (proof-key p)))
+        (vector-source-length-set! r #t))
+      (proof-count p)))
   (define (subview x vars sub?)
     (define (guard a b)
       (list `(if (>u ,a ,b) (then (unreachable)))))
@@ -325,6 +341,7 @@
                                        (or (= n 0) (integer? limit)))
                                   '() (guard n limit)))])
           (when (and (integer? n) (not (<= 0 n bound))) (impossible))
+          (when (pair? tests) (extent v))
           (make-proof
            (proof-root v) n (if (integer? n) n bound)
            (if shift? (plus offset a) offset) #f #f
@@ -347,6 +364,7 @@
                   [(test?) (not (or miss? (and (integer? i)
                                               (integer? limit))))])
       (when (and miss? (not maybe?)) (impossible))
+      (when (and test? (not maybe?)) (extent v))
       (make-proof (proof-root v) limit bound (proof-offset v) i
                   (and maybe? (cond [miss? 0]
                                     [test? (list x id `(<u ,i ,limit))]
@@ -371,13 +389,13 @@
     (let ([v (value (cadadr x) vars)])
       (cond
         [(not (proof? v))
-         (when (lookup (car x)) (outside))
          (let ([inner (cons (cons (caadr x) 'scalar) vars)])
            (cons* (car x) (list (caadr x) v) (branch (caddr x) inner)
                   (map (lambda (b) (branch b vars)) (cdddr x))))]
         [(proof-hit v) (match-hit x vars v)]
         [else (outside)])))
   (define (match-hit x vars v)
+      (when (pair? (proof-hit v)) (extent v))
       ;; A saved optional has its own snapshot. Its source index
       ;; could have changed or been shadowed before this match.
       (let* ([test (proof-hit v)]
@@ -405,14 +423,14 @@
                            (cons (cons (car head) 'scalar) vars))]
                       [else (outside)])])
         (cons head (body (cdr c) scope))))
-    (unless (and (pair? (cdr x)) (not (lookup (car x)))) (outside))
+    (unless (pair? (cdr x)) (outside))
     (cons* (car x) (scalar (cadr x) vars) (map clause (cddr x))))
   (define (each x vars)
     (unless (and (pair? (cdr x)) (list? (cadr x)) (= (length (cadr x)) 2)
                  (id? (caadr x)))
       (outside))
     (let* ([v (view (cadadr x) vars)]
-           [count (proof-count v)] [i (private 'index)]
+           [count (extent v)] [i (private 'index)]
            [more (private 'more)]
            [a (proof-offset v)]
            [limit (plus a count)]
@@ -424,19 +442,27 @@
            [inner (cons* (cons (caadr x) p) writes vars)]
            [bs (if (eq? end limit) (list init)
                    (list init `(,end i32 (+ ,i ,count))))]
+           ;; Use each's prelude labels, erased if never targeted.
+           [e (ident-expn (car x))]
            [turn `(loop ,more
-                    ,@(body (cddr x) inner)
+                    (block ,(expn-ident e 'continue) ,@(body (cddr x) inner))
                     (br_if ,more (<u (local.tee ,i (+ ,i 1)) ,end)))]
            [loop (if (null? (cdr writes)) turn
-                     (note 'loop x turn (cdr writes) #f))])
-      (car (capture v (list `(let ,bs (if ,count (then ,loop))))))))
+                     (note 'loop x turn (cdr writes) #f))]
+           [walk `(block ,(expn-ident e 'break) ,loop)])
+      (car (capture v (list `(let ,bs (if ,count (then ,walk))))))))
   (define (base p)
     (let ([root (proof-root p)])
       (cond [(konst? root) (private (konst-name root))]
-            [(vector-source? root) (vector-source-base root)]
+            [(vector-source? root)
+             (vector-source-address-set! root #t)
+             (vector-source-base root)]
             [else root])))
   (define (at p offset)
     (if offset `(+ ,(base p) ,offset) (base p)))
+  ;; An immediate store reserves the checked address before the RHS.
+  ;; The exclusive view stays live, so a nested store is fine but a
+  ;; resize is not. A named element keeps its own lexical loan.
   (define (access-one x vars store)
     (unless (= (length x) 2) (outside))
     (let ([p (value (cadr x) vars)])
@@ -463,7 +489,7 @@
         [(slice-param? (car ps))
          (let* ([v (view (car args) vars)]
                 [p (borrow v (cdar ps) vars)]
-                [pair `(values ,(at p (proof-offset p)) ,(proof-count p))])
+                [pair `(values ,(at p (proof-offset p)) ,(extent p))])
            (cons (car (capture v (list pair)))
                  (operands (cdr ps) (cdr args) (cons (cons #f p) vars))))]
         [else
@@ -545,29 +571,38 @@
   (define (comparison x vars op code)
     (let* ([forward? (memq op '(<u >=u))]
            [id (if forward? (cadr x) (caddr x))]
-           [len (if forward? (caddr x) (cadr x))])
-      (if (and (id? id) (pair? len) (named? (car len) 'slice-len)
-               (id? (cadr len)))
-          (note (if (memq op '(<u >u)) '<u '>=u) x code id
-                (proof-key (view (cadr len) vars)))
+           [len (if forward? (caddr x) (cadr x))]
+           [v (and (id? id) (pair? len) (pair? (cdr len)) (id? (cadr len))
+                   (cond
+                     [(named? (car len) 'slice-len) (view (cadr len) vars)]
+                     [(named? (car len) 'vec-count)
+                      (whole-view vars
+                        (vector-operand (cadr len) vars 'shared #f))]
+                     [else #f]))])
+      (if v
+          (note (if (memq op '(<u >u)) '<u '>=u) x code id (proof-key v))
           code)))
   ;; Only the top frame can allocate. Consequently a scoped object
   ;; used as a field was allocated here or in an enclosing frame.
   (define (top-region vars)
-    (find (lambda (b) (eq? (cdr b) 'region)) vars))
+    (find (lambda (b) (memq (cdr b) '(region allocated))) vars))
   (define (check-region! name vars)
     (let ([found (and (id? name) (assq name vars))])
       (unless (and found (eq? found (top-region vars))) (lifetime))
+      (set-cdr! found 'allocated)
       found))
   (define (region x vars)
-    (unless (and (pair? (cdr x)) (list? (cadr x))
+    (unless (and (pair? (cdr x)) (pair? (cddr x)) (list? (cadr x))
                  (= (length (cadr x)) 1) (id? (caadr x)))
       (outside))
-    (let ([mark (private 'mark)]
-          [inner (cons (cons (caadr x) 'region) vars)])
-      `(let ([,mark (,(runtime 'region-mark))])
-         (frame-scope (,(runtime 'region-restore!) ,mark)
-           ,@(body (cddr x) inner)))))
+    ;; Only allocations naming this binder can change its mark.
+    (let* ([r (cons (caadr x) 'region)]
+           [forms (body (cddr x) (cons r vars))])
+      (if (eq? (cdr r) 'region)
+          (cons 'begin forms)
+          (let ([mark (private 'mark)])
+            `(let ([,mark (,(runtime 'region-mark))])
+               (frame-scope (,(runtime 'region-restore!) ,mark) ,@forms))))))
   (define (zeroed x vars)
     (unless (and (= (length x) 4) (named? (caddr x) 'i32)) (outside))
     (check-region! (cadr x) vars)
@@ -600,17 +635,28 @@
         (when (and grows? (not (eq? (proof-key p) (top-region vars))))
           (lifetime))
         v)))
+  (define (whole-view vars v)
+    (let scan ([vars vars])
+      (and (pair? vars)
+           (let ([p (cdar vars)])
+             (if (and (proof? p) (eq? (owner p) v)
+                      (eq? (proof-root p) (proof-key p)))
+                 p
+                 (scan (cdr vars)))))))
   (define (vector-view x vars mode)
     (unless (and (pair? (cdr x)) (list? (cadr x))
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (outside))
     (let* ([v (vector-operand (cadadr x) vars mode #f)]
            [base (private (id-name (cadadr x)))] [count (private 'count)]
-           [p (make-proof (make-vector-source v base) count 8192
-                          #f #f #f '() base mode)])
-      `(let ([,base (,(runtime 'vector-base) ,v)]
-             [,count (,(runtime 'vector-length) ,v)])
-         ,@(body (cddr x) (cons (cons (caadr x) p) vars)))))
+           [s (make-vector-source v base #f #f)]
+           [p (make-proof s count 8192 #f #f #f '() s mode)]
+           [forms (body (cddr x) (cons (cons (caadr x) p) vars))])
+      `(let (,@(if (vector-source-address s)
+                   `([,base (,(runtime 'vector-base) ,v)]) '())
+             ,@(if (vector-source-length s)
+                   `([,count (,(runtime 'vector-length) ,v)]) '()))
+         ,@forms)))
   (define (vector-op x vars name)
     (let* ([read? (eq? name 'vector-length)]
            [grows? (memq name '(vector-reserve! vector-try-reserve!
@@ -618,7 +664,9 @@
       (unless (= (length x) (if grows? 3 2)) (outside))
       (let* ([mode (if read? 'shared 'exclusive)]
              [v (vector-operand (cadr x) vars mode grows?)]
-             [code (cons* (runtime name) v (body (cddr x) vars))])
+             [p (and read? (whole-view vars v))]
+             [code (if p `(i32 ,(extent p))
+                       (cons* (runtime name) v (body (cddr x) vars)))])
         (if (or read? (eq? name 'vector-clear!)) code (cost 'call x code)))))
   (define (scoped layout place steps)
     (make-proof place #f 0 #f #f #f steps place layout))
@@ -777,7 +825,8 @@
            [else
             (unless (and (pair? (cdr x)) (id? (cadr x))
                          (let ([p (assq (cadr x) vars)])
-                           (when (and p (eq? (cdr p) 'region)) (lifetime))
+                           (when (and p (memq (cdr p) '(region allocated)))
+                             (lifetime))
                            (and p (eq? (cdr p) 'scalar))))
               (schwa-error
                "S4000: checked code permits only scalar locals here"))
@@ -788,19 +837,19 @@
         [(if-some) (match-element x vars)]
         [(case-is) (match-kind x vars)]
         [(is? wrap unwrap)
-         (unless (and (= (length x) 3) (id? (cadr x)) (not (lookup (car x))))
+         (unless (and (= (length x) 3) (id? (cadr x)))
            (outside))
          (list (car x) (cadr x) (scalar (caddr x) vars))]
         [(slice-len)
          (unless (= (length x) 2) (outside))
          (let ([v (view (cadr x) vars)])
-           (car (capture v (list `(i32 ,(proof-count v))))))]
+           (car (capture v (list `(i32 ,(extent v))))))]
         [(each)
          (let ([m (lookup (car x))])
            (unless (macro? m) (outside))
            (in-macro m
              (let ([out (macro-expand m x)])
-               (unless (and (pair? out) (id? (car out))
+               (unless (and (pair? out) (ident? (car out))
                             (eq? (id-name (car out)) 'each-view))
                  (outside))
                (each out vars))))]
@@ -833,7 +882,7 @@
          (cond
            [(pair? d)
             (case (cdr d)
-              [(region) (lifetime)]
+              [(region allocated) (lifetime)]
               [(scalar) x]
               [else (access (cdr d) vars)])]
            [(and (not d) (named? x 'none)) x]

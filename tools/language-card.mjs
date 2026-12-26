@@ -202,7 +202,9 @@ const frozen = {
 };
 add('checked', [], 'Select the checked subset for the module.',
   '(slice-len words)', 4, {
-    ...checked, hostContract, failure: 'S4000 for an unsupported operation.',
+    ...checked, hostContract,
+    failure: 'S4000 for unsupported operations or a declaration ' +
+      'shadowing a checked operation.',
   });
 const frames = {
   ...checked, hostContract, exampleContext: '(layout point [x i32] [y i32])',
@@ -213,7 +215,7 @@ const frames = {
     'Allocation traps if the frame would exceed 64 KiB.',
 };
 add('with-frame', [binding, body],
-  'Save the mark, run the body and restore on exit, including exceptions.',
+  'Restore used storage on exit, including exceptions. Unused frames erase.',
   '(with-frame (r) (return 42))', 42, {
     ...frames, signature: '(with-frame (region) body ...)',
     mutations: 'Restore the frame mark. A Wasm trap bypasses cleanup.',
@@ -248,7 +250,11 @@ add('vec-of', ['region', 'i32'],
     failure: 'S6002 outside the region. Insufficient frame space traps.',
   });
 add('vec-count', [vec], 'Read the number of initialized elements.',
-  scratch('(vec-append-one! v 9) (vec-count v)'), 1, vectors);
+  scratch('(vec-append-one! v 9) (vec-count v)'), 1, {
+    ...vectors,
+    constraints: 'Under a shared whole-vector view this is its captured ' +
+      'length. Use slice-len for an exclusive view or a subview.',
+  });
 add('vec-append-one!', [vec, 'value'],
   'Evaluate the value, reserve, write the word, then increase count.',
   scratch('(vec-append-one! v 42) (vec-pop! v)'), 42, {
@@ -338,8 +344,13 @@ add('if-some', [binding, ['element', 'value', 'address', '(@? i32)'], yes, no],
 add('slice-len', [view], 'Evaluate once and return the captured element count.',
   '(slice-len words)', 4, { ...checked, returns: 'i32', unit: 'elements' });
 add('each', [binding, view, body],
-  'Evaluate the view once. Reborrow each element in index order.',
-  '(let ([n 0]) (each (p (slice-prefix words 2)) (inc! n)) n)', 2,
+  'Visit in order. Continue advances once. Break ends just this walk.',
+  `(let ([n 0])
+  (each (p words)
+    (inc! n)
+    (when (= n 1) (continue))
+    (break))
+  n)`, 2,
   { ...checked, signature: '(each (name view) body ...)' });
 add('set!', [destination, 'value'],
   'Resolve the destination once, then evaluate the value once and store.',
@@ -350,6 +361,8 @@ add('set!', [destination, 'value'],
     exampleContext: `(buffer words i32 4)
 (func (first [xs (slice i32)]) -> i32 (^ (slice-at xs 0)))`,
     mutations: 'Update a writable local or an exclusive i32 element.',
+    constraints: 'An immediate destination keeps its address through ' +
+      'value evaluation. A named element keeps its own loan.',
     failure: 'S6001 for a shared element or competing loan. Bounds can trap.',
   });
 add('^', [['element', 'value', 'address', '(@ i32)']],

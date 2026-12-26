@@ -4631,11 +4631,23 @@
          (append (stmt-forms n 'frame-scope) (loop (cdr ls))))]
       [else (loop (cdr ls))])))
 
+;; A throwing restore on a jump could run twice. Only the checked
+;; runtime and the base library's with-frame introduce a restore.
+(define (frame-restore? id)
+  (and (ident? id) (ident-expn id)
+       (let ([lib (expn-lib (ident-expn id))] [d (lookup id)])
+         (and lib (fn? d) (eq? (def-lib d) lib)
+              (or (and (named? id 'region-restore!)
+                       (eq? lib (hashtable-ref *libs*
+                                              '(meta checked-runtime) #f)))
+                  (and (named? id 'frame-back!) (not (lib-module? lib))
+                       (equal? (lib-name lib) '(ggg base))))))))
+
 (define-special (frame-scope form vars hint)
   (unless (and (pair? (cdr form)) (pair? (cddr form))
                (list? (cadr form)) (= (length (cadr form)) 2)
-               (for-all id? (cadr form)) (fn? (lookup (caadr form))))
-    (schwa-error "S6002: expected a frame restore and body"))
+               (id? (cadadr form)) (frame-restore? (caadr form)))
+    (schwa-error "S6002: use with-frame for frame cleanup"))
   (let* ([restore (cadr form)]
          [l (make-label restore #f #f #f #f vars #f)]
          [body (fluid-let ([*labels* (cons l *labels*)])

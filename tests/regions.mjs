@@ -1,6 +1,8 @@
 // node tests/regions.mjs [compiler.wasm] [--positive|--diagnostics]
 import assert from 'node:assert/strict';
-import { args, assemble, bodies, build, cleanup, instantiate }
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { args, assemble, bodies, build, cleanup, dir, instantiate, run }
   from './checked-build.mjs';
 
 const layout = `(layout point [x i32] [y i32])
@@ -32,6 +34,30 @@ function cost() {
     }
   }
   console.log('frame caller matches WAT,', run.length, 'bytes');
+}
+
+// An unused checked frame erases completely. M6D can remove just the
+// handler from the zeroed case when its effects rule out exceptions.
+// The throwing visitor above still needs its handler.
+function frameCosts() {
+  function measure(body, ceiling) {
+    const bytes = build(`
+(func (run [n i32]) -> i32 ${body})
+(expose "run" run)`);
+    const size = bodies(bytes).at(-1).length;
+    assert.ok(size <= ceiling, body + ': ' + size + ' bytes');
+    const e = instantiate(bytes);
+    for (const n of [0, 16384, 16384]) assert.equal(e.run(n), n);
+    return bytes;
+  }
+  const direct = measure('n', 4);
+  assert.deepEqual(measure('(with-frame (r) n)', 4), direct);
+  const body = '(with-frame (r) (slice-len (frame-zeroed r i32 n)))';
+  const zeroed = measure(body, 38);
+  assert.deepEqual(measure(`(with-frame (outer) ${body})`, 38), zeroed);
+  assert.throws(() => instantiate(zeroed).run(16385), /unreachable/);
+  console.log('unused frames erased, zeroed frame body',
+              bodies(zeroed).at(-1).length, 'bytes');
 }
 
 function allocation() {
@@ -160,23 +186,60 @@ function transfers() {
   console.log('checked exits release both marks before the next allocation');
 }
 
-// The ordinary module makes each restoration directly observable.
+// Instrument only a private copy of the real frame-back!. The two
+// compilers must both exercise the trusted with-frame expansion.
+function traced(body) {
+  const start = process.cwd();
+  const compiler = resolve(args.find(a => !a.startsWith('--')) ??
+                           'out/schwac.wasm');
+  cpSync('meta', dir + '/meta', { recursive: true });
+  mkdirSync(dir + '/out');
+  mkdirSync(dir + '/ggg');
+  for (const name of ['lock', 'heap']) {
+    const file = 'ggg/' + name + '.schwa';
+    cpSync(file, dir + '/' + file);
+  }
+  const restore = '(func (frame-back! [mark (@ u8)])';
+  const base = readFileSync('ggg/base.schwa', 'utf8')
+    .replace('(export frame-reset!', '(export seen record frame-reset!')
+    .replace(restore, `(var seen i32 0)
+(func (record [n i32]) (set! seen (if n (+ (* 10 seen) n) 0)))
+${restore}
+  (record (+ 1 (shr-u (- (i32 mark) (i32 frame-arena)) 3)))`);
+  writeFileSync(dir + '/ggg/base.schwa', base);
+  writeFileSync(dir + '/sample.schwa',
+                '(module (sample) (import (ggg base)))\n' + body);
+  try {
+    process.chdir(dir);
+    const first = run(process.execPath, [start + '/tools/run.mjs', compiler,
+                      'sample.schwa', 'out/self.wasm']);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const second = run('scheme', ['--script', 'meta/build.ss', 'sample.schwa']);
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    const bytes = readFileSync('out/self.wasm');
+    assert.deepEqual(bytes, readFileSync('out/sample.wasm'));
+    return instantiate(bytes);
+  } finally {
+    process.chdir(start);
+  }
+}
+
 // Digits 1 and 2 identify outer and inner marks, 3 is evaluation of
 // the transferred value, 4 the destination, and 5 the outer handler.
 function trace() {
-  const e = instantiate(build(`
+  const e = traced(`
 (tag (lost [n i32]))
-(var seen i32 0)
-(func (record [n i32]) (set! seen (+ (* 10 seen) n)))
 (func (stamp) -> i32 (record 3) 37)
 (func (take [x i32]) -> i32 (record 4) x)
 (func (fail) -> i32 (throw lost (stamp)))
 (func (leave [how i32]) -> i32
-  (let ([a 1] [b 2])
+  (let ([mark 1])
     (block done
-      (frame-scope (record a)
-        (frame-scope (record b)
-          (let ([a 8] [b 9])
+      (with-frame (outer)
+        (drop (frame-alloc 8))
+        (with-frame (inner)
+          (drop (frame-alloc 8))
+          (let ([mark 8])
             (when (= how 1) (return (stamp)))
             (when (= how 2) (br done (stamp)))
             (when (= how 3) (throw lost (stamp)))
@@ -184,17 +247,19 @@ function trace() {
             (when (= how 5) (return (fail)))
             (stamp)))))))
 (func (run [how i32]) -> i32
-  (set! seen 0)
+  (record 0)
   (let ([v (try (leave how) (catch (lost n) (record 5) n))])
     (+ (* seen 100) v)))
 (func (partial [how i32]) -> i32
-  (set! seen 0)
-  (let ([a 1] [b 2])
+  (record 0)
+  (let ([mark 1])
     (try
-      (frame-scope (record a)
+      (with-frame (outer)
+        (drop (frame-alloc 8))
         (try
           (block out
-            (frame-scope (record b)
+            (with-frame (inner)
+              (drop (frame-alloc 8))
               (record 3)
               (when how (throw lost 7))
               (br out)))
@@ -203,11 +268,13 @@ function trace() {
       (catch (lost n) (record 5))))
   seen)
 (func (turns) -> i32
-  (set! seen 0)
-  (let ([i 0] [a 1] [b 2])
+  (record 0)
+  (let ([i 0])
     (while (< i 3)
-      (frame-scope (record a)
-        (frame-scope (record b)
+      (with-frame (outer)
+        (drop (frame-alloc 8))
+        (with-frame (inner)
+          (drop (frame-alloc 8))
           (inc! i)
           (record 3)
           (when (= i 1) (continue))
@@ -217,7 +284,7 @@ function trace() {
   seen)
 (expose "run" run)
 (expose "partial" partial)
-(expose "turns" turns)`, undefined, ''));
+(expose "turns" turns)`);
   for (const [how, digits] of [321, 321, 321, 3215, 3214, 3215].entries()) {
     assert.equal(e.run(how), digits * 100 + 37);
   }
@@ -300,17 +367,30 @@ function diagnostics() {
   ]) reject(frame(`(let ([p (new r point ${fields})]) n)`), /S5001/);
   // A raw conditional branch cannot restore unconditionally.
   build(`
-(func (restore [n i32]) (nop))
 (func (bad [n i32])
-  (block out (frame-scope (restore n) (br_if out n))))
-(expose "bad" bad)`, /S6002: unsupported transfer across a frame/, '');
+  (block out (with-frame (r) (br_if out n))))
+(expose "bad" bad)`, /S6002: unsupported transfer across a frame/,
+        '(import (ggg base))');
   rejected++;
+  // No arbitrary cleanup, including through a macro using a trusted
+  // spelling. Throwing on the first restore used to invoke it twice.
+  for (const scope of ['(frame-scope (frame-back! n) (return))',
+                       '(attempt n)']) {
+    build(`
+(tag (stop))
+(func (frame-back! [n i32]) (throw stop))
+(macro (attempt n) (frame-scope (frame-back! n) (return)))
+(func (bad [n i32]) ${scope})
+(expose "bad" bad)`, /S6002: use with-frame/, '');
+    rejected++;
+  }
   console.log(rejected, 'invalid allocations, exits and escapes refused');
 }
 
 try {
   if (!args.includes('--diagnostics')) {
     cost();
+    frameCosts();
     allocation();
     transfers();
     trace();

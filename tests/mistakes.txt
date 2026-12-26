@@ -2072,3 +2072,14 @@ line 4: bad: S6002: invalid use of a frame region or scoped value
 line 6: bad: S4000: checked code needs a scalar value
   in (with-view (xs v) xs)
   in (let ((v (vec-of r i32))) (with-view (xs v) xs))
+> a checked operation cannot be a user macro
+line 4: S4000: reserved checked operation vec-clear!
+> checked direct and tail calls share operation names
+line 4: S4000: reserved checked operation vec-count
+> only a trusted restore may unwind a frame
+line 4: bad: S6002: use with-frame for frame cleanup
+  in (frame-scope (restore m) (return))
+> a store cannot invalidate its own destination
+line 8: bad: S6001: competing access to a borrowed buffer
+  in (vec-clear! a)
+  in (begin (vec-clear! a) 7)

@@ -201,6 +201,7 @@ if the lookup was bound earlier. Explicit tests, traps and loop
 control remain.
 
 These function bodies use a zeroed buffer in a checked module.
+A declaration cannot reuse the name of a checked operation.
 
 \`\`\`scheme
 ${checkedDescription('each').exampleContext}
@@ -234,7 +235,8 @@ ${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
 
 A vector stores initialized words. End its view before changing
 the length or reserving space, even through another name. A second
-vector in the frame can grow while the first is borrowed.
+vector in the frame can grow while the first is borrowed. A shared
+whole-vector view can use the owner's count to prove an index.
 
 \`\`\`scheme
 ${examples(checkedDescription, ['vec-of', 'vec-append-one!', 'with-view',

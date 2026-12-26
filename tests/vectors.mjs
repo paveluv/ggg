@@ -39,6 +39,45 @@ function cost() {
   console.log('checked read and append match WAT,', run.length, 'bytes');
 }
 
+// The lexical loan survives even if the generated body uses neither
+// component. Check the complete bytes against direct alternatives.
+function snapshots() {
+  const simple = expr => build(`
+(func (run) -> i32
+  (with-frame (r) (let ([v (vec-of r i32)]) ${expr})))
+(expose "run" run)`);
+  const direct = simple('(vec-count v)');
+  assert.deepEqual(simple('(with-view! (xs v) (slice-len xs))'), direct);
+  assert.deepEqual(simple('(with-view (xs v) 44)'), simple('44'));
+
+  const guarded = count => build(`
+(func (run [i i32]) -> i32
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [a v])
+      (vec-append-one! a 7)
+      (with-view (xs v)
+        (let ([ys xs] [b a])
+          (if (<u i ${count}) (no-checks (^ (slice-at ys i))) -1))))))
+(expose "run" run)`);
+  const bytes = guarded('(vec-count b)');
+  assert.deepEqual(bytes, guarded('(slice-len xs)'));
+  const e = instantiate(bytes);
+  for (const i of [-1, 0, 1]) assert.equal(e.run(i), i === 0 ? 7 : -1);
+
+  // No base read is needed. A subview must still evaluate its operands
+  // and trap before any later operation, even if nobody uses the result.
+  const check = build(`
+(func (run [i i32]) -> i32
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [n 0])
+      (with-view (xs v)
+        (let ([ys (slice-prefix xs (begin (inc! n) i))]) n)))))
+(expose "run" run)`);
+  assert.equal(instantiate(check).run(0), 1);
+  assert.throws(() => instantiate(check).run(1), /unreachable/);
+  console.log('unused captures erased and whole-vector count proofs reused');
+}
+
 // The dependency is implicit even when a macro manufactures the
 // keyword. User names cannot shadow the private runtime operations.
 function generated() {
@@ -50,7 +89,10 @@ function generated() {
     (let ([v (vec-of r i32)])
       (vec-append-one! v 13)
       (vec-count v))))
-(func (run) -> i32 (sample frame))
+(func (nullary) -> i32 0)
+(func (run) -> i32
+  (let ([n (sample frame)])
+    (if (<u n (nullary)) -1 n)))
 (expose "run" run)`);
   assert.equal(instantiate(bytes).run(), 1);
 }
@@ -246,12 +288,27 @@ function diagnostics() {
   reject(`(with-view (xs v) (when (>=u i (slice-len xs)) (return 0)))
           (vec-clear! a)
           (with-view (xs v) (no-checks (^ (slice-at xs i))))`, /S4002/);
+  reject(`(with-view (xs v) (when (>=u i (vec-count a)) (return 0)))
+          (vec-clear! a)
+          (with-view (xs v) (no-checks (^ (slice-at xs i))))`, /S4002/);
+  reject(`(with-view (xs v)
+            (let ([ys (slice-prefix xs 1)])
+              (if (<u i (vec-count b))
+                  (no-checks (^ (slice-at ys i))) 0)))`, /S4002/);
+  reject(`(let ([other (vec-of r i32)])
+            (with-view (xs v)
+              (with-view (ys other)
+                (if (<u i (vec-count b))
+                    (no-checks (^ (slice-at ys i))) 0))))`, /S4002/);
+  reject(`(with-view! (xs v)
+            (let ([ys (slice i32) xs]) (vec-count b)))`, /S6001/);
   console.log(rejected, 'invalid vector operations and escapes refused');
 }
 
 try {
   if (!args.includes('--diagnostics')) {
     cost();
+    snapshots();
     generated();
     growth();
     failure();

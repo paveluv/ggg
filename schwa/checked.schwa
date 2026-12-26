@@ -70,6 +70,19 @@
   (fail-at c-path line message))
 
 (func (checked-definition! [form (@? form)] [line i32])
+  ;; A declaration must mean the same thing to an ordinary call, a
+  ;; tail call and describe. Locals have their own namespace.
+  (when (rest form)
+    (let ([head (second form)]
+          [name (if (= (form-kind head) kind-pair) (first head) head)])
+      (when (form-id? name)
+        (let ([w (form-atom name)])
+          (when (or (and (>= w w-checked) (<= w w-each-view))
+                    (and (>= w w-with-frame) (<= w w-vec-clear!))
+                    (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
+            (refuse name line
+                    (string-of "S4000: reserved checked operation "
+                               (str (form-name (sure c-forms) name)))))))))
   (case (form-atom (first form))
     [(w-macro w-handle) (return)]
     [(w-alias)
@@ -101,7 +114,6 @@
        (let ([v (third form)])
          (when (or (at-head v w-offset-of) (at-head v w-function)
                    (and (at-head v w-wrap) (= (form-length v) 3)
-                        (not (definition (first v)))
                         (= (form-kind (third v)) kind-int)))
            (return))))]
     [(w-buffer)
@@ -153,13 +165,14 @@
 ;; survives subviews. A view has its own identity for bounds proofs.
 ;; Rights: 0 available, 1 shared, 2 exclusive, 3 vector owner.
 ;; For owners the view slot holds the declaring region's identity.
+(layout snapshot [base i32] [count i32])
 (layout evidence
   [record (@? layout-def)]              ; immutable scoped object
   [owner i32] [base (@ form)] [capacity i32] [rights i32]
   [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
   [source (@? form)] [walk (@? form)]
-  [view i32] [subject (@? form)])
+  [view i32] [subject (@? form)] [snapshot (@? snapshot)])
 
 (func (root [owner i32] [base (@ form)] [n (@ form)] [capacity i32]
             [mode i32]) -> (@ evidence)
@@ -377,6 +390,13 @@
                  (if (literal? (evidence.count v)) (evidence.bound v) -1)
                  start test miss))))
 
+;; All paths derived from a vector loan share the demand for its
+;; base. Only the whole view and aliases use its original length.
+(func (extent [v (@ evidence)]) -> (@ form)
+  (when-some (s (evidence.snapshot v))
+    (when (= (evidence.view v) (i32 s)) (set! (snapshot.count s) 1)))
+  (evidence.count v))
+
 ;; Capture both operands before either test. Once a <=u limit is
 ;; established, limit - a cannot wrap. A dynamic parent's upper
 ;; bound can disprove an access but cannot prove one.
@@ -403,6 +423,7 @@
         (set! bound (i32 (form-int-value n))))
       (unless (and (literal? n) (or (= bound 0) (literal? limit)))
         (set! tests (guard w->u n limit none)))
+      (when (or tests check) (drop (extent v)))
       (observe-range x v check (!= tests none) 0)
       (when check (set! tests (guard w->u a (evidence.count v) tests)))
       (when (and tests vars (local.asserted vars))
@@ -440,7 +461,7 @@
                                 (evidence.view p)))))]
       [miss (impossible x)]
       [test
-       (let ([code (first (guard w->=u i limit none))])
+       (let ([code (first (guard w->=u i (extent v) none))])
          (set! tests (row (note vars w-slice-at x code (evidence.subject p)
                                 (evidence.view p)))))])
     (observe-range x v 0 test miss)
@@ -549,7 +570,7 @@
                (form-id? (first (second x))))
     (outside x))
   (let ([head (second x)] [v (view (second head) vars)]
-        [count (evidence.count v)] [i (private "index")]
+        [count (extent v)] [i (private "index")]
         [more (private "more")] [p (copy-proof v)]
         [limit count] [init (row (row i (private "i32")))])
     (when-some (a (evidence.offset v))
@@ -565,29 +586,32 @@
     (set! (evidence.steps p) none)
     (let ([scope (remember vars none none)]
           [vars (remember scope (first head) p)]
-          [forms (body (after x) vars 0)]
+          ;; Use each's own prelude context. As in for, the expander
+          ;; erases either target when no transfer names it.
+          [e (form-expn (first x))]
+          [stop (form-ident (sure c-forms) w-break e)]
+          [step (form-ident (sure c-forms) w-continue e)]
+          [turn (pair (sym w-block) (pair step (body (after x) vars 0)))]
           [add (row (sym w-+) i (form-int (sure c-forms) 1))]
           [next (row (sym w-local.tee) i add)]
           [again (row (sym w-br_if) more (row (sym w-<u) next limit))]
-          [end forms])
-      (if end
-          (begin
-            (while (rest end) (set! end (rest end)))
-            (form-set-cdr! end (row again)))
-          (set! forms (row again)))
-      (let ([looping (pair (sym w-loop) (pair more forms))]
-            [writes (local.writes scope)]
-            [code (if writes (note vars w-loop source looping writes 0)
-                      looping)]
-            [start (row (sym w-if) count (row (sym w-then) code))])
-        (capture v (row (sym w-let) init start))))))
+          [looping (row (sym w-loop) more turn again)]
+          [writes (local.writes scope)]
+          [code (if writes (note vars w-loop source looping writes 0)
+                    looping)]
+          [walk (row (sym w-block) stop code)]
+          [start (row (sym w-if) count (row (sym w-then) walk))])
+      (capture v (row (sym w-let) init start)))))
 
 (func (address [p (@ evidence)] [i (@? form)]) -> (@ form)
+  (when-some (s (evidence.snapshot p)) (set! (snapshot.base s) 1))
   (let ([base (evidence.base p)])
     (if i (row (sym w-+) base i) base)))
 
-;; Only a proven element admits a memory operation. In a known miss
-;; still type-check the unreachable store, including its value.
+;; A temporary destination reserves an address. The exclusive view
+;; keeps storage stable through the RHS, which may update other words
+;; or even this word. Named places retain their own loans. Check the
+;; store even on a known miss.
 (func (element [x (@? form)] [vars (@? local)] [store i32]) -> (@ form)
   (let ([target (if store (second x) x)])
     (unless (= (form-length target) 2) (outside x))
@@ -618,7 +642,6 @@
     (outside x))
   (let ([head (second x)] [(code proof) (value (second head) vars)])
     (unless proof
-      (when (definition (first x)) (outside x))
       (let ([scope (remember vars (first head) none)]
             [then (body (row (third x)) scope 1)])
         (form-set-cdr! then (body (rest (after x)) vars 1))
@@ -631,6 +654,7 @@
       ;; A saved optional tests its snapshot, which need no longer
       ;; be the current version of the source variable.
       (unless (literal? hit)
+        (drop (extent v))
         (set! hit (note vars w-slice-at? (evidence.source v) hit
                         (if (evidence.steps v) (evidence.subject v)
                             (if (form-id? (evidence.index v))
@@ -655,11 +679,16 @@
     (let ([forward (one-of op w-<u w->=u)]
           [id (if forward (second x) (third x))]
           [len (if forward (third x) (second x))])
-      (when (and (form-id? id) (at-head len w-slice-len)
-                 (form-id? (second len)))
-        (let ([v (view (second len) vars)])
-          (return (note vars (if (one-of op w-<u w->u) w-<u w->=u)
-                        x code id (evidence.view v)))))))
+      (when (and (form-id? id) (= (form-kind len) kind-pair)
+                 (rest len) (form-id? (second len)))
+        (let ([v (cond [(at-head len w-slice-len) (view (second len) vars)]
+                       [(at-head len w-vec-count)
+                        (whole-view vars (vector-operand (second len) vars 1 0
+                                                         len))]
+                       [else none])])
+          (when v
+            (return (note vars (if (one-of op w-<u w->u) w-<u w->=u)
+                          x code id (evidence.view (sure v)))))))))
   code)
 
 ;; The ordinary resolver will recheck signatures and scalar types.
@@ -682,6 +711,7 @@
 (func (require-region [name (@? form)] [vars (@? local)]) -> (@ local)
   (let ([r (top-region vars)])
     (unless (and r (form-id? name) (= r (find vars name))) (lifetime name))
+    (set! (local.region (sure r)) 2)
     (sure r)))
 
 ;; Resolve runtime helpers privately even under user shadowing.
@@ -689,15 +719,19 @@
   (definition-id (sure (lib-ref c-runtime (name-atom name)))))
 
 (func (region [x (@? form)] [vars (@? local)]) -> (@ form)
-  (unless (and (rest x) (= (form-length (second x)) 1)
+  (unless (and (rest x) (after x) (= (form-length (second x)) 1)
                (form-id? (first (second x))))
     (outside x))
-  (let ([scope (remember vars (first (second x)) none)]
-        [mark (private "mark")]
-        [restore (row (runtime "region-restore!") mark)])
+  ;; No callee can allocate in this lexical region. Only a checked
+  ;; allocation changes its marker from 1 (fresh) to 2 (used).
+  (let ([scope (remember vars (first (second x)) none)])
     (set! (local.region scope) 1)
-    (row (sym w-let) (row (row mark (row (runtime "region-mark"))))
-         (pair (sym w-frame-scope) (pair restore (body (after x) scope 0))))))
+    (let ([forms (body (after x) scope 0)])
+      (when (= (local.region scope) 1) (return (pair (sym w-begin) forms)))
+      (let ([mark (private "mark")]
+            [restore (row (runtime "region-restore!") mark)])
+        (row (sym w-let) (row (row mark (row (runtime "region-mark"))))
+             (pair (sym w-frame-scope) (pair restore forms)))))))
 
 (func (cost [vars (@? local)] [x (@? form)] [code (@ form)]) -> (@ form)
   (if (and vars (local.asserted vars)) (note vars w-call x code none 0)
@@ -750,7 +784,17 @@
       (lifetime x))
     (evidence.base (sure p))))
 
-;; Capture base and count together. A new loan of the same vector
+;; Called only after checking access through the owner. An exclusive
+;; loan forbids vec-count, even through a shared child.
+(func (whole-view [vars (@? local)] [v (@ form)]) -> (@? evidence)
+  (while-some (b vars (local.outer b))
+    (when-some (p (local.proof b))
+      (when (and (= (evidence.owner p) (i32 v))
+                 (= (evidence.view p) (i32 (evidence.snapshot p))))
+        (return p))))
+  none)
+
+;; Bind the needed components at entry. A new loan of the same vector
 ;; gets a fresh view identity, so earlier bounds cannot apply.
 (func (vector-view [x (@? form)] [vars (@? local)] [mode i32]) -> (@ form)
   (unless (and (rest x) (= (form-length (second x)) 2)
@@ -760,18 +804,26 @@
         [v (vector-operand id vars mode 0 x)]
         [base (private (form-name (sure c-forms) id))] [n (private "count")]
         [p (root (i32 v) base n -3 mode)]
-        [bs (row (row base (row (runtime "vector-base") v))
-                 (row n (row (runtime "vector-length") v)))])
+        [s (mem-new c-who snapshot)])
     (set! (evidence.bound p) 8192)
-    (set! (evidence.view p) (i32 base))
-    (let ([scope (remember vars (first head) p)])
-      (pair (sym w-let) (pair bs (body (after x) scope 0))))))
+    (set! (evidence.view p) (i32 s))
+    (set! (evidence.snapshot p) s)
+    (set! (snapshot.base s) 0)
+    (set! (snapshot.count s) 0)
+    (let ([scope (remember vars (first head) p)]
+          [forms (body (after x) scope 0)] [bs (@? form) none])
+      (when (snapshot.count s)
+        (set! bs (row (row n (row (runtime "vector-length") v)))))
+      (when (snapshot.base s)
+        (set! bs (pair (row base (row (runtime "vector-base") v)) bs)))
+      (pair (sym w-let) (pair bs forms)))))
 
 (func (vector-op [x (@? form)] [vars (@? local)] [op i32]) -> (@ form)
   (let ([read (= op w-vec-count)]
         [grow (one-of op w-vec-reserve! w-vec-try-reserve! w-vec-append-one!)])
     (unless (= (form-length x) (if grow 3 2)) (outside x))
     (let ([v (vector-operand (second x) vars (if read 1 2) grow x)]
+          [p (if read (whole-view vars v) none)]
           [name (case op
                   [(w-vec-count) "vector-length"]
                   [(w-vec-reserve!) "vector-reserve!"]
@@ -779,7 +831,8 @@
                   [(w-vec-append-one!) "vector-append!"]
                   [(w-vec-pop!) "vector-pop!"]
                   [else "vector-clear!"])]
-          [code (pair (runtime name) (pair v (body (after x) vars 0)))])
+          [code (if p (row (sym w-i32) (extent (sure p)))
+                    (pair (runtime name) (pair v (body (after x) vars 0))))])
       (if (or read (= op w-vec-clear!)) code (cost vars x code)))))
 
 ;; The M5 row walker supplies the same checked fields, including
@@ -877,7 +930,7 @@
             (let ([v (borrow a vars mode)]
                   [base (address v (evidence.offset v))])
               (set! code (capture v (row (sym w-values) base
-                                         (evidence.count v))))
+                                         (extent v))))
               (set! vars (remember vars (private "loan") v))
               (inc! at))
             (set! code (scalar a vars)))
@@ -954,8 +1007,7 @@
        (values none (lookup-at x vars (= op w-slice-at?)))]
       [(w-if-some) (values (match-element x vars) none)]
       [(w-case-is w-is? w-wrap w-unwrap)
-       ;; These are soft keywords. Never hand a macro unchecked arms.
-       (when (or (definition head) (not args)) (outside x))
+       (unless args (outside x))
        (unless (= op w-case-is)
          (unless (and (= (form-length x) 3) (form-id? (first args)))
            (outside x))
@@ -966,7 +1018,7 @@
       [(w-slice-len)
        (unless (= (form-length x) 2) (outside x))
        (let ([v (view (second x) vars)])
-         (values (capture v (row (sym w-i32) (evidence.count v))) none))]
+         (values (capture v (row (sym w-i32) (extent v))) none))]
       [(w-^) (values (element x vars 0) none)]
       [else
        (let ([d (if (own-word? op) none (definition head))])
@@ -977,7 +1029,9 @@
            (macro-in! m)
            (let ([expanded (macro-expand m x)])
              (when (= op w-each)
-               (unless (at-head expanded w-each-view) (outside x))
+               (unless (and (at-head expanded w-each-view)
+                            (= (form-kind (first expanded)) kind-ident))
+                 (outside x))
                (let ([code (walk expanded vars x)])
                  (macro-out!)
                  (return (values code none))))
