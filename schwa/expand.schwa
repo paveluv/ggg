@@ -2694,6 +2694,9 @@
     (for (i 0 count)
       (when (and (= t 0) (at-type? (node.type (word nodes i))))
         (set! t (node.type (word nodes i)))))
+    (when (and (one-of op-word w-+ w-- w-i32 w-i64)
+               (nth-layout t) (lib.checked (sure (base-lib))))
+      (oops "S4000: checked record places have no address arithmetic"))
     (case op-word
       [(w-i32 w-i64)
        (unless (= count 1)
@@ -5377,9 +5380,14 @@
 ;; the instruction that leaves the place.
 (func (kind-number [family (@ layout-def)] [place (@ instr)] [since i32])
   -> (@ node)
-  (written-out ((@ fn) (sum-def.teller (sure (layout-def.sum family))))
-               none none place place
-               since))
+  (let ([s (sure (layout-def.sum family))])
+    (when-some (f (sum-def.tag s))
+      (use! (i32 family))
+      (let ([i (op-on (field.load f) place)])
+        (set! (instr.a i) (i64-u (field.offset f)))
+        (set! (instr.b i) (i64 (instr-align (field.load f))))
+        (return (node-of t-i32 i))))
+    (written-out ((@ fn) (sum-def.teller s)) none none place place since)))
 
 ;; Whether a family's number of a place is a kind's: a compare, or of a
 ;; kind that several numbers tell, as many, the number worked out once.
@@ -5605,23 +5613,14 @@
           ;; none has a number that is no kind's, and goes to else
               [index (if maybe
                          (let ([if (op-on op-if first)]
-                               [all (sum-def.kinds
-                                     (sure (layout-def.sum (sure family))))]
-                               [low (i32.load
-                                     (sum-kind.numbers (vec-at all 0)))])
-                               (for (i 0 (vec-count all))
-                                 (let ([row (vec-at all i)])
-                                   (for (k 0 (sum-kind.count row))
-                                     (set! low (min low
-                                                    (word (sum-kind.numbers row)
-                                                          k))))))
+                               [s (sure (layout-def.sum (sure family)))])
                                (set! (instr.a if) (block-word t-i32))
                                (set! (instr.body if)
                                      (co number t-i32 "case-is"))
                                (set! (instr.count if) 1)
                                (set! (instr.other if)
                                      (i32 (instr-with op-i32.const
-                                                      (i64 (- low 1)))))
+                                                   (i64 (sum-def.missing s)))))
                                (node-of t-i32 if))
                          number)]
           ;; with no else the last clause is what is left: the number
@@ -5645,11 +5644,17 @@
                   [else (bind-match vars (form-car head) local narrow s)])))
         (set! from-kind (word kind-ends i))
         (set! c (form-cdr c)))
-      (let ([node (if other
-                      (case-of index clauses n other keys ends seen vars
-                               hint 0)
-                      (case-of index clauses tested (list-last clauses) keys
-                               ends seen (word seen tested) hint 0))])
+      ;; A single exhaustive arm has no tag test. Only the computed
+      ;; discriminator can have effects of its own.
+      (let ([node
+             (cond
+               [other (case-of index clauses n other keys ends seen vars
+                               hint 0)]
+               [(and (= tested 0) (sealed-tag (sure family)))
+                (ex-body (form-cdr (form-car clauses)) (word seen 0) hint)]
+               [else
+                (case-of index clauses tested (list-last clauses) keys
+                         ends seen (word seen tested) hint 0)])])
         (finish-match s (make-seq before before node hint)))))))
 
 ;; A branch of an if: a form, or several, the first branch's as (then
@@ -8525,6 +8530,9 @@
     (set! form (checked-expression form)))
   (let ([n (ex form none 0)]
         [t (node.type n)])
+    (when (and (at-type? t) f (def.lib (sure f))
+               (lib.checked (sure (def.lib (sure f)))))
+      (oops "S4000: operation outside the checked subset"))
     (ex-rest!)
     (cond [(lit? n) (if (node.whole n) t-i32 t-f32)]
           [(str? n) t-i32]
@@ -9611,6 +9619,7 @@
          (when (and (= (form-length form) 2)
                     (form-id? (form-car (form-cdr form))))
            (when-is (f field (lookup (form-car (form-cdr form))))
+             (check-public! f form)
              (return (node-whole (i64 (field.offset f))))))
          (observing (see-rule "S5001") (see-rejected (i32 form)))
          (oops "S5001: offset-of needs a layout field")]

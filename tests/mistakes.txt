@@ -2021,3 +2021,5 @@ line 4: S5001: pixel: duplicate field r
 line 4: S5001: pixel: unknown field g
 > a narrow row field must fit before truncation
 line 4: S5001: pixel: invalid field r
+> a raw module cannot promise private storage
+line 5: S5003: invalid sealed family

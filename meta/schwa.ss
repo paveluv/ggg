@@ -533,14 +533,35 @@
 (define *layout-base* (make-eq-hashtable))  ; a layout -> its base
 (define *layout-subs* (make-eq-hashtable))  ; a layout -> those it is the
                                             ; base of, the last first
-;; a family -> (the function that tells . ((kind number ...) ...)), the
-;; kinds in the order written
+;; A family maps to (teller . ((kind number ...) ...)) in source
+;; order. A sealed teller is the private field itself.
 (define *sums* (make-eq-hashtable))
 (define *kind-family* (make-eq-hashtable))  ; a kind -> its family
 
 (define (layout-base l) (hashtable-ref *layout-base* l #f))
 (define (sum-of l) (hashtable-ref *sums* l #f))
 (define (family-of l) (hashtable-ref *kind-family* l #f))
+
+(define (sealed-tag l)
+  (let ([s (sum-of (or (family-of l) l))])
+    (and s (op? (car s)) (car s))))
+
+;; An inherited operator keeps its field maker under a new name.
+;; Zero-size fields can share a byte offset.
+(define (tag-field? f)
+  (let ([tag (sealed-tag (car (hashtable-ref *field-places* f #f)))])
+    (and tag
+         (eq? (car (hashtable-ref *field-makers* f #f))
+              (car (hashtable-ref *field-makers* tag #f))))))
+
+;; Earlier definitions must not have constructed an untagged record,
+;; embedded one, or already named its tag.
+(define *before-seal* (make-eq-hashtable))
+
+(define (before-seal! l)
+  (when (and (layout-def? l) (layout-def-lib l)
+             (lib-checked? (layout-def-lib l)) (not (sealed-tag l)))
+    (hashtable-set! *before-seal* l #t)))
 
 ;; Whether a record of layout k begins as one of layout f does: f is k,
 ;; or a base of it. A field of f is read of such a record.
@@ -6765,6 +6786,9 @@
                     (lookup (cadr form)))])
     (unless (hashtable-contains? *field-offsets* field)
       (schwa-error "S5001: offset-of needs a layout field"))
+    (when (tag-field? field)
+      (schwa-error "S5003: private tag field"))
+    (before-seal! (car (hashtable-ref *field-places* field #f)))
     (make-node (hashtable-ref *field-offsets* field 0) 'lit)))
 
 ;; (size-of layout) is the size in bytes of a layout's record.
@@ -6929,9 +6953,12 @@
 ;; family's own expression of it, written out as a call is.
 (define (kind-number family n since)
   (let ([f (car (sum-of family))])
-    (written-out! f)
-    (written-out f (list (node-wat n)) since (fn-params f) (fn-result f)
-                 '())))
+    (if (op? f)
+        ((op-proc f) n)
+        (begin
+          (written-out! f)
+          (written-out f (list (node-wat n)) since (fn-params f)
+                       (fn-result f) '())))))
 
 ;; (is? kind place) is whether a place of a family is of one of its
 ;; kinds: the family's number of it, compared.
@@ -7121,24 +7148,28 @@
                                    (cdr c))))
                               clauses kinds)]
                    ;; With no else the last kind is what is left.
-                   [body (if other
-                             (case-of index keys arms (cons vars (cdr other))
-                                      hint #f)
-                             (let ([most (- (length arms) 1)])
-                               (case-of index (list-head keys most)
-                                        (list-head arms most)
-                                        (list-ref arms most) hint #f)))])
+                   [body
+                    (cond
+                      [other
+                       (case-of index keys arms (cons vars (cdr other))
+                                hint #f)]
+                      [(and (null? (cdr arms)) (sealed-tag family))
+                       (ex-body (cdar arms) (caar arms) hint)]
+                      [else
+                       (let ([most (- (length arms) 1)])
+                         (case-of index (list-head keys most)
+                                  (list-head arms most)
+                                  (list-ref arms most) hint #f))])])
               (if (and kept (not maybe?))
                   (make-seq `((local.set ,kept ,(node-wat n))) body hint)
                   body))))))))
 
-;; A number that is no kind's of a family: one less than the least of
-;; theirs, as an i32 has it. A place that may be none has it in a
-;; case-is, where it is none.
+;; The missing arm needs an unused key, even if both signed i32
+;; extremes are tags.
 (define (none-number family)
-  (let ([k (- (apply min (apply append (map cdr (cdr (sum-of family)))))
-              1)])
-    (if (< k (- (expt 2 31))) (+ k (expt 2 32)) k)))
+  (let ([keys (apply append (map cdr (cdr (sum-of family))))])
+    (let loop ([n (signed (- (apply min keys) 1) 32)])
+      (if (memv n keys) (loop (- n 1)) n))))
 
 ;; Names, as a message lists them: a, b and c.
 (define (said-all names)
@@ -8155,7 +8186,8 @@
       [(thing-layout of)
        => (lambda (layout)
             (or (hashtable-ref done layout #f)
-                (and (for-all (lambda (f) (accept? (place-of (field-place f))))
+                (and (not (sealed-tag layout))
+                     (for-all (lambda (f) (accept? (place-of (field-place f))))
                               (hashtable-ref *layout-ops* layout '()))
                      (begin (hashtable-set! done layout #t) #t))))]
       [else (assq of word-sizes)]))
@@ -8171,6 +8203,7 @@
          [each (place-size type)]
          [n (const-value-now (cadddr form) "how many a buffer holds")]
          [size (extent "a buffer" each n)])
+    (before-seal! (place-of type))
     (when (and *lib* (lib-checked? *lib*) (not (zeroable? (place-of type))))
       (schwa-error "S5002: buffer element requires construction"))
     (let ([k (make-konst (cadr form) #f *lib*)] [where *cur-where*])
@@ -8573,6 +8606,7 @@
             [f (hashtable-ref names who 'unknown)])
        (when (eq? f 'unknown) (row-error layout "unknown field ~a" name))
        (unless f (row-error layout "duplicate field ~a" name))
+       (when (tag-field? f) (row-error layout "private tag field ~a" name))
        (hashtable-set! names who #f)
        (visit f name (cadr pair))))
    fields)
@@ -8581,8 +8615,10 @@
      (when (hashtable-ref names (op-name f) #f)
        (let ([name (symbol->string (op-name f))]
              [skip (+ 1 (string-length (symbol->string prefix)))])
-         (row-error layout "missing field ~a"
-                    (substring name skip (string-length name))))))
+         (if (tag-field? f)
+             (visit f (op-name f) (car (kind-numbers layout)))
+             (row-error layout "missing field ~a"
+                        (substring name skip (string-length name)))))))
    ops))
 
 ;; Check every row now, even when no code will use it. Numeric fields
@@ -8597,6 +8633,8 @@
     (when (> depth 200) (limit-hit "row depth" 200))
     (unless (and (pair? row) (list? row) (eq? (car row) 'row))
       (row-error layout "expected row"))
+    (when (and (sum-of layout) (sealed-tag layout))
+      (row-error layout "cannot construct a sealed base"))
     (check-fields!
      layout (cdr row)
      (lambda (f name x)
@@ -8627,6 +8665,7 @@
                        ((cddr kind) word 0 v)
                        (add! pos word)))))]
            [else (unsupported)])))))
+  (before-seal! layout)
   (when (or (zero? size) (pair? (layout-params layout)))
     (row-error layout "expected a fixed layout"))
   (when (> bytes #x7fffffff) (row-error layout "rows are too large"))
@@ -9066,9 +9105,12 @@
         (make-layout-def name '() 0 *lib* 1)))
   (unless (null? params) (hashtable-set! *layout-params* self params))
   (when base
+    (when (and (family-of base) (sealed-tag base))
+      (schwa-error "S5003: invalid sealed family"))
     ;; a family is closed by its sum: what begins as it does is one of
     ;; the kinds that it says
-    (when (sum-of base)
+    (when (and (sum-of base)
+               (not (and *session-defs* (lib-checked? *lib*))))
       (schwa-error "~a is one of the layouts that its sum-layout says, \
                     and ~a is none of them"
                    (layout-def-name base) name))
@@ -9093,6 +9135,7 @@
 (define *layout-ops* (make-eq-hashtable))   ; a layout -> its fields'
                                             ; operators, the last first
 (define (field! who self at gives array? make)
+  (before-seal! (place-of gives))
   (let ([op (make who self)])
     (hashtable-set! *field-offsets* op at)
     (hashtable-set! *field-places* op (cons self gives))
@@ -9331,6 +9374,13 @@
     `(func inline (,(sym says ":kind") [,(cadadr form) (@ ,says)]) -> i32
        ,(caddr form))))
 
+;; Stale layouts in a session are no longer subtypes.
+(define (current-subs family)
+  (let ([subs (hashtable-ref *layout-subs* family '())])
+    (if (and *session-defs* (lib-checked? *lib*))
+        (filter (lambda (l) (eq? (lookup (layout-def-name l)) l)) subs)
+        subs)))
+
 ;; (sum-layout (family name) expression [number kind] ...) says that a
 ;; record of the family's layout is one of the kinds, each a layout,
 ;; and how it is told which: the expression is of `name`, a place of
@@ -9339,6 +9389,36 @@
 ;; family's layout is defined in. A layout stays its writer's: nothing
 ;; is laid out here, and nothing kept.
 (define-definer (sum-layout form)
+  (define (invalid) (schwa-error "S5003: invalid sealed family"))
+  (define (check-tag family x)
+    (when (and (pair? x) (eq? (car x) 'sealed)
+               (not (and *lib* (lib-checked? *lib*))))
+      (invalid))
+    (and *lib* (lib-checked? *lib*)
+         (let* ([op (and (list? x) (= (length x) 2) (eq? (car x) 'sealed)
+                         (symbol? (cadr x)) (lookup (cadr x)))]
+                [slot (hashtable-ref *field-places* op #f)])
+           (unless (and slot (eq? (car slot) family) (not (layout-base family))
+                        (not (hashtable-ref *before-seal* family #f))
+                        (not (cdr (hashtable-ref *field-makers* op #f)))
+                        (memq (place-of (cdr slot)) '(i8 u8 i16 u16 i32)))
+             (invalid))
+           op)))
+  (define (sealed-key tag family kind n)
+    (unless (and (eq? (layout-base kind) family)
+                 (not (hashtable-ref *before-seal* kind #f))
+                 (null? (current-subs kind)))
+      (invalid))
+    (let ([writer (assq (place-of (field-place tag)) data-kinds)]
+          [n (cond [(boolean? n) (if n 1 0)]
+                   [(char? n) (char->integer n)]
+                   [else n])])
+      (guard (c [(recoverable? c)
+                 (schwa-error "S5003: invalid sealed tag number")])
+        (unless (and (integer? n) (exact? n))
+          (schwa-error "not an integer"))
+        ((cddr writer) (make-bytevector (cadr writer)) 0 n))
+      (case-key n "a kind's number")))
   (unless (and (list? form) (>= (length form) 4)
                (list? (cadr form)) (= (length (cadr form)) 2)
                (symbol? (caadr form)) (symbol? (cadadr form))
@@ -9359,12 +9439,17 @@
                     there"
                    says (lib-label (layout-def-lib family))))
     (when (sum-of family)
-      (schwa-error "~a has a sum-layout already" says))
+      (unless (and *session-defs* (lib-checked? *lib*))
+        (schwa-error "~a has a sum-layout already" says))
+      (for-each (lambda (k) (hashtable-delete! *kind-family* (car k)))
+                (cdr (sum-of family)))
+      (hashtable-delete! *sums* family))
     (when (family-of family)
       (schwa-error "~a is one of ~a's layouts, and no family of its own"
                    says (layout-def-name (family-of family))))
-    (let ([kinds
-           (map-in-order
+    (let* ([tag (check-tag family (caddr form))]
+           [kinds
+            (map-in-order
             (lambda (k)
               (let ([kind (lookup (cadr k))]
                     [numbers (if (pair? (car k)) (car k) (list (car k)))])
@@ -9385,11 +9470,13 @@
                   (schwa-error "~a is a family, and no kind of another"
                                (cadr k)))
                 (cons kind
-                      (map-in-order
-                       (lambda (n)
-                         (case-key (const-value-now n "a kind's number")
-                                   "a kind's number"))
-                       numbers))))
+                      (if tag
+                          (list (sealed-key tag family kind (car k)))
+                          (map-in-order
+                           (lambda (n)
+                             (case-key (const-value-now n "a kind's number")
+                                       "a kind's number"))
+                           numbers)))))
             (cdddr form))])
       (let loop ([ks kinds])
         (unless (null? ks)
@@ -9410,9 +9497,14 @@
            (schwa-error "~a begins as ~a does, and is none of the kinds \
                          said"
                         (layout-def-name l) says)))
-       (reverse (hashtable-ref *layout-subs* family '())))
-      ((hashtable-ref *definers* 'func #f) (sum-teller form))
-      (hashtable-set! *sums* family (cons (lookup teller) kinds))
+       (reverse (current-subs family)))
+      (cond
+        [(not tag) ((hashtable-ref *definers* 'func #f) (sum-teller form))]
+        [*session-defs*
+         ;; Invisible to source. Keep the declaration for replay.
+         (let ([key (sym "(sealed " says ")")])
+           (def! key (make-konst key 0 *lib*)))])
+      (hashtable-set! *sums* family (cons (or tag (lookup teller)) kinds))
       (for-each (lambda (k) (hashtable-set! *kind-family* (car k) family))
                 kinds))))
 

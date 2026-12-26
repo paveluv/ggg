@@ -3183,3 +3183,7 @@
 ;;; a narrow row field must fit before truncation
 (layout pixel [r u8])
 (data one pixel (row [r 256]))
+;;; a raw module cannot promise private storage
+(layout token [kind i32])
+(layout dot (sub token))
+(sum-layout (token t) (sealed token.kind) [1 dot])

@@ -1833,7 +1833,13 @@
                         [l (@ lib)])
   (let ([was session])
     (set! session l)
+    ;; As on file reload, permit a new case and its revised seal in
+    ;; one transaction. A missing case must fail before publication.
+    (when (and (lib.checked l) (headed? form w-begin)) (sums-later! 1))
     (define-units! form units)
+    (when (and (lib.checked l) (headed? form w-begin))
+      (sums-later! 0)
+      (sums-whole! l))
     (set! session was)
     (unless (= l was)
       (when (exports-again! l)
@@ -1944,6 +1950,7 @@
       (when reshaded (say-shaded!))
       (catch (mistake message path line)
         ;; which was a library's, if it was one that it defined in
+        (sums-later! 0)
         (set! session was)
         (undo! table count filled)
         (shaders-back! named)
@@ -3872,7 +3879,9 @@
         (when (and again (reaches? l l (map-of c-who i32)))
           (fail-at path line
                    "it imports what imports it: the imports go in a circle"))
-        (sums-later! again)
+        ;; A checked module loads into the session's own library.
+        ;; Its new cases and their declaration are one edit too.
+        (sums-later! (or again (lib.checked l)))
         (let ([forms (loading.forms e)])
           (while forms
             (let ([form (form-car forms)])
@@ -3895,8 +3904,8 @@
                 [else (define-units! form units)]))
             (set! forms (form-cdr forms))))
         (sums-later! 0)
+        (when (or again (lib.checked l)) (sums-whole! l))
         (when again
-          (sums-whole! l)
           (as-its-file! l had)
           (set! (lib.exports l) (map-of c-who i32)))
         (unless (= l was)

@@ -1416,7 +1416,8 @@
 (func (needs-value? [t i32]) -> i32
   (when (at-inner t) (return (not (at-maybe? (at-inner t)))))
   (let ([l ((@? layout-def) (nth-layout t))])
-    (and l (layout-def.needs l))))
+    (when l (record-used! (sure l)))
+    (and l (or (layout-def.needs l) (sealed-tag l)))))
 
 ;; One validated scalar or address per leaf. Do not allocate the
 ;; output until all fields fit, even if an invalid layout is huge.
@@ -1465,6 +1466,19 @@
         [prefix (atom-str (sure c-atoms) (def.atom l))]
         [names (layout-def.names l)]
         [args (form-cdr row)])
+    (when-some (tag (sealed-tag l))
+      (unless (layout-def.family l)
+        (row-error l row line "cannot construct a sealed base" none))
+      ;; The inherited spelling has the same slot in every prefix.
+      (use! (i32 l))
+      (let ([s (sure (layout-def.sum (sure (layout-def.family l))))]
+            [p (vec-push! plan)])
+        (map-put! seen (vec-i32 names (sum-def.slot s)) 2)
+        (set! (initializer.offset p) (+ base (field.offset tag)))
+        (set! (initializer.target p) none)
+        (set! (initializer.size p) (at-size (field.gives tag)))
+        (set! (initializer.bits p)
+              (i64 (^ (sum-kind.numbers (kind-of-sum l)))))))
     (while args
       (expression-work!)
       (let ([pair (form-car args)])
@@ -1477,8 +1491,9 @@
           (unless (and (is? field d)
                        (= (field.layout (sure-is field d)) (i32 l)))
             (row-error l pair line "unknown field " name))
-          (when (map-has? seen key)
-            (row-error l pair line "duplicate field " name))
+          (case (map-get seen key 0)
+            [(1) (row-error l pair line "duplicate field " name)]
+            [(2) (row-error l pair line "private tag field " name)])
           (map-put! seen key 1)
           (let ([f (sure-is field d)] [at (+ base (field.offset f))]
                 [value (form-car (form-cdr pair))])
@@ -1511,6 +1526,7 @@
   (let ([rows (form-cdr (form-cdr (form-cdr form)))]
         [n (form-length rows)] [size (layout-def.size l)]
         [plan (vec-of c-who initializer)])
+    (record-used! l)
     (when (or (layout-def.takes l) (= size 0))
       (row-error l form line "expected a fixed layout" none))
     (when (>u n (/u #x7fffffff size))
@@ -1684,6 +1700,9 @@
                    "a layout that takes types begins as no other does"))
         ;; a family is closed by its sum: what begins as it does is one
         ;; of the kinds that it says
+        (when (and (layout-def.family (sure-is layout-def b))
+                   (sealed-tag (sure-is layout-def b)))
+          (bad-seal says line))
         (when (and (layout-def.sum (sure-is layout-def b))
                    ;; but for one that a session defines again
                    (not (kind-again? (sure-is layout-def b)
@@ -1700,6 +1719,9 @@
         (set! (layout-def.base (sure l)) (sure-is layout-def b))
         (set! (layout-def.next-sub (sure l))
               (layout-def.subs (sure-is layout-def b)))
+        (when c-session-defs
+          (word-changes!
+           ((@ i32) (place-of (layout-def.subs (sure-is layout-def b))))))
         (set! (layout-def.subs (sure-is layout-def b)) l)
         (let ([names (layout-def.names (sure-is layout-def b))]
               [skip
@@ -1816,7 +1838,7 @@
                             (field-new who line at -1 -1 t-i32 (i32 l)
                                        (at-of (i32 in) 0 0 0 0) -1)
                             line)
-               (when (layout-def.needs (sure-is layout-def in))
+               (when (needs-value? (at-of (i32 in) 0 0 0 0))
                  (set! (layout-def.needs (sure l)) 1))
                (inc! at (layout-def.size (sure-is layout-def in)))
                (set! most (max most to)))]
@@ -1917,6 +1939,10 @@
 
 ;; Whether two sums say the same kinds, each by the same numbers.
 (func (same-sum? [a (@ sum-def)] [b (@ sum-def)]) -> i32
+  (unless (and (= (sum-def.tag a) (sum-def.tag b))
+               (or (not (sum-def.tag a))
+                   (= (sum-def.slot a) (sum-def.slot b))))
+    (return 0))
   (unless (= (vec-count (sum-def.kinds a)) (vec-count (sum-def.kinds b)))
     (return 0))
   (for (i 0 (vec-count (sum-def.kinds a)))
@@ -1973,6 +1999,41 @@
     (unless (and (>= v -2147483648) (<= v 4294967295))
       (fail-at c-path line "case: a kind's number is not an i32"))
     (i32 v)))
+
+(func (bad-seal [x (@? form)] [line i32]) -> never
+  (observing (see-rule "S5003") (see-rejected (i32 x)))
+  (fail-at c-path line "S5003: invalid sealed family"))
+
+;; Closed checked modules have no other writer. Require a real scalar
+;; field, before any storage or enclosing layout has used these bytes.
+(func (seal! [s (@ sum-def)] [l (@ layout-def)] [x (@? form)] [line i32])
+  (let ([checked (lib.checked (sure c-lib))])
+    (unless (headed? x w-sealed) (return))
+    (when (and checked (not (layout-def.base l)) (not (layout-def.used l))
+               (= (form-length x) 2) (form-id? (form-car (form-cdr x))))
+      (when-is (f field (lib-ref c-lib (form-atom (form-car (form-cdr x)))))
+        (when (and (= (field.layout f) (i32 l))
+                   (= (field.type f) t-i32) (!= (field.load f) -1))
+          (use! (i32 f))
+          (for (i 0 (vec-count (layout-def.names l)))
+            (when (= (vec-i32 (layout-def.names l) i) (def.atom f))
+              (set! (sum-def.slot s) i)
+              (set! (sum-def.tag s) f)
+              (return))))))
+    (bad-seal x line)))
+
+(func (check-kind! [l (@ layout-def)] [family (@ def)] [tag (@ field)]
+                   [key (@? form)] [line i32])
+  (unless (and (= (layout-def.base l) family) (not (layout-def.used l)))
+    (bad-seal key line))
+  (let ([sub (layout-def.subs l)])
+    (while-some (at sub (layout-def.next-sub at))
+      (when (still? at) (bad-seal key line))))
+  ;; Reuse the row writer's signed, unsigned and width rules.
+  (unless (and (= (form-kind key) kind-int)
+               (plan-value! (mem-new c-who initializer) tag key))
+    (observing (see-rule "S5003") (see-rejected (i32 key)))
+    (fail-at c-path line "S5003: invalid sealed tag number")))
 
 ;; (sum-layout (family name) expression [number kind] ...) says that a
 ;; record of the family's layout is one of the kinds, each a layout,
@@ -2035,6 +2096,7 @@
                                              (layout-def.family
                                               (sure-is layout-def family))))))
                             "'s layouts, and no family of its own")))
+      (seal! s (sure-is layout-def family) (form-car rest) line)
       (let ([k (form-cdr rest)])
         (while k
           (let ([key (form-car (form-car k))]
@@ -2071,6 +2133,9 @@
               (fail-at c-path line
                        (string-of (str named) " is a family, and no kind "
                                   "of another")))
+            (when-some (tag (sum-def.tag s))
+              (check-kind! (sure-is layout-def kind) (sure family)
+                           tag key line))
             (if (= (form-kind key) kind-pair)
                 (let ([ks key])
                   (for (i 0 count)
@@ -2105,6 +2170,13 @@
                        (string-of "sum-layout: the number "
                                   (int (vec-i32 all i))
                                   " is of two kinds")))))
+        ;; A nullable match needs an unused key. One below the least
+        ;; can wrap onto a real tag when both signed extremes occur.
+        (let ([low (vec-i32 all 0)])
+          (for (i 1 (vec-count all)) (set! low (min low (vec-i32 all i))))
+          (dec! low)
+          (while (vec-has? all low) (dec! low))
+          (set! (sum-def.missing s) low))
         ;; what begins as the family does is one of its kinds: the
         ;; first that was defined and is none is said
         (let ([sub (layout-def.subs (sure-is layout-def family))]
@@ -2121,42 +2193,57 @@
                       (str (atom-str (sure c-atoms) (def.atom lacks)))
                                 " begins as " (str said)
                                 " does, and is none of the kinds said"))))
-        ;; the function that tells: the expression, of a place of the
-        ;; family, written out wherever it is asked:
-        ;;   (func inline (family:kind [name (@ family)]) -> i32
-        ;;     expression)
-        (let ([teller (name-atom (string-of (str said) ":kind"))]
-              [of (form-cons (sure c-forms) (form-symbol (sure c-forms) w-@)
-                             (form-cons (sure c-forms) says none line) line)]
-              [param (form-cons (sure c-forms) (form-car (form-cdr head))
-                                (form-cons (sure c-forms) of none line) line)]
-              [named
-               (form-cons (sure c-forms) (form-symbol (sure c-forms) teller)
-                          (form-cons (sure c-forms) param none line) line)]
-              [body (form-cons (sure c-forms) (form-car rest) none line)]
-              [result
-               (form-cons (sure c-forms) (form-symbol (sure c-forms) w-->)
-                          (form-cons (sure c-forms)
-                                     (form-symbol (sure c-forms) w-i32)
-                                     body line)
-                          line)])
-          (define-func!
-            (form-cons (sure c-forms) (form-symbol (sure c-forms) w-func)
-                       (form-cons (sure c-forms)
-                                  (form-symbol (sure c-forms) w-inline)
-                                  (form-cons (sure c-forms) named result line)
-                                  line)
-                       line)
-            line)
-          (set! (sum-def.teller s) (i32 (lib-ref c-lib teller))))
+        (unless (sum-def.tag s)
+          ;; the function that tells: the expression, of a place of the
+          ;; family, written out wherever it is asked:
+          ;;   (func inline (family:kind [name (@ family)]) -> i32
+          ;;     expression)
+          (let ([teller (name-atom (string-of (str said) ":kind"))]
+                [of (form-cons (sure c-forms) (form-symbol (sure c-forms) w-@)
+                               (form-cons (sure c-forms) says none line) line)]
+                [param (form-cons (sure c-forms) (form-car (form-cdr head))
+                                  (form-cons (sure c-forms) of none line) line)]
+                [named
+                 (form-cons (sure c-forms) (form-symbol (sure c-forms) teller)
+                            (form-cons (sure c-forms) param none line) line)]
+                [body (form-cons (sure c-forms) (form-car rest) none line)]
+                [result
+                 (form-cons (sure c-forms) (form-symbol (sure c-forms) w-->)
+                            (form-cons (sure c-forms)
+                                       (form-symbol (sure c-forms) w-i32)
+                                       body line)
+                            line)])
+            (define-func!
+              (form-cons (sure c-forms) (form-symbol (sure c-forms) w-func)
+                         (form-cons (sure c-forms)
+                                    (form-symbol (sure c-forms) w-inline)
+                                    (form-cons (sure c-forms) named result line)
+                                    line)
+                         line)
+              line)
+            (set! (sum-def.teller s) (i32 (lib-ref c-lib teller)))))
+        (when (and c-session-defs (not was))
+          (word-changes! ((@ i32)
+                          (place-of (layout-def.sum
+                                     (sure-is layout-def family))))))
         (set! (layout-def.sum (sure-is layout-def family)) s)
         (for (i 0 m)
-          (set! (layout-def.family (sum-kind.kind (vec-at kinds i)))
-                (sure-is layout-def family)))
+          (let ([k (sum-kind.kind (vec-at kinds i))])
+            (when c-session-defs
+              (word-changes! ((@ i32) (place-of (layout-def.family k)))))
+            (set! (layout-def.family k) (sure-is layout-def family))))
         (when-some (was was)
           (unless (same-sum? was s)
             (sum-changed! (sure-is layout-def family) was)
-            (sum-changed! (sure-is layout-def family) s)))))))
+            (sum-changed! (sure-is layout-def family) s)))
+        ;; A session replays this unit when the prefix or a case changes.
+        ;; Its private name cannot occur in source. The value tracks the
+        ;; same interface version that invalidates dependent matches.
+        (when (and c-session-defs (sum-def.tag s))
+          (let ([id (name-atom (string-of "(sealed " (str said) ")"))]
+                [k (konst-new id line konst-ready)])
+            (set! (konst.value k) (i64 (def.changed (sure family))))
+            (lib-define! id k line)))))))
 
 ;; Returns what a field's type names, or none. The layout is made of it:
 ;; a session makes the layout again when that is given again.

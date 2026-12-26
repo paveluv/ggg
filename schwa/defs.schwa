@@ -32,6 +32,7 @@
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
+   sealed-tag record-used!
    any-row types-row at-any at-applied at-like at-args at-var thing-name
    any-names any-names! any-named? any-env any-env! any-bound
    any-bound-of any-missed any-missed! subst-any any-in? names-any?
@@ -1753,6 +1754,7 @@
 ;; operators, atoms, which go where its own name does.
 (def-record layout-def [size i32] [names (vec i32)] [align i32]
   [needs i32]                           ; zero bits cannot form this record
+  [used i32]                            ; already used before sealing
   [takes i32]                           ; the names in its head, of one
                                         ; that takes types: a row of
                                         ; atoms; or 0
@@ -1833,13 +1835,29 @@
 ;; expression of a place of it, and the kinds in the order written,
 ;; each with its numbers, a row of them.
 (layout sum-kind [kind (@ layout-def)] [count i32] [numbers (@ i32)])
-(layout sum-def [teller i32] [kinds (vec sum-kind)])
+(layout sum-def [teller i32] [tag (@? field)] [slot i32] [missing i32]
+  [kinds (vec sum-kind)])
 
 (func (sum-new!) -> (@ sum-def)
   (let ([s (mem-new c-who sum-def)])
     (set! (sum-def.teller s) 0)
+    (set! (sum-def.tag s) none)
     (vec-init! (sum-def.kinds s) c-who (size-of sum-kind))
     s))
+
+;; Both names for an inherited field describe the same bytes.
+(func (sealed-tag [l (@ layout-def)]) -> (@? field)
+  (when-some (s (layout-def.sum (some-or (layout-def.family l) l)))
+    (return (sum-def.tag s)))
+  none)
+
+;; Reject late sealing. Otherwise a pre-existing buffer, row or
+;; enclosing layout could retain the old zero and initialization rules.
+(func (record-used! [l (@ layout-def)])
+  (when (and (lib.checked (sure (def.lib l))) (not (layout-def.used l))
+             (not (sealed-tag l)))
+    (word-changes! (place-of (layout-def.used l)))
+    (set! (layout-def.used l) 1)))
 
 ;; A kind's row in its family's sum: a kind has a family, which has a
 ;; sum.

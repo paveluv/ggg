@@ -151,6 +151,19 @@ ${description('offset-of').exampleContext}
 ${show('offset-of')}
 \`\`\`
 
+## Sealed sums
+
+In a \`(checked)\` module, name a private integer field and one
+distinct tag per direct subtype. Construct a subtype with \`row\`.
+The compiler fills its tag. Keep record bytes private to the module.
+Use scalar parameters and results at the host boundary.
+
+\`\`\`scheme
+${checkedDescription('case-is').exampleContext}
+
+${examples(checkedDescription, ['case-is', 'is?'])}
+\`\`\`
+
 ## Checked views and elements
 
 The [prefix sum](../examples/prefix-sum.schwa) uses a \`(checked)\` header.

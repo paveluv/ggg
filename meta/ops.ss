@@ -909,6 +909,8 @@
     (and (place-node? n) (place-maybe? (node-type n))))
   (let ([t (node-type (find place-node? nodes))]
         [a (car nodes)])
+    (when (and (memq who '(+ - i32 i64)) (sealed-tag (place-of t)))
+      (schwa-error "S4000: checked record places have no address arithmetic"))
     (case who
       [(i32 i64)
        ;; an address is of the memory's width

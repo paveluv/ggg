@@ -61,6 +61,14 @@ try {
   const buffer = '(buffer links link 1)';
   const [unsafe] = check(link + '\n' + buffer, '(checked)');
   verify(unsafe, 'S5002', buffer, file, link);
+
+  const leaf = '(layout leaf (sub node))';
+  const inspect = '(offset-of leaf.tag)';
+  const [tag] = check(`(layout node [tag i32])
+${leaf}
+(sum-layout (node v) (sealed node.tag) [1 leaf])
+(func (inspect) -> i32 ${inspect})`, '(checked)');
+  verify(tag, 'S5003', inspect, file, leaf);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

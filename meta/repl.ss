@@ -442,12 +442,20 @@
                        names))
                  names sources)])
       (if (eq? more names) names (touched more))))
-  (let ([names (touched changed)])
+  (let* ([names (touched changed)]
+         ;; A tag edit changes every stored row that embeds a member
+         ;; and the visibility of field offsets in constants.
+         [retag? (and (lib-checked? session)
+                      (exists (lambda (s)
+                                (and (headed-by? (car s) '(sum-layout))
+                                     (memq (cadr s) names)))
+                              sources))])
     (fold-left
      (lambda (made s)
        (cond
          [(exists (lambda (n) (memq n own)) (cdr s)) made]
-         [(names-one? (made-of (car s)) names)
+         [(or (names-one? (made-of (car s)) names)
+              (and retag? (headed-by? (car s) '(data const))))
           (append made (still-builds (cadr s)
                                      (define-part! (car s) (car s))))]
          [(function? s)
@@ -539,6 +547,17 @@
                           '())]
                [own (still-there own)]
                [again (still-there again)])
+          ;; A compound edit can add a subtype alongside its case.
+          ;; It must be covered by the end of the same transaction.
+          (when (lib-checked? session)
+            (for-each
+             (lambda (e)
+               (let* ([l (caddr e)] [base (layout-base l)])
+                 (when (and base (sealed-tag base)
+                            (eq? (lookup (car e)) l)
+                            (not (eq? base (family-of l))))
+                   (schwa-error "S5003: invalid sealed family"))))
+             *session-defs*))
           (build-fns! own)
           (for-each (lambda (d)
                       (when (fn? d) (still-builds (fn-name d)
@@ -625,6 +644,8 @@
   (let* ([t (form-type form)]
          [result (cond [(memq t '(void never)) #f] [else t])]
          [f (make-fn* '%run '() result (list form) #f #f)])
+    (when (and (lib-checked? session) (place? result))
+      (schwa-error "S4000: operation outside the checked subset"))
     (when (and result
                (exists (lambda (t) (string=? (type-word t) "vector"))
                        (if (pair? result) result (list result))))
@@ -729,7 +750,17 @@
 ;; runs has its address.
 (define (statement! form)
   (guard (c [#t (memory-back!) (raise c)])
-    (build-statement! form))
+    (if (lib-checked? session)
+        (let ([sums (hashtable-copy *sums* #t)]
+              [kinds (hashtable-copy *kind-family* #t)]
+              [used (hashtable-copy *before-seal* #t)])
+          (guard (c [#t
+                     (set! *sums* sums)
+                     (set! *kind-family* kinds)
+                     (set! *before-seal* used)
+                     (raise c)])
+            (build-statement! form)))
+        (build-statement! form)))
   (memory-back!))
 
 (define (build-statement! form)

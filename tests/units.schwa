@@ -4357,3 +4357,16 @@
 
 (test labels-of-a-loop
   (check (= (turns-by-name) 2)))
+
+;; A nullable match needs a genuine hole even if min - 1 wraps.
+(layout extreme [tag i32])
+(layout least-tag (sub extreme))
+(layout greatest-tag (sub extreme))
+(sum-layout (extreme x) (extreme.tag x)
+  [-2147483648 least-tag] [2147483647 greatest-tag])
+(data highest greatest-tag (row [tag 2147483647]))
+(func (classify-tag [x (@? extreme)]) -> i32
+  (case-is x [(_ least-tag) 1] [(_ greatest-tag) 2] [else 3]))
+(test nullable-sum-extremes
+  (check (= (classify-tag highest) 2))
+  (check (= (classify-tag none) 3)))

@@ -285,6 +285,21 @@ add('case-is', [place, clauses],
   'Evaluate once. Match the tag and run one clause with its snapshot.',
   '(case-is tree [(v leaf) 1] [(s stem) 2])', 1,
   { ...snapshot, exampleContext });
+const sealed = {
+  ...checked, ...snapshot,
+  exampleContext: `(layout expr [kind i32])
+(layout number (sub expr) [value i32])
+(layout argument (sub expr) [index i32])
+(sum-layout (expr e) (sealed expr.kind) [1 number] [2 argument])
+(data literal number (row [value 42]))`,
+};
+add('case-is', [place, clauses],
+  'Match a sealed value once. Add an else if it can be none.',
+  `(let ([x (@ expr) literal])
+  (case-is x [(n number) (number.value n)] [(a argument) 0]))`, 42,
+  { ...sealed, failure: 'Cover every case or supply an else.' });
+add('is?', [kind, place], 'Test the private tag. A missing place gives zero.',
+  '(let ([x (@ expr) literal]) (is? number x))', 1, sealed);
 for (const tagged of [false, true]) {
   const match = tagged ? 'v leaf p' : 'v p';
   const source = tagged ? '(@? item) tree' : '(@? i32) cells';

@@ -4,6 +4,13 @@
 (define (checked-scalar? x)
   (and (id? x) (memq (id-name x) '(i32 i64 f32 f64))))
 
+;; Only an already sealed layout has a trusted typed place here.
+(define (checked-type? x)
+  (or (checked-scalar? x)
+      (and (list? x) (= (length x) 2) (id? (car x))
+           (memq (id-name (car x)) '(@ @?))
+           (sealed-tag (layout-named (cadr x))))))
+
 (define (checked-definition! form)
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
@@ -22,6 +29,10 @@
                               (exact? (caddr field)))))
                    (cddr form)))
        (schwa-error "S4000: checked needs a fixed layout"))]
+    [(sum-layout)
+     (unless (and (>= (length form) 3) (pair? (caddr form))
+                  (eq? (caaddr form) 'sealed))
+       (outside))]
     [(data)
      (unless (and (>= (length form) 3) (layout-named (caddr form)))
        (outside))]
@@ -36,17 +47,20 @@
        (unless (and (null? (anys-of tail))
                     (for-all (lambda (p)
                                (and (list? p) (= (length p) 2)
-                                    (checked-scalar? (cadr p))))
+                                    (checked-type? (cadr p))))
                              (cdadr form))
                     (or (null? tail) (not (eq? (car tail) '->))
                         (and (pair? (cdr tail))
-                             (checked-scalar? (cadr tail)))))
-         (schwa-error "S4000: checked functions take and return scalars")))]
+                             (checked-type? (cadr tail)))))
+         (schwa-error "S4000: expected a scalar or sealed place")))]
     [(expose)
      (unless (and (= (length form) 3) (string? (cadr form))
                   (symbol? (caddr form))
                   (let ([f (lookup (caddr form))])
-                    (and (fn? f) (eq? (fn-lib f) *lib*))))
+                    (and (fn? f) (eq? (fn-lib f) *lib*)
+                         (not (place? (fn-result f)))
+                         (for-all (lambda (p) (not (place? (cdr p))))
+                                  (fn-params f)))))
        (outside))]
     [(macro) (void)]
     [else (outside)]))
@@ -248,7 +262,15 @@
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (outside))
     (let ([v (value (cadadr x) vars)])
-      (unless (and (proof? v) (proof-hit v)) (outside))
+      (cond
+        [(not (proof? v))
+         (when (lookup (car x)) (outside))
+         (let ([inner (cons (cons (caadr x) 'scalar) vars)])
+           (cons* (car x) (list (caadr x) v) (branch (caddr x) inner)
+                  (map (lambda (b) (branch b vars)) (cdddr x))))]
+        [(proof-hit v) (match-hit x vars v)]
+        [else (outside)])))
+  (define (match-hit x vars v)
       ;; A saved optional has its own snapshot. Its source index
       ;; could have changed or been shadowed before this match.
       (let* ([test (proof-hit v)]
@@ -262,7 +284,22 @@
              [inner (cons (cons (caadr x) p) vars)]
              [yes (branch (caddr x) inner)]
              [no (map (lambda (b) (branch b vars)) (cdddr x))])
-        (car (capture v (list `(if ,hit ,yes ,@no)))))))
+        (car (capture v (list `(if ,hit ,yes ,@no))))))
+  ;; Retain the original clause head for the ordinary exhaustiveness
+  ;; check. Each arm sees only its own new lexical binding.
+  (define (match-kind x vars)
+    (define (clause c)
+      (unless (and (pair? c) (list? c)) (outside))
+      (let* ([head (car c)]
+             [scope (cond
+                      [(named? head 'else) vars]
+                      [(and (pair? head) (list? head) (for-all id? head))
+                       (if (named? (car head) '_) vars
+                           (cons (cons (car head) 'scalar) vars))]
+                      [else (outside)])])
+        (cons head (body (cdr c) scope))))
+    (unless (and (pair? (cdr x)) (not (lookup (car x)))) (outside))
+    (cons* (car x) (scalar (cadr x) vars) (map clause (cddr x))))
   (define (each x vars)
     (unless (and (pair? (cdr x)) (list? (cadr x)) (= (length (cadr x)) 2)
                  (id? (caadr x)))
@@ -316,7 +353,7 @@
                   [bare? (and (not typed?) (checked-scalar? a)
                               (not (assq a vars)))]
                   [init (cond
-                          [(and typed? (checked-scalar? a))
+                          [(and typed? (checked-type? a))
                            (scalar (caddr b) vars)]
                           [typed?
                            (unless (and (list? a) (= (length a) 2)
@@ -388,6 +425,11 @@
         [(slice-prefix slice-sub) (subview x vars (eq? head 'slice-sub))]
         [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
         [(if-some) (match-element x vars)]
+        [(case-is) (match-kind x vars)]
+        [(is?)
+         (unless (and (= (length x) 3) (id? (cadr x)) (not (lookup (car x))))
+           (outside))
+         (list (car x) (cadr x) (scalar (caddr x) vars))]
         [(slice-len)
          (unless (= (length x) 2) (outside))
          (let ([v (view (cadr x) vars)])
@@ -407,17 +449,23 @@
            (cond
              [(hashtable-ref *field-places* d #f)
               => (lambda (slot)
-                   (unless (and (= (length x) 2) (id? (cadr x))
+                   (unless (and (= (length x) 2)
                                 (not (cdr (hashtable-ref *field-makers* d #f)))
                                 (assq (place-of (cdr slot)) data-kinds))
                      (outside))
-                   (let-values ([(k lib) (resolve (cadr x) vars)])
-                     (unless (and (konst? k) (eq? (konst-lib k) home)
-                                  (> (hashtable-ref *data-sizes* k 0) 0)
-                                  (eq? (hashtable-ref *konst-types* k #f)
-                                       (at-type (car slot) #f)))
-                       (outside))
-                     (list (car x) (private (id-name (cadr x))))))]
+                   (when (tag-field? d)
+                     (schwa-error "S5003: private tag field"))
+                   (if (sealed-tag (car slot))
+                       (list (car x) (scalar (cadr x) vars))
+                       (begin
+                         (unless (id? (cadr x)) (outside))
+                         (let-values ([(k lib) (resolve (cadr x) vars)])
+                           (unless (and (konst? k) (eq? (konst-lib k) home)
+                                        (> (hashtable-ref *data-sizes* k 0) 0)
+                                        (eq? (hashtable-ref *konst-types* k #f)
+                                             (at-type (car slot) #f)))
+                             (outside))
+                           (list (car x) (private (id-name (cadr x))))))))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
              [(or (memq head alike-ops)
@@ -440,10 +488,15 @@
        (let-values ([(d lib) (resolve x vars)])
          (cond
            [(pair? d) (if (eq? (cdr d) 'scalar) x (cdr d))]
+           [(and (not d) (named? x 'none)) x]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])
               (cond
                 [(not bytes) x] ; an offset-of constant
+                [(and (> bytes 0)
+                      (sealed-tag
+                       (place-of (hashtable-ref *konst-types* d #f))))
+                 (private (konst-name d))]
                 [(eq? (hashtable-ref *konst-types* d #f) (at-type 'i32 #f))
                  (let ([n (quotient bytes 4)])
                    (make-proof d n n #f #f #f '() d))]
