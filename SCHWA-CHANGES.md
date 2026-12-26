@@ -3,9 +3,107 @@
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
-and explicit source selection (M3B). See the
+explicit source selection (M3B) and read-only queries (M3C). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M3C. Read-only queries
+
+Commit `37a6996` adds [schwa-tool](schwa-manual/tools.md#read-only-queries)
+and a generated [language card](schwa-manual/language-card.md).
+Run `./build tool` from the tree root. The CLI has no destination argument.
+Its backend imports file size, read and directory listing only. The CLI
+never passes its arguments to the file-writing compiler.
+
+- `check` runs the regular build, in-memory Wasm encoding and check of
+  remaining definitions in order. A successful check needs only source
+  hashes. A failed check gets a clean traced build, including fresh
+  hashes. A unique local spelling correction requires one additional
+  successful build with the replacement held in memory. No request
+  reuses a session or runs the user's program.
+- `describe` uses session metadata and the module's actual lookup rules.
+  The use list covers root-module lookups. Effects cover direct
+  operations. Examples of user names are uses or declarations. Some
+  contextual instructions have no example.
+- `explain` associates reader occurrences with expansions, proof origins,
+  writes and encoded instructions. It distinguishes ordinary folded
+  branches from unexpanded static arms. A repeated expansion has one
+  representative trace. Encoded sizes are for whole function bodies.
+- The regular [observation macros](schwa/observe.schwa) erase the hooks
+  during expansion. Only the [tool build](tools/inspect/schwa/tool.schwa)
+  resolves them to host calls. The CLI target parser and cancellation
+  poll now live in [command.schwa](schwa/command.schwa).
+
+### Verification
+
+- The [file comparison](tests/tool.mjs) matched 60 real builds including
+  all 37 compiler fixtures, ordered library roots, linking, unused
+  definitions, inline and macro errors, target combinations, shader-only
+  failures and the error cap. The project stayed unchanged. A separate
+  comparison reproduced all 603 diagnostic cases and 70 header cases
+  from their JSON records, including the order, files and lines.
+- [Explanations](tests/explain.mjs) cover repeated symbols, CRLF and UTF-8
+  ranges, exact opcode offsets, inlining, proof use and invalidation,
+  checked edits, cancellation and a successful following request.
+  [Descriptions](tests/describe.mjs) cover prefixes, privacy, filters,
+  target constraints, layout, effects, macros and machine instructions.
+- [The card test](tests/language-card.mjs) executed 108 examples with
+  expected results and 366 additional scalar and SIMD smoke tests.
+  It checks the digest of compiler words, instruction signatures,
+  prelude templates and evaluation records. The compiler suite runs
+  all four tool tests.
+- Chez, both self-builds and the high-memory build agreed. The compiler
+  suite passed 37 fixtures, 50 common and 13 self-host-only programs.
+  All 400 meta checks, 142 units in both modes, 22 expansion cases and
+  cancellation passed. The memory-checked compiler matched 98 modules
+  and all 673 diagnostic and header cases and handled 240 malformed
+  inputs. Both session suites, reloads, threads and forced sweeps passed.
+- All 13 benchmarks, 63 programs and 37 fixtures kept their M3B bytes.
+- The 92 shader cases, 75 SPIR-V validations, MSL output checks,
+  flock, sky and flight clock passed. Combined WGSL and SPIR-V queries
+  succeeded on Tailwind and Starlings. Metal and Tint were unavailable.
+
+### Compiler growth
+
+Against `450f57e`, both **schwac (354,605 bytes)** and the **REPL
+(304,103 bytes)** remained byte-for-byte identical. The separate
+tool backend is **363,312 bytes**. Changes to `meta/` and `schwa/`
+added 308 lines and removed 61, a net **+247**. Of those, 150 are the
+tool-only definition queries. The full implementation change including
+the Node host, tests and generated card is +2,131/−61 lines.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 147.11 → 147.10 | −0.01% | +0.44% | 232.28 → 236.08 |
+| Tailwind | 56.28 → 56.01 | −0.48% | −0.33% | 59.92 → 58.71 |
+| Tiny module | 18.85 → 18.82 | −0.18% | +0.66% | 20.70 → 20.45 |
+
+[Compiler-growth](tools/compiler-growth.mjs) ran on CPU 3 of a Threadripper
+PRO 9965WX with Node 26.14.0. Each pass alternated 61 pairs of fresh
+processes after three warmups. Tests on other cores overlapped the first
+run. The repeat self-build median was 145.54 → 146.18 ms. A 31-pair
+`--inline` run kept both sizes and measured 55.84 → 55.40 ms nested and
+28.62 → 28.88 ms wide. Chez bootstrap took 680.85 → 691.90 ms (+1.62%)
+over 15 alternating pairs after two warmups. The M3B warm-session
+experiment gave 9.56 → 9.68 and 9.61 → 9.71 microseconds per edit.
+
+A separate 31-pair comparison on CPU 4 measured the **cost of a
+successful query** against a normal build on the same tree. These
+include Node startup and the query launcher. A failed query pays for
+the traced build too.
+
+| Input | Build median ms | Check median ms | Build p95 ms | Check p95 ms |
+|---|---:|---:|---:|---:|
+| Compiler | 151.73 | 166.06 | 220.98 | 199.02 |
+| Tailwind | 59.44 | 68.53 | 62.79 | 72.03 |
+| Tiny module | 21.10 | 27.61 | 22.47 | 29.71 |
+
+Since `acb3890` the core has grown by **9,425 bytes (+2.73%)** and
+**1,506 lines** under `meta/` and `schwa/`. The two 61-pair runs gave
+self-build median changes of +4.76% and +6.64%, Tailwind +4.86% and
++3.39%, and the tiny module +0.73% and +0.61%. Neither review threshold
+was reached. Per-phase timing, peak arena use and agent repair rates
+were not measured.
 
 ## M3B. Source selection and branch checking
 
@@ -825,11 +923,9 @@ These checks establish parity for those specific implementations.
    Preserve branch diagnostics, argument order, local initialization and
    the byte comparisons above. Retire `known-set` when the replacement
    meets those conditions and improves the stress cases.
-2. **Expose the compiler's decisions (M3C).** Give the read-only tool
-   its own entry point. Compare its checks with actual builds. Show
-   static selection, ordinary folding, the arithmetic domain of a
-   literal expression and the origins and invalidations of proofs.
-   Use those facts to suggest deletion of redundant assertions.
+2. **Remove redundant assertions.** Use the tool's proof origins to
+   identify candidates. Check that each removal preserves all intended
+   builds and their output before proposing an edit.
 
 Checked views and lifetime checking across calls remain open.
 Single evaluation alone cannot guarantee that an arbitrary delta

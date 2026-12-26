@@ -31,6 +31,96 @@ of the module named for it, and a host takes the one that its GPU does;
 with none said, no shader is written. `(built-for? spirv)` is known as a
 module is built ([language.md](language.md), "Constants and macros").
 
+## Read-only queries
+
+Build the tool once from the tree root, then run it from your project
+directory. Rebuild after changing compiler sources. The launcher uses
+Node and `out/schwa-tool.wasm`. Queries take **no output path**. Keep
+using `schwac` for file builds. Its second path is an output it removes
+before building.
+
+```sh
+./build tool
+./schwa-tool check tests/compile/one.schwa --jsonl
+./schwa-tool check tests/shade.schwa wgsl+spirv --jsonl
+./schwa-tool describe tests/compile/prefixed.schwa s:spot-area --jsonl
+./schwa-tool explain tests/compile/one.schwa --byte 171 --jsonl
+./schwa-tool explain tests/compile/prefixed.schwa \
+  --file tests/compile/lib/shapes.schwa --byte 887 --jsonl
+```
+
+Each command builds the root module from scratch. Pass `--lib DIR`
+as often as needed, in lookup order. Wasm is always included. Options
+are `wgsl`, `spirv`, `msl`, `checks`, `names` and `places`. A combined
+set can select different source from either individual build. Check
+each set you ship.
+
+- **check** builds, links and encodes in memory, then checks remaining
+  CPU definitions. It respects target exclusions and generates reachable
+  shaders. Run external shader validators separately. On a failure it
+  repeats the build with source tracing and uses that run's results.
+- **describe** looks up a visible name in the root module, including
+  prefixes and import filters. Inspect `definition`, `signature`, `params`,
+  `evaluation`, `mutations`, `invalidation`, `failure` and `constraints`.
+  A null unit means no unit is known. `usesPartial` marks root lookups.
+  `effectsPartial` covers direct operations only. A callee or another
+  expansion can have other effects. `exampleKind` distinguishes tested
+  expressions, checked uses and source declarations. An example may need
+  `exampleContext` or be absent for a contextual instruction. Queries
+  never execute user code.
+- **explain** picks the smallest source form containing `--byte N` in
+  the root or a loaded dependency given by `--file`. Byte 171 in
+  `one.schwa` selects `42`. The four-byte function body includes local
+  declarations and the final `end`, with `i32.const` at offset one. A fused
+  expression has no separate byte cost. `instructions` lists attributed
+  Wasm operations with body-relative `instructionOffsets`. `functionBytes`
+  excludes the body length prefix. A source-only form has no expression
+  type. `contextRange` identifies an enclosing expression when needed.
+  One source form may expand more than once. The tool prefers a linked
+  expansion and shows its call stack.
+
+`facts` records local presence on entry, its origins and whether the
+expression used or invalidated it. `guards` gives the origins of used
+facts. `choice.arm` is zero-based. For an `if`, zero selects the true
+arm. A folded ordinary arm can be erased and still have a type. A
+skipped static arm has none. An unlinked CPU function has no encoded
+size. `arithmetic` distinguishes literal and machine operations.
+`literal` is text so a 64-bit integer survives JSON.
+
+### Reading a reply
+
+Each line is a JSON object with `v` equal to 1. `--jsonl` is the default.
+A successful check emits just a `summary`. The other queries add a
+`description` or `explanation`. A `diagnostic` carries a code, severity,
+message, file, range, related locations, expansion steps and edits.
+Type mismatches can include `expected` and `actual`. A macro's call and
+definition have separate locations. A location can be unavailable for
+a module-wide error.
+
+All ranges are half-open UTF-8 **byte** offsets into the original file.
+Preserve CRLF. The last line gives `success`, `errors`, `truncated`,
+`cancelled`, `targets` and `sources`. Truncation means the compiler hit
+the 20-error limit. Each source revision is the SHA-256 digest of the
+loaded bytes. Discard stale replies if any input has changed. A spelling
+edit requires one error, one local candidate and a successful clean
+recheck with the replacement in memory. The tool applies no edits.
+
+Exit status is 0 on success, 1 for a source error, invisible name or
+missing form, and 2 for invalid arguments, cancellation or tool failure.
+For an editor worker, import `request` from
+[the Node host](../tools/schwa-tool.mjs). It returns `{status, records}`.
+A synchronous callback can read a shared cancellation flag during
+expansion. The next request starts with a new instance.
+
+```js
+const reply = request(['check', file], () => Atomics.load(stop, 0) !== 0)
+```
+
+The [language card](language-card.md) and `describe` share descriptions.
+Run `node tests/language-card.mjs` to test the examples. After reviewing
+a language change, update the descriptions and run the same command
+with `--write` to regenerate the card.
+
 ## A project in a folder of its own
 
 `(film cut)` is the file `film/cut.schwa` in the folder that schwac is

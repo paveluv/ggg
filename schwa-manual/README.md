@@ -14,7 +14,8 @@ Start with the first two files. Read the others when a task needs them.
 | [language.md](language.md) | libraries, definitions, expressions, macros |
 | [places.md](places.md) | typed addresses: `(@ T)`, `none`, records, sums |
 | [memory.md](memory.md) | the frame, the heap, arenas, collections, threads |
-| [tools.md](tools.md) | building, testing, debugging, profiling, mistakes |
+| [tools.md](tools.md) | builds, read-only queries, debugging and tests |
+| [language-card.md](language-card.md) | tested examples for common forms |
 | [vectors.md](vectors.md) | vectors and SIMD instructions |
 | [fast-cpu.md](fast-cpu.md) | speed and size in WebAssembly |
 | [shaders.md](shaders.md) | functions that run on the GPU |
