@@ -8,6 +8,182 @@ read-only slices and guard assertions (M4). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## Before M5. Expansion allocations
+
+The M4 review prompted a profile of the main compiler arena. With
+**the same M4 input** (`636cd3b`), the new compiler requested 21.18%
+fewer bytes and reserved 22.51% less space at peak. Expansion and
+typing took 11.08% less time. Both produced the same 363,870-byte
+compiler. Building its own sources, the new compiler is **356,057
+bytes** and the median self-build time fell 6.52% and 6.72% in two
+fresh-process runs. No language rule or compiler limit changed.
+
+### Where the space went
+
+[The profiler](tools/compiler-arena.mjs) counts requests to the
+main arena from file loading through checking unused definitions.
+Rounded bytes count each request at eight-byte alignment. Peak chunk
+bytes include headers and unused space. Neither measure covers other
+heaps or process memory. The main arena never reset in these builds.
+
+| M4 source and libraries | M4 compiler | New compiler |
+|---|---:|---:|
+| Requests | 1,453,748 | 1,228,727 |
+| Requested bytes | 48,808,974 | 38,472,426 |
+| Rounded bytes | 50,421,064 | 38,905,712 |
+| Peak chunk bytes | 51,559,256 | 39,951,536 |
+
+| Allocation site | Calls, old → new | Requested bytes, old → new |
+|---|---:|---:|
+| Expression nodes | 244,286 → 217,865 | 13,680,016 → 10,457,520 |
+| Instructions | 158,461 → 158,461 | 7,606,128 → 6,338,440 |
+| Form pairs | 446,728 → 446,728 | 7,147,648 → 7,147,648 |
+| Vector storage | 57,249 → 16,021 | 4,902,192 → 3,570,320 |
+| Macro bindings | 129,958 → 69,648 | 2,599,160 → 1,114,368 |
+| Hash slots | 25,059 → 3,287 | 3,020,288 → 1,427,968 |
+| Template identifiers | 68,212 → 68,212 | 818,544 → 1,091,392 |
+| Proof facts | 1,641 → 1,641 | 39,384 → 39,384 |
+
+- [Expansion](schwa/expand.schwa) tests known addresses directly,
+  avoiding temporary nodes for address checks and coercions. A folded
+  place offset and a literal cannot coexist. They share a 64-bit field,
+  reducing a node from 56 to 48 bytes. The base still determines when
+  the offset is valid. The 32-bit offset check, held ranges, borrowed
+  operands and presence and index proofs retain their rules.
+- [Instructions](schwa/wasm.schwa) fell from 48 to 40 bytes. A static
+  assertion checks that the opcode table fits. The signed hint carries
+  a lane type or a marker. The shader writer only needs to recognize
+  a word index, so the marker replaces a pointer. All addresses and
+  immediates retain their widths. Labels also pack their two flags.
+- [Macros](schwa/macro.schwa) store four identifiers in each expansion
+  before allocating a map. Each identifier records whether the template
+  joined its spelling, using four bytes previously lost to alignment.
+  Rounded identifier bytes stayed at 1,091,392. The old joined-name
+  vector and unused expansion serial are gone.
+- A simple repeated variable now matches and splices a row directly.
+  A negative count distinguishes a single form from an empty row.
+  Lists, joined names and nested repetitions still use the general
+  rules where needed. A splice still charges each output pair and
+  replays effects in order. Inline calls allocate their two parameter
+  tables together.
+- Shared functions replace duplicated compiler code for linking
+  operands, testing form and type properties and wrapping instructions.
+  Keep simple field getters inline. Widening this change to more small
+  helpers saved space in a trial but slowed the fixed-input build.
+
+### Reproducing the counts
+
+Build `out/schwac.wasm` in each tree first. Run these commands from
+the M4 input tree, with the new tree at `../ggg-schwa`. The optional
+second argument selects the compiler tree. Omit `--sites` for fast
+totals. Use the same command from the new tree with no arguments
+to measure the new self-build.
+
+```sh
+node ../ggg-schwa/tools/compiler-arena.mjs --sites
+node ../ggg-schwa/tools/compiler-arena.mjs schwa/schwac.schwa ../ggg-schwa \
+  --sites
+```
+
+Two temporary library files add probes to a private build. The script
+compares its output with the ordinary compiler byte for byte. Site
+counts use named Wasm stack frames in Node 26. Timing runs exclude
+these allocation probes.
+
+### Build cost
+
+From `636cd3b` to `e749d22`, the core shrank 7,813 bytes (2.15%).
+Code fell by 7,907 bytes, names grew by 84, other sections grew by
+10 in total and data stayed constant. The REPL fell from 313,413 to
+305,264 bytes and the tool from 373,435 to 365,873. Compiler sources
+under `schwa/` and `meta/` grew by 32 lines (+169, −137).
+
+For self-builds the new compiler made 1,208,509 requests for
+37,245,824 bytes (−23.69%), peaking at 38,640,296 bytes (−25.06%).
+Tailwind fell from 9,644,120 to 8,267,864 peak bytes (−14.27%). The
+tiny fixture and slice example stayed at 98,304 and 131,072.
+
+[Fresh builds](tools/compiler-growth.mjs) used two sets of 61 alternating
+pairs after three warmups, including startup and output, on CPU 3 of
+a Threadripper PRO 9965WX with Node 26.14.0. Each compiler built its
+own tree. Other jobs used separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 142.81 → 133.50 | −6.52% | −6.72% | 150.47 → 139.31 |
+| Tailwind | 56.45 → 55.62 | −1.47% | −0.80% | 79.86 → 79.11 |
+| Tiny | 19.33 → 19.18 | −0.78% | −1.73% | 28.29 → 26.65 |
+
+The second self-build run took 142.56 → 132.98 ms (p95 148.58 →
+139.71). Inline stress builds over 31 pairs preserved output sizes
+and took 60.07 → 57.19 ms nested and 24.60 → 24.58 ms wide.
+The Chez bootstrap took 791.00 → 784.81 ms over 15 pairs. Warm
+edits took 12.35 → 10.56 and 10.64 → 10.35 microseconds over 101
+paired batches of 50 after 20 warmups on CPU 4. Small gains and
+the size of the warm edit effect are sensitive to noise.
+
+Temporary clock probes measured 61 alternating pairs after five
+warmups on CPU 8 with `--no-liftoff`. Each compile used a fresh
+Wasm instance in one process. The interval runs from `build-file`
+through `check-rest!`, excluding startup, instantiation and writing.
+Every measured build matched its uninstrumented output. Medians of
+individual phases need not sum to the median of the whole build.
+
+| Phase | Fixed M4 input, ms | Own sources, ms |
+|---|---:|---:|
+| Setup, files and definitions | 6.68 → 6.35 | 6.76 → 6.38 |
+| Reading forms | 8.40 → 8.29 | 8.54 → 8.40 |
+| Expansion and typing | 32.09 → 28.54 | 32.35 → 28.67 |
+| Link and trim outside expansion | 9.31 → 8.51 | 9.67 → 8.65 |
+| Encoding | 5.06 → 4.13 | 5.83 → 4.38 |
+| Checking remaining definitions | 2.78 → 2.52 | 2.83 → 2.56 |
+| Whole interval | 64.53 → 58.57 | 66.06 → 59.06 |
+
+An earlier self-build run took 71.55 → 64.11 ms, with noisy tails.
+On the fixed Tailwind input the median fell 10.43 → 10.13 ms but
+p95 rose 10.96 → 11.84 ms. The small slice example stayed around
+157 microseconds. The compiler itself contains no checked bodies.
+
+### Safety and generated code
+
+- Chez and two successive self-builds agreed byte for byte. The high
+  memory build passed. So did 400 meta checks, 142 units in both modes,
+  37 compile fixtures, 50 common programs and 13 self-host-only ones.
+  Expansion budgets, cancellation, proof invalidation, tool queries,
+  long sessions, reloads and forced sweeps passed.
+- [Macro tests](tests/units.schwa) check empty rows, a suffix after a
+  repetition, replay of effects and shadowing across both identifier
+  stores. [Four new rejections](tests/mistakes.schwa) cover empty or
+  nested rows missing dots, unequal lengths and accidental capture
+  after a name was joined. Both compilers matched 607 diagnostics
+  and 70 header cases. The memory-checked compiler reproduced all
+  677 results and 98 modules and handled 240 malformed inputs.
+- On identical new sources, M4 and the new compiler emitted identical
+  bytes for 13 benchmarks, 63 programs, 37 fixtures, two examples,
+  the compiler and REPL, plus 54 builds targeting WGSL, SPIR-V or
+  MSL. All 75 SPIR-V shaders passed `spirv-val`. Tint and the Apple
+  Metal compiler were unavailable.
+- The tuned recurrence and rotated sum still match the review's
+  hand-written WAT bodies at 42 and 49 bytes. All three recurrence
+  variants matched an independent integer calculation for lengths
+  0 through 4,096. The checked walk still matches the 49-byte control.
+  The checked window retains M4's 71 versus 69 bytes. These checks
+  establish parity for the measured kernels only.
+
+**Decision.** Keep the changes. Since M0 (`acb3890`), the core has
+grown 10,877 bytes (+3.15%). Fresh self-build medians rose 1.37%
+and 1.83%, Tailwind 2.67% and 2.80%. The measured in-process interval
+rose from 57.20 to 57.99 ms and peak chunk bytes fell 12.54%.
+Both compiler growth measures are back below the 5% size and 10%
+time review thresholds. Keep those thresholds for M5.
+
+If expansion grows again, profile form pairs and expression nodes
+first. The M4 source still makes 446,728 pairs, nearly half in the
+reader and most of the rest in macro templates. Reclaiming them early
+would require accounting for shared tails, diagnostics and sessions.
+Proof facts use less than 0.1% of the original requested bytes.
+There is little space to gain from changing their lifetimes.
+
 ## M4 complete. Index proofs and guard assertions
 
 [The language guide](schwa-manual/language.md#index-proofs-and-no-checks)
