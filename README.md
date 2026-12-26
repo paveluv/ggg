@@ -124,6 +124,8 @@ supports bounded read-only access to private `i32` buffers. Try the
 [prefix sum](examples/prefix-sum.schwa) and
 [indexed reads and windows](examples/slices.schwa), then
 [inspect the guards and loads](schwa-manual/tools.md#checking-a-prefix).
+Use [`no-checks`](schwa-manual/language.md#index-proofs-and-no-checks)
+to make a new implicit guard in a hot loop a build error.
 
 The compiler's module is not kept in the repository: Chez builds it
 wherever the tree is built. `./build schwac-native` also makes the

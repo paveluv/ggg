@@ -4,9 +4,167 @@ Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
-read-only slices (M4 in progress). See the
+read-only slices and guard assertions (M4). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M4 complete. Index proofs and guard assertions
+
+[The language guide](schwa-manual/language.md#index-proofs-and-no-checks)
+shows how to assert a loop cost and repair a cross-view lookup. The
+[tool](schwa-manual/tools.md#checking-a-prefix) distinguishes explicit
+tests, prior lookups and remaining guards. Its `S4002` diagnostic
+gives both repair choices for a view mismatch and leaves `edits` empty.
+
+- [Checked lowering](schwa/checked.schwa) marks comparisons, guard
+  sites, snapshot captures and loop writes. Only the compiler can
+  build those annotations. The [expander](schwa/expand.schwa) resolves
+  them in execution order with M3's branch facts. The
+  [bootstrap](meta/checked.ss) makes the same decisions.
+- A fact relates one logical index binding to one captured view.
+  A write replaces the current version and all its bounds. A join
+  intersects by binding and view. An `each` discards incoming bounds
+  for locals written anywhere in its body before expanding the first
+  read. Lexical resolution distinguishes a write to a shadowing name.
+- A required lookup can establish a fact for the next read. An
+  optional lookup can copy an existing fact to its private snapshot.
+  A successful match of a saved optional proves the snapshot and
+  leaves the current source index alone. An unused optional evaluates
+  its operands without a presence test.
+- `no-checks` fails at the surviving operation. It grants no proof
+  and changes no successful lowering. Explicit tests, traps and loop
+  control remain. Calls are opaque in this subset. The current rules
+  recognize direct index comparisons with named views and do no
+  general arithmetic reasoning about equivalent ranges.
+
+### Verification
+
+[Cost tests](tests/checked-cost.mjs) compare both compilers and the
+asserted, inferred and hand-written bodies. The indexed read matches a
+direct guarded read. The asserted walk matches the 49-byte WAT control
+including local declarations. All 27 runtime paths, 33 `S4002` cases
+and the `S4001` precedence check passed, including with the compiler
+built with memory and form checks. Both documented repairs ran against
+a short second view. One skipped the pair and the other trapped.
+
+- The prefix and slice suites repeated the WAT comparisons, 4,097
+  lengths, 4,096 indices, 6,561 subview pairs and rejection tests.
+  The 71-byte window still costs two bytes over the hand-written one.
+- Chez, the previous compiler, both self-builds and the high-memory
+  build agreed. The suite passed 400 meta checks, 142 units in each
+  mode, 37 fixtures, 50 common programs and 13 self-host-only programs.
+  The instrumented build matched 98 modules, 603 diagnostics and 70
+  header cases and handled 240 malformed inputs.
+- The tool passed 60 file comparisons, 118 language card examples,
+  366 numeric instructions and the [proof tests](tests/checked-tool.mjs).
+  Both checked sessions agreed on 29 statements and 23 pieces. A failed
+  assertion preserved the previous definition. Checked terminal output
+  matched under forced sweeps. Reloads, threads and long sessions passed.
+- Against `397bbfe`, all 13 benchmarks, 37 fixtures and 60 of 63
+  programs kept their bytes. Console (+2,251) and desktop core (+2,083)
+  embed the compiler. The form reader (+17) includes the updated printer.
+  No held-out agent repair suite is available in this tree. The tool
+  checks do not measure agent success rates.
+
+### Compiler growth and review decision
+
+From `397bbfe` to `0b2b44e` the compiler grew **361,779 → 363,870
+bytes** (+2,091, +0.58%). The REPL grew 311,357 → 313,413 and the tool
+backend 371,108 → 373,435. Under `meta/` and `schwa/` the net increase
+was 302 lines (+363, −61). Since M0 (`acb3890`) the core has grown
+**18,690 bytes (+5.41%)** and the two source trees by 2,722 lines.
+
+[Growth measurements](tools/compiler-growth.mjs) used 61 alternating
+pairs after three warmups in fresh Node 26.14.0 processes on CPU 3 of
+a Threadripper PRO 9965WX. Each build includes startup and output.
+Other work ran on separate cores. High tails varied between runs.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 144.18 → 146.42 | +1.55% | +0.45% | 234.89 → 227.50 |
+| Tailwind | 56.11 → 56.71 | +1.06% | −0.10% | 59.19 → 59.17 |
+| Tiny | 19.65 → 19.69 | +0.19% | −0.03% | 21.19 → 21.25 |
+
+The repeat self-build took 146.47 → 147.13 ms (p95 154.29 → 151.87).
+Two earlier runs before the final tool observations, with identical
+core bytes, measured +0.37% and +1.34%. The 31-pair inline runs kept
+their sizes and took 58.15 → 57.22 ms nested and 26.11 → 25.23 ms wide.
+Chez took 723.96 → 732.49 ms over 15 pairs. Warm session edits took
+11.53 → 11.90 and 11.68 → 11.59 microseconds over 101 batches of 50
+after 20 warmups on CPU 4.
+
+Against M0, median self-build time rose **7.86% and 8.14%** in fresh
+processes. Tailwind rose 4.82% and 3.68%, tiny 0.61% and 1.03%.
+
+**Size profile.** The 5% review threshold was crossed. Since M0 the
+code section grew 15,497 bytes, data 1,699, names 1,281 and remaining
+sections 213. The checked pass accounts for 6,372 bytes of function
+bodies. This step added 1,746 code bytes, 253 data, 86 names and six
+function declarations. The largest new bodies were `ex-bound` (374),
+`comparison` (321) and `guard-cost` (202).
+
+**Phase profile.** Temporary instrumented libraries used host clock
+callbacks on CPU 8 with `--no-liftoff`, a fresh Wasm instance per build
+in one Node process and 61 alternating pairs after five warmups. The
+interval includes probes from `build-file` through `check-rest!`.
+It excludes startup, instantiation and output. Every instrumented
+build matched its ordinary output byte for byte.
+
+| Self-build phase | Median ms, previous → new | Median ms, M0 → new |
+|---|---:|---:|
+| Setup, files and definitions | 6.72 → 6.77 | 6.18 → 6.84 |
+| Reading forms | 8.50 → 8.42 | 8.07 → 8.48 |
+| Reachable expansion and typing | 32.31 → 32.33 | 28.76 → 32.84 |
+| Link and trim outside expansion | 9.47 → 9.54 | 8.70 → 10.00 |
+| Encoding | 5.55 → 5.31 | 5.26 → 6.32 |
+| Checking remaining definitions | 2.81 → 2.78 | 2.72 → 2.87 |
+| Whole measured interval | 65.29 → 64.95 | 59.94 → 67.67 |
+
+The instrumented interval grew **12.91% and 13.72%** since M0. The
+largest increase came from expansion and typing, about 4.1 ms in
+both runs. The compiler now expands 95 more reachable functions and
+reads 152 more top-level forms. Its own source uses no checked bodies.
+On `examples/slices.schwa` the checked pass across three functions
+took 6.4 → 6.8 microseconds, the whole interval 170.2 → 170.4.
+
+The main arena never reset during a self-build. Peak chunk bytes
+including headers and slack rose 51,260,592 → 51,559,256 (+0.58%),
+up 16.70% from M0's 44,182,416. A separate count of requested bytes
+gave 48,557,381 → 48,808,974 (+0.52%). Tailwind held at 9,644,120
+reserved bytes and the slice example at 131,072.
+
+**Fixed inputs.** Compiling the final compiler source with `397bbfe`
+and `0b2b44e` took 92.22 → 92.14 ms in a separate instrumented run.
+Both reserved 51,559,256 arena bytes and emitted identical Wasm.
+M0 predates `static-if` and cannot build that source. On a common
+input of 1,000 exported two-argument integer functions with local
+arithmetic and a conditional, M0 and the final compiler both produced
+the same 57,513 bytes. Median time rose 7.70 → 7.96 ms, expansion and
+typing 1.48 → 1.67 ms and reserved bytes 3,901,928 → 4,262,376.
+Each loaded its own prelude.
+
+**Decision.** Keep the implementation and retain both review thresholds.
+This step preserves direct-read and loop parity and adds a cost
+assertion without a second flow pass. The fixed compiler input shows
+little timing change for this step. The cumulative in-process slowdown
+and arena growth warrant profiling allocations in expansion before
+extending the checker.
+
+### Runtime spot checks
+
+On CPU 4 each sample ran 4,096 JS calls summing 4,096 elements. The
+window used `(0, 4096)`. Figures are median / p95 ms for 32 rotating
+rounds after four warmups, with a separate run for the window. These
+observations cover two V8 tiers on one machine.
+
+| Function | Liftoff | Optimizing tier |
+|---|---:|---:|
+| Hand prefix | 10.890 / 11.501 | 3.345 / 4.451 |
+| Checked prefix | 10.796 / 12.236 | 3.345 / 4.465 |
+| Review guarded `for` | 10.371 / 10.774 | 3.359 / 4.355 |
+| Current guarded `for` | 10.119 / 10.833 | 3.359 / 4.410 |
+| Hand window | 9.053 / 9.467 | 3.354 / 5.366 |
+| Checked window | 9.059 / 9.666 | 3.443 / 6.820 |
 
 ## M4 continued. Subviews and indexed reads
 
@@ -38,9 +196,8 @@ the surface rules. The host contract is unchanged.
   `(@? i32)` local types require matching evidence.
 - [Queries](schwa-manual/tools.md#checking-a-prefix) distinguish
   range traps from optional misses and show the root, captured start
-  expressions, length and index through aliases. Every dynamic lookup
-  currently checks its own view. Reusing bounds from an earlier source
-  test and asserting `no-checks` remain for the next M4 increment.
+  expressions, length and index through aliases. At this stage each
+  dynamic lookup still checked its own view.
 
 ### Verification
 

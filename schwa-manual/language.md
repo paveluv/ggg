@@ -62,8 +62,7 @@ parameters and return a scalar or no value. The scalar types are
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
 raw addresses and loads, stores, shared memory and the three-part
-`each`. Ordinary modules keep that walk. `no-checks` remains outside
-this pilot.
+`each`. Ordinary modules keep that walk.
 
 **Host contract.** A successfully instantiated module uses unshared
 Wasm32 memory. The host can initialize the declared scalar buffers
@@ -133,6 +132,77 @@ The compiler uses literal and folded integer bounds and the maximum
 length available from the parent. A known optional miss selects the
 fallback. Both arms still have to type-check. Other expressions can
 require a runtime check.
+
+### Index proofs and no-checks
+
+A direct unsigned test of a local index against the length of a named
+view can justify a later lookup. The test below is the only comparison
+needed for the read. The compiler also removes the implicit guard if
+you leave out `no-checks`.
+
+```scheme
+(func (read-or [i i32] [fallback i32]) -> i32
+  (if (<u i (slice-len words))
+      (no-checks (^ (slice-at words i)))
+      fallback))
+```
+
+- The true edge of `(<u i (slice-len xs))` and the false edge of
+  `(>=u i (slice-len xs))` establish the same bound. Reversing the
+  operands and the comparison works too. A signed test or an
+  inclusive upper bound cannot establish this fact.
+- The proof follows `not`, the appropriate path through `and` or `or`,
+  and branches. A join keeps a bound if every continuing path proves
+  it. `select` evaluates both values before its test.
+- A successful `slice-at` and the success arm of an immediate
+  `if-some` on `slice-at?` also establish the bound. A saved optional
+  keeps its private index. Testing it can prove another match of that
+  snapshot, even after a write to the original index.
+- Copying a view preserves its identity. Each new prefix or subview
+  gets its own identity, even on the same buffer. A local with the
+  same spelling as an outer index gets its own facts.
+- `set!`, `inc!`, `dec!` and `local.tee` invalidate all bounds on the
+  written index. An `each` body starts without incoming facts about
+  locals written anywhere in the body, including nested walks.
+  Test the index inside the loop if it changes between iterations.
+
+`(no-checks body ...)` has the result and evaluation order of `begin`.
+It asserts that no implicit bounds, presence or validity guard remains
+in the expanded body. A remaining guard or opaque function call gives
+`S4002`. Macros are checked after expansion. Explicit comparisons,
+traps, loop control and Wasm memory semantics remain. An erased arm
+still has to type-check. An impossible required range still gives
+`S4001`.
+
+```scheme
+(let ([xs (slice-prefix words n)] [s 0])
+  (no-checks
+    (each (p xs) (inc! s (^ p))))
+  s)
+```
+
+Here the range check on `n` runs before the assertion. Move the
+constructor into the assertion with an unconstrained `n` and the build
+fails. For an optional lookup, the implicit test occurs at the match.
+A match inside the assertion can fail the cost test even if the
+optional was saved outside. A proven hit or a known miss needs no test.
+
+If the program should skip a pair when either element is absent,
+test both lengths.
+
+```scheme
+(when (and (<u i (slice-len xs)) (<u i (slice-len ys)))
+  (no-checks (inc! s (^ (slice-at ys i)))))
+```
+
+If a missing second element should trap, keep the first test and
+perform the checked lookup before entering the assertion.
+
+```scheme
+(when (<u i (slice-len xs))
+  (let ([p (slice-at ys i)])
+    (no-checks (inc! s (^ p)))))
+```
 
 ## Libraries and modules
 

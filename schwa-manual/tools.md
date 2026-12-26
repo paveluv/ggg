@@ -162,6 +162,19 @@ also records its index, optionality and known or dynamic outcome.
 The labels use the original expressions even when a local has since
 changed. The proof refers to the captured values.
 
+For a [proved lookup](language.md#index-proofs-and-no-checks), the
+bounds fact has `reused: true` and `origins` lists the tests or earlier
+lookups that justified the read. `access.explicitChecks` lists the
+source tests separately. They still execute. The lookup contributes
+zero item guards. An untested dynamic optional has outcome `deferred`.
+Each match reports its own cost at the read.
+
+`S4002` points at an implicit guard or opaque call that would remain
+inside `no-checks`. When another view has a proof for the same index,
+`related` locates that proof and `required` gives the missing bound.
+`repairs` describes how to skip missing pairs or keep the original
+failure behavior. These differ on short inputs, so `edits` is empty.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
