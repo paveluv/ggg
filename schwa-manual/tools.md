@@ -63,8 +63,11 @@ each set you ship.
   prefixes and import filters. Inspect `definition`, `signature`, `params`,
   `evaluation`, `mutations`, `invalidation`, `failure` and `constraints`.
   A null unit means no unit is known. `usesPartial` marks root lookups.
-  `effectsPartial` covers direct operations only. A callee or another
-  expansion can have other effects. `exampleKind` distinguishes tested
+  When `effectsPartial` is true, only direct operations are covered.
+  For checked functions `checkedEffects` includes calls and reviewed
+  bounds. Look at `profile` for an audio entry and `signature` for
+  owner restrictions. Traps and termination remain separate.
+  `exampleKind` distinguishes tested
   expressions, checked uses and source declarations. An example may need
   `exampleContext` or be absent for a contextual instruction. Queries
   never execute user code.
@@ -225,11 +228,24 @@ conversions, literal indices and operations such as arithmetic on a
 handle. For a mismatched argument, check the reported expected and
 actual types. An invalid initializer inside a row gives `S5001`.
 
+For [effects](language.md#checked-effects-and-audio-profiles), try
+`./schwa-tool describe examples/tone.schwa render --jsonl`.
+The profile is `audio`
+and the only inferred effect is `read`. Follow the call path in an
+`S6003` error to the prohibited operation or the declaration that
+permits it. Verify host behavior before narrowing a contract.
+
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
 Chez session accepts checked statements with `--chez` and has no file
-loader. Checked sessions use unshared memory without the ordinary
+loader. Add `'(profile render audio)'` after `'(checked)'` to check
+`render` as soon as it is defined. A complete file must define its
+profile entries. Edits recheck callers even when parameter and result
+types are unchanged. Failed edits leave earlier definitions and
+profiles in force.
+
+Checked sessions use unshared memory without the ordinary
 execution interrupt word. Both session engines restore the empty
 frame mark after a trap before accepting the next statement. They
 keep earlier buffer writes. A standalone checked host should discard
@@ -252,8 +268,8 @@ node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
 
 Keep `meta/checked-runtime.schwa` alongside `meta/prelude.schwa` in
 the trusted compiler sources. A checked build loads the private
-runtime when it encounters `with-frame` or a macro definition that
-could generate it. Checked sessions load it at startup for future
+runtime when it encounters `with-frame`, `vec` or a macro definition
+that could generate them. Checked sessions load it at startup for future
 edits. No user import is needed.
 
 A file's header says where it is, in one of those folders. The compiler

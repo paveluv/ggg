@@ -59,18 +59,21 @@ in order. The sum wraps like `i32.add`. See
   ends the innermost walk. Both release the current element and
   restore any [frames](#frame-regions) crossed by the transfer.
 
-The header must contain only `(checked)`. Exposed functions take scalar
-parameters and return a scalar or no value. Internal functions can also
-pass and return [sealed records](#sealed-sums),
+Use `(checked)` first, optionally followed by
+[audio profiles](#checked-effects-and-audio-profiles).
+Exposed functions take scalar parameters and return a scalar or
+no value. Internal functions can also pass and return
+[sealed records](#sealed-sums),
 [handles and callbacks](#handles-and-checked-callbacks). They can
 borrow slices as parameters and allocate [temporary storage](#frame-regions)
 including [checked vectors](#checked-vectors). The scalar types are
 `i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
 `let`, `begin`, `if`, `select`, `return`, `drop` and local updates.
 Expression macros must expand into supported forms. The compiler checks
-both branches and unused functions. It rejects imports, host calls,
-raw addresses, raw loads and stores, shared memory and the three-part
-`each`. Ordinary modules keep that walk.
+both branches and unused functions. It accepts reviewed numeric
+host functions. It rejects library imports, raw addresses, raw loads
+and stores, shared memory and the three-part `each`. Ordinary modules
+keep that walk.
 
 Checked modules reserve the names of checked operations at the
 top level. For example, naming a function `vec-count` or a macro
@@ -209,11 +212,12 @@ the element count. No descriptor or permission flag is passed.
   a use of `xs` in the walk body competes with `p`. In `take`,
   using `words` while `xs` is live would also fail. Both arms are
   checked. Loans local to a branch end there.
-- During a loan, call only checked functions taking slices. Such
-  functions must receive their buffers explicitly. This keeps a
-  second path through a module buffer or callback out of the call.
-  Scalar-only functions and callbacks have no such contract yet.
-  `no-checks` still rejects calls, even with a slice contract.
+- A call during a loan must respect it through every helper.
+  A shared loan permits other readers. An exclusive loan prevents
+  even a read through a second path. A direct helper can still
+  access another module buffer. For callbacks and hooks the
+  [declared bound](#checked-effects-and-audio-profiles) applies to
+  all buffers. `no-checks` still rejects calls.
 - Views and element places cannot escape through results, records,
   callback signatures or exports. Passing a raw pair of integers
   in place of a slice fails with `S4000`.
@@ -298,13 +302,18 @@ crosses, innermost first, then transfers control. This covers the
 last expression, `return`, outward `br`, `break` and `continue`.
 Checked code accepts named `block` and `loop`, `while` and a `br`
 with at most one value. A direct `return_call` must have no slice
-parameters or live loans. Its arguments must survive the transfer.
+or owner parameters or live loans. Its arguments must survive the
+transfer.
 Indirect tail calls and conditional jumps across a frame are refused.
 
 Use `tag` with numeric payloads and `try`, `catch`, `catch_all`,
 `throw` and `rethrow` for [exceptions](#exceptions). A handler outside
 the region runs after cleanup, even when evaluating an outgoing
 operand threw. A handler starts without earlier bounds proofs.
+An allocating frame needs no exception handler if its body contains
+no user calls, `throw` or `rethrow`. The normal exits still restore
+the mark. A call keeps the handler even if today's callee never
+throws, since a session can change the callee.
 
 In ordinary code, import `(ggg base)` to use `with-frame` with the
 existing frame allocator, as in
@@ -364,9 +373,10 @@ removal the same index may refer to a different element.
   can still grow. Only the innermost region can accept growth, so
   appending to an outer vector inside another frame gives `S6002`.
   Reading, popping or clearing it still follows the loan rules.
-- An owner cannot escape via an argument, result, field or callback.
-  Pass a slice to a helper. The ordinary `vec-push!`, `vec-free!`
-  and raw fields are outside checked code (`S4000`). `no-checks`
+- An owner cannot escape via a result, field, callback or export.
+  Pass a slice or a [scoped owner](#checked-effects-and-audio-profiles)
+  to a helper. The ordinary `vec-push!`, `vec-free!` and raw fields
+  are outside checked code (`S4000`). `no-checks`
   rejects creation, both reserves, append and pop (`S4002`). It
   allows count, clear and acquiring a view.
 
@@ -392,6 +402,102 @@ of two from 8 through 8,192 words. Each growth copies the initialized
 prefix to a new allocation. **Old allocations still consume space**
 until frame exit. All vectors, records and temporary slices share the
 same 64 KiB. Reserve in advance when space is tight.
+
+### Checked effects and audio profiles
+
+Place `(profile render audio)` after `(checked)` to constrain `render`
+and everything it can call. Repeat the clause for other entry points.
+Here is [a complete module](../examples/tone.schwa).
+
+```scheme
+(module (examples tone) (checked) (profile render audio))
+(buffer samples i32 256)
+
+(func (total [xs (slice i32)]) -> i32 (effects read)
+  (let ([sum 0])
+    (each (p xs) (inc! sum (^ p)))
+    sum))
+
+(func (render [n i32]) -> i32
+  (total (slice-prefix samples n)))
+
+(expose "render" render)
+```
+
+The audio profile rules out `host`, `wait`, `lock`, `alloc`, `frame` and
+`throw`. Reading and writing memory are allowed. The bounds check
+still traps if `n` exceeds 256 as an unsigned count. The profile
+gives no guarantee of termination, latency or freedom from traps.
+
+A checked function has inferred effects. An optional `(effects ...)`
+after its result type, or after its parameters if it returns nothing,
+sets an upper bound. `(effects)` means none of the listed operations.
+Local arithmetic and local assignment need no effect. Inference follows
+direct calls through recursion, including tail calls. It checks both
+arms of a conditional, macro expansions and unused definitions before
+optimization. A direct call uses the effects actually inferred even if
+the function allows more.
+
+```scheme
+(signature (adjust [n i32]) -> i32 (effects))
+(hook (tone [n i32]) -> i32 (effects read))
+(impl (tone [n i32]) -> i32 (total (slice-prefix samples n)))
+(host-func (clock) -> i32 (effects host wait) "env" "clock")
+```
+
+- A checked `signature`, `hook` or `host-func` **requires** a bound.
+  Calls through them assume the entire bound. The compiler checks
+  each callback target, including constants and static rows, and
+  each hook default and replacement. An `impl` inherits its hook's
+  bound. Omit the clause from the `impl`.
+- Host functions take and return only numeric scalars or return
+  nothing. Include `host` and all other possible effects. Review
+  the actual host code for those promises and the host contract
+  above. The compiler cannot inspect it. End all loans and frames
+  before making a host call.
+- `read` and `write` cover memory. Taking a module buffer as a view
+  counts as reading it. Exclusive access also counts as writing it.
+  `with-frame` counts as `frame` even when cleanup disappears.
+  `frame-zeroed`, `new` and `vec-of` use `frame write`. A `throw` or
+  `rethrow` counts even if caught locally.
+- Vector count and views read memory. Reserve, try-reserve and
+  append can allocate even if a particular call has enough capacity.
+  Allow `alloc frame read write resize`. Clear needs `write reset`
+  and pop also needs `read`.
+- `resize`, `reset`, `release` and `escape` cover any owner. Scope a
+  bound to a vector parameter with `(resize name)` and likewise for
+  the other three. The compiler follows aliases and substitutes the
+  actual argument at each call. Checked code has no operation to
+  release an owner early or let one escape. A bound grants no such
+  permission.
+
+For example, a direct internal function may take a scoped, exclusive
+`(mut (vec i32))` parameter. It receives the private header address
+in one Wasm word. The call borrows the owner for its duration. Pass
+an owner from the innermost frame or forward a parameter without
+opening another frame. To lend only elements, pass a slice instead.
+
+```scheme
+(func (save [dst (mut (vec i32))] [x i32])
+  (effects alloc frame read write (resize dst))
+  (vec-append-one! dst x))
+
+(func (copy-first) -> i32
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [other (vec-of r i32)])
+      (vec-append-one! v 37)
+      (with-view (xs v)
+        (save other (^ (slice-at xs 0))))
+      (vec-pop! other))))
+```
+
+`copy-first` returns 37. Passing `v` or an alias of `v` to `save`
+inside the view gives `S6001`. A wrong bound, missing contract or
+profile violation gives `S6003`. For example, calling `copy-first`
+from `render` can produce a path through `save` to `vec-append-one!`.
+Allocate and reserve outside the audio entry and keep the render
+path to operations the profile allows. All effect checks run at
+compile time.
 
 ### Index proofs and no-checks
 
@@ -644,7 +750,7 @@ module the owner issues a texture and chooses a visitor at build time.
 (handle sampler i32)
 (alias image texture)
 
-(signature (visitor [t texture]) -> i32)
+(signature (visitor [t texture]) -> i32 (effects))
 (func (read-id [t image]) -> i32 (unwrap texture t))
 (layout job [target texture] [action visitor])
 (data next job
@@ -682,13 +788,12 @@ call. Neither conversion adds an instruction.
   fields. A buffer of such records would skip construction and fails
   with `S5002`, including through an embedded record. There is no
   mutable slot, raw address or host parameter for these values.
-- **Effects.** Every checked target belongs to the same closed CPU
-  module. [Loans](#borrowing-slices) restrict calls to direct
-  functions with explicit slice parameters while a loan is live.
-  Imports, table operations and raw stores are unavailable. A call
-  can still trap or diverge. `no-checks` rejects both kinds of calls.
-  The standalone module keeps its table private. A session depends
-  on its host to maintain the table.
+- **Effects.** Give the signature a reviewed
+  [effect bound](#checked-effects-and-audio-profiles). For example,
+  `visitor` permits `read-id` but rules out a target that reads a
+  buffer. The call may still trap or diverge. `no-checks` rejects
+  both direct and indirect calls. The standalone module keeps its
+  table private. A session depends on its host to maintain the table.
 
 Ordinary signatures retain their low-level `i32` index convention for
 host, thread and shader code. Keep handle types out of raw signatures,

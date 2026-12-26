@@ -7,10 +7,203 @@ explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
 rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
-(M6A), frame regions with cleanup (M6B), checked vectors (M6C) and
-the M6 review changes (M6R). See the
+(M6A), frame regions with cleanup (M6B), checked vectors (M6C),
+the M6 review changes (M6R) and effects (M6D). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6D. Effects that follow calls
+
+Commit `fe89ec9` implements
+[checked effects](schwa-manual/language.md#checked-effects-and-audio-profiles)
+in both [Schwa](schwa/effects.schwa) and [Chez](meta/effects.ss).
+The baseline is M6R (`aafa35a`).
+
+### Decisions and migration
+
+- Put `(effects ...)` after the result type or, for a procedure,
+  after its parameters. Ordinary checked functions infer their
+  effects and can assert an upper bound. Checked signatures, hooks
+  and host declarations **require** one. Migrate existing callbacks
+  by reviewing every target before choosing the bound. `(effects)`
+  allows no modeled effect. It still allows traps and divergence.
+  Reserve the name `effects` in checked declarations so a first
+  call cannot turn into an empty contract.
+- Direct calls use inferred effects. Hooks, indirect calls and host
+  calls use the entire bound. Check every table assignment including
+  constants, static rows and unused code. Check hook defaults even
+  if an `impl` immediately replaces them. Reject missing or unknown
+  effects. A checked host declaration must include `host`, use the
+  numeric ABI and honor the host contract. The host implementation
+  remains trusted. Checked modules still exclude library imports.
+- Collect calls and operations from resolved checked source before
+  inlining and constant selection. Start from direct effects and
+  propagate each growing summary to callers until recursion reaches
+  a fixed point. Keep one predecessor for each effect and owner.
+  `S6003` follows it back to the responsible call or operation.
+  Audit the lowered instruction trees for unexpected calls, memory
+  operations and throws. The private frame and vector helpers have
+  an explicit list of permitted operations at the call boundary.
+- In sessions retain source evidence, rebuild the reverse edges and
+  recheck contracts, profiles, table targets and loans before
+  publishing each edit. A callee can gain an effect without changing
+  its Wasm type. A failed edit keeps the last accepted program.
+  A file reload replaces that file's profiles on success.
+- Retire the blanket ban on scalar and callback calls during loans
+  and the ban on module buffers in slice helpers. Check overlapping
+  reads and writes by named buffer. Hold argument loans through
+  later arguments. An indirect memory bound covers every buffer.
+  Host calls require an empty loan and frame context. `no-checks`
+  still excludes calls.
+- A direct helper can borrow an owner as `(mut (vec i32))`. Pass
+  one private header pointer. Substitute actual owners in resize,
+  reset, release and escape effects through aliases and forwarding.
+  The borrow is exclusive even if the helper never grows the
+  vector. It cannot overlap another argument or a live view of the
+  same owner. A view of `v` can stay live while a helper grows
+  `other`. The growing owner must belong to the innermost region.
+  Checked vectors remain frame-local. Global buffers have fixed
+  extent and there is no checked release or escape primitive.
+- `(profile render audio)` follows the
+  [sound contract](ggg/sound.schwa#L32). Exclude host calls,
+  waits, locks, allocation, frame use and throws, including
+  locally caught throws. The [example](examples/tone.schwa) reads
+  samples from fixed storage. It can still trap on a bad length.
+  The profile gives no deadline guarantee. The ordinary sound
+  library itself still uses the unchecked ABI.
+
+### Generated code and verification
+
+The [effect suite](tests/effects.mjs) compares a profiled slice
+reader with the same source stripped of bounds and profile and with
+[hand-written WAT](tests/reference-loans.wat). All 149 bytes match,
+including the necessary guard. The example module also keeps all
+143 bytes. On a cycle of 128 functions, only the last reads a
+buffer. Both compilers produce the same 3,542 bytes with or without
+the profile. M6R produces those bytes on the unannotated input.
+
+An allocating frame now drops the exception handler when it has
+no user calls or source throws. Normal and early exits still restore
+the mark. Keep the handler across calls even for a currently quiet
+callee. A later session edit can introduce a throw. The rule relies
+on the private allocators trapping on failure or returning a status.
+
+| Caller body, including locals and end | M6R | M6D |
+|---|---:|---:|
+| Length of a zeroed frame slice | 38 | 19 |
+| [Vector read and append](tests/reference-vectors.wat) | 189 | 170 |
+| [Frame around a throwing call](tests/reference-regions.wat) | 39 | 39 |
+
+Both reference callers match WAT. The allocators differ.
+
+- Ran `tests/compile.sh` in sections. The compilers agreed on 37
+  fixtures and 50 common programs. Another 13 require Schwa. Chez,
+  two self-builds and the high-memory build agreed byte for byte.
+  All 150 units passed normally and with checks. All 400 meta
+  checks passed. Diagnostics matched for 635 programs and 70
+  headers. The instrumented compiler matched 98 programs and 705
+  answers. All 240 malformed cases completed, with 222 refused.
+- Both compilers and the instrumented build refused 47 effect,
+  85 loan, 45 frame and 41 vector cases.
+  [Session tests](tests/effects-session.mjs) cover same-type edits through
+  calls, hooks and callback values, failed loads, profile removal
+  and rollback. Both REPLs passed with normal and forced sweeping.
+  The language card checked 137 examples and 366 numeric operations.
+- On fixed M6R input, all 117 CPU outputs and 54 shader builds kept
+  their bytes. On updated sources, console grew 7,914 bytes and
+  desktop core 6,655. Both include compiler code. Units grew 479
+  bytes. Tailwind kept all 63,462 bytes. Replay covered 11 games
+  and 6,178 shots. All 75 SPIR-V shaders passed `spirv-val`.
+  Tint and Apple's Metal compiler were unavailable. The full
+  `./build test` and held-out agent repair trials were not run.
+
+### Compiler cost
+
+| Measure | M6R | M6D | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 371,745 | 378,193 | +1.73% |
+| REPL bytes | 321,320 | 327,943 | +2.06% |
+| Tool backend bytes | 382,447 | 389,194 | +1.76% |
+| Self-build requests | 1,254,387 | 1,275,477 | +1.68% |
+| Requested bytes | 39,103,780 | 39,817,644 | +1.83% |
+| Peak arena bytes | 40,584,768 | 41,246,608 | +1.63% |
+
+Net `meta/` and `schwa/` growth was 1,023 lines (+1,138, −115).
+Static bytes rose from 142,144 to 142,768. On fixed M6R compiler
+input the [arena probe](tools/compiler-arena.mjs) counted three
+more requests and 30,355 more requested bytes. Peak use was unchanged.
+
+[Fresh Node processes](tools/compiler-growth.mjs) ran on CPU 3 of
+a Threadripper PRO 9965WX with Node 26.14.0, warm files and three
+warmups. Each row covers 61 alternating pairs. Each compiler built
+its own tree and wrote output. The primary runs were separate from
+the compiler suite. Changes use unrounded measurements.
+
+| Input | Run | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 1 | 210.65 → 212.08 | +0.68% | 239.39 → 235.67 |
+| Self | 2 | 211.08 → 212.66 | +0.75% | 244.00 → 248.58 |
+| Tailwind | 1 | 89.46 → 90.45 | +1.11% | 98.40 → 96.76 |
+| Tailwind | 2 | 70.94 → 69.50 | −2.04% | 86.80 → 88.02 |
+| Tiny | 1 | 31.68 → 31.67 | −0.05% | 35.57 → 35.04 |
+| Tiny | 2 | 24.57 → 24.33 | −0.97% | 31.34 → 31.05 |
+
+Over 31 pairs nested and wide inline cases kept their bytes and
+moved −2.06% and +0.33% at the median. Chez Scheme 10.0.0 on CPU 5
+after three warmups took 1,365.60 → 1,372.75 ms (+0.52%) median
+and 1,478.09 → 1,695.71 ms at p95 over 31 pairs. These additional
+measurements shared the machine with tests on separate cores.
+
+Warm sessions ran 1,001 paired batches of 50 edits after 100 warmup
+batches on CPU 4. Times are microseconds per edit. The checked
+function returns the length of a fresh zeroed frame slice.
+
+| Edit | Run | Median, old → new | p95, old → new |
+|---|---:|---:|---:|
+| Ordinary | 1 | 10.51 → 9.74 | 28.11 → 26.70 |
+| Ordinary | 2 | 12.69 → 12.83 | 32.86 → 32.97 |
+| Checked | 1 | 12.36 → 11.60 | 25.11 → 23.96 |
+| Checked | 2 | 12.16 → 11.25 | 24.50 → 24.37 |
+
+Temporary phase probes used CPU 1, `--no-liftoff` and fresh instances
+over 61 pairs after five warmups. Each output matched its ordinary
+build. Phase medians need not sum to the whole interval.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M6R |
+|---|---:|---:|
+| Setup, files and definitions | 10.68 → 10.92 | 10.58 → 10.82 |
+| Reading forms | 13.13 → 13.16 | 13.21 → 13.14 |
+| Expansion and typing | 47.18 → 48.41 | 47.32 → 47.31 |
+| Link and trim outside expansion | 17.49 → 17.80 | 17.78 → 17.55 |
+| Encoding | 10.92 → 11.31 | 10.96 → 11.02 |
+| Checking remaining definitions | 4.44 → 4.40 | 4.39 → 4.33 |
+| Whole interval | 103.74 → 106.38 | 104.31 → 104.71 |
+
+The compiler has no checked bodies. These separate probes use 101
+pairs on identical, unannotated checked input. Times are median
+microseconds. The final check includes the effect fixed point.
+
+| Input | Checked bodies | Final check | Whole interval |
+|---|---:|---:|---:|
+| Prefix sum | 7.0 → 7.2 | 0.6 → 1.4 | 223.5 → 222.7 |
+| Slices | 10.8 → 10.9 | 0.9 → 2.0 | 271.6 → 276.4 |
+| Tone | 7.9 → 7.3 | 0.7 → 2.0 | 232.8 → 236.8 |
+| 128-function cycle | 63.3 → 72.6 | 2.9 → 16.4 | 732.2 → 764.3 |
+
+**Size review.** Of 6,448 added bytes, 5,466 are code, 597 data,
+356 names and 29 function declarations. Largest new bodies were
+`verify-effects!` (522), `claims` (417), `solve!` (370), `audit!`
+(369) and `exceeds` (291). Since M0 the core grew from 345,180 to
+378,193 bytes (+33,013 or 9.56%), including 25,653 code, 4,548
+data and 2,496 names. Against M0 two 61-pair self-build medians
+rose 6.87% and 6.41%. The p95s rose 4.92% and 5.99%.
+
+**Decision.** Keep the checks despite crossing the cumulative 5%
+size review threshold. The time increases stayed under the 10%
+median threshold. The new code enforces callback and audio contracts
+across edits, allows provably disjoint calls and removes 19 bytes
+from each of two measured frame callers. For further size work,
+measure shared storage for claims and diagnostic paths first.
 
 ## M6R. Review of loans, frames and vectors
 
