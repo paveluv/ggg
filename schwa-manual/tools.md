@@ -152,6 +152,13 @@ for `elements` and a symbolic length such as `len(xs)`. Select the
 whole `set!` to see `write` permission and the encoder's `store`
 operation, byte offset and width. A conflicting loan gives `S6001`.
 
+For [frame regions](language.md#frame-regions), try `describe` on
+`with-frame`, `frame-zeroed` and `new`. Select a read through a fresh
+slice in `explain` to see the captured count and both allocation
+checks. `frame-zeroed` as the root identifies private storage.
+An invalid region or escaping record gives `S6002`. A request above
+capacity traps at run time, even for a literal count.
+
 For [subviews and indexed reads](language.md#subviews-and-indexed-reads)
 try the following queries.
 
@@ -210,7 +217,10 @@ same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
 Chez session accepts checked statements with `--chez` and has no file
 loader. Checked sessions use unshared memory without the ordinary
-execution interrupt word.
+execution interrupt word. Both session engines restore the empty
+frame mark after a trap before accepting the next statement. They
+keep earlier buffer writes. A standalone checked host should discard
+a trapped instance unless it implements reviewed recovery.
 
 ## A project in a folder of its own
 

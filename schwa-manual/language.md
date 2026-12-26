@@ -60,7 +60,8 @@ The header must contain only `(checked)`. Exposed functions take scalar
 parameters and return a scalar or no value. Internal functions can also
 pass and return [sealed records](#sealed-sums),
 [handles and callbacks](#handles-and-checked-callbacks). They can
-borrow slices as parameters. The scalar types are `i32`, `i64`, `f32`
+borrow slices as parameters and allocate
+[temporary storage](#frame-regions). The scalar types are `i32`, `i64`, `f32`
 and `f64`. Use local calls, numeric expressions, `let`, `begin`,
 `if`, `select`, `return`, `drop` and local updates.
 Expression macros must expand into supported forms. The compiler checks
@@ -79,7 +80,13 @@ still trap, exhaust resources, loop forever or compute a wrong answer.
 Checked modules also accept [static records](#static-rows-and-field-offsets).
 The host must leave record bytes untouched between calls, including
 private tags, handles and callback indices. The exported Wasm memory
-gives a host the power to break this contract.
+gives a host the power to break this contract. Leave the private
+frame arena alone. A Wasm trap bypasses cleanup. Discard the instance
+after a trap unless the embedding has a reviewed recovery procedure.
+The checked REPL resets its frame mark after unwinding to the host.
+It preserves earlier writes to declared buffers. It can reuse the
+arena because no address escapes and each allocation initializes its
+contents before exposing them.
 
 ### Subviews and indexed reads
 
@@ -201,6 +208,76 @@ the element count. No descriptor or permission flag is passed.
 - Views and element places cannot escape through results, records,
   callback signatures or exports. Passing a raw pair of integers
   in place of a slice fails with `S4000`.
+
+### Frame regions
+
+Use `with-frame` for temporary work. This function returns 2 for zero
+elements and `n` for 1 through 16,382. The last eight bytes of the
+64 KiB arena are needed for the point.
+
+```scheme
+(module (examples scratch) (checked))
+(layout point [x i32] [y i32])
+
+(func (total [xs (slice i32)]) -> i32
+  (let ([s 0])
+    (each (p xs) (inc! s (^ p)))
+    s))
+
+(func (scratch [n i32]) -> i32
+  (with-frame (r)
+    (let ([xs (frame-zeroed r i32 n)]
+          [p (new r point [x n] [y 2])])
+      (when (= n 0) (return (point.y p)))
+      (set! (^ (slice-at xs 0)) (point.x p))
+      (total xs))))
+
+(expose "scratch" scratch)
+```
+
+- `(with-frame (r) body ...)` saves the mark and introduces a fresh
+  region. Only the innermost region accepts allocations. Outer objects
+  remain readable. The region name has no runtime value.
+- `(frame-zeroed r i32 n)` evaluates the element count once, checks
+  it as unsigned against 16,384 before multiplying by four, checks
+  remaining bytes and clears the requested words. It gives an
+  exclusive slice with the usual [loan rules](#borrowing-slices).
+  Zero is valid. Negative counts and insufficient space trap.
+- `(new r point [x n] [y 2])` reserves a record and initializes each
+  field once in source order. Use [row syntax](#static-rows-and-field-offsets)
+  for embedded records. Each field is required exactly once. Read a
+  field with its accessor. A finished object is immutable.
+- `new` accepts nonempty fixed unsealed layouts with scalar fields,
+  handles, closed callbacks, embedded records and required references
+  to scoped records of the exact layout. Repeated, narrow, nullable
+  and SIMD fields are unsupported. With `(layout link [ptr (@ point)])`,
+  `(new inner link [ptr p])` can refer to `p` in an outer region.
+  The reverse would leave a dangling reference. The same rule holds
+  inside embedded rows. No callback can capture a local environment.
+- A nested scope or call shares the same arena. Each allocation
+  advances the mark to the next eight-byte boundary. Reaching either
+  allocator costs a private 64 KiB buffer per instance. Neither
+  allocator is allowed in `no-checks`. An invalid region or use of
+  a scoped record as a result or ordinary argument gives `S6002`.
+  Views and element places still cannot escape.
+
+An exit evaluates its operands first, restores only the marks it
+crosses, innermost first, then transfers control. This covers the
+last expression, `return`, outward `br`, `break` and `continue`.
+Checked code accepts named `block` and `loop`, `while` and a `br`
+with at most one value. A direct `return_call` must have no slice
+parameters or live loans. Its arguments must survive the transfer.
+Indirect tail calls and conditional jumps across a frame are refused.
+
+Use `tag` with numeric payloads and `try`, `catch`, `catch_all`,
+`throw` and `rethrow` for [exceptions](#exceptions). A handler outside
+the region runs after cleanup, even when evaluating an outgoing
+operand threw. A handler starts without earlier bounds proofs.
+
+In ordinary code, import `(ggg base)` to use `with-frame` with the
+existing frame allocator, as in
+[`number-at`](../ggg/decimal.schwa). It saves and restores the mark.
+The caller remains responsible for the lifetime of raw addresses.
 
 ### Index proofs and no-checks
 
@@ -356,11 +433,12 @@ only as a record initializer. Elsewhere it remains an ordinary name.
 ```
 
 **Checked modules.** A checked module accepts the definitions above.
-`(edge.weight edges)` reads 7. For an unsealed layout, a scalar field
-read requires a named, nonempty buffer or table of the field's exact
-layout. It selects the first record. Address arithmetic, writing a
-field and following a stored place are outside the checked subset.
-Only `i32` buffers supply views.
+`(edge.weight edges)` reads 7. For static storage, a scalar field
+read on an unsealed layout requires a named, nonempty buffer or table
+of the field's exact layout. It selects the first record. Address
+arithmetic, writing a field and following a stored place in static
+data are outside the checked subset. See [frame regions](#frame-regions)
+for scoped references. Only `i32` buffers supply views.
 Checked `const` accepts `offset-of`, `function` and `wrap` with an
 integer literal. Checked buffer counts and field counts must be
 integer literals.

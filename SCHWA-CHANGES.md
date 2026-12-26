@@ -6,10 +6,181 @@ evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
 rows and checked zero initialization (M5A), sealed sums (M5B),
-nominal handles and checked callbacks (M5C), and scoped slice
-parameters (M6A). See the
+nominal handles and checked callbacks (M5C), scoped slice parameters
+(M6A) and frame regions with cleanup (M6B). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6B. Frame regions and cleanup
+
+[The scratch example](schwa-manual/language.md#frame-regions) uses
+both an exclusive slice and a fixed record. Commit `505fb2d` implements
+regions in the closed checked CPU subset and shares the exit mechanism
+with ordinary code. Measurements compare with M6A at `5e49658`.
+
+### Design decisions
+
+- The [checked pass](schwa/checked.schwa) gives each `with-frame` a
+  lexical binding. The innermost region alone accepts allocations.
+  A record under construction can only see completed objects here or
+  in an enclosing frame. Its fields become immutable. This establishes
+  the lifetime rule even through nested rows and required references,
+  without a runtime region identifier or a general lifetime solver.
+  A nested region cannot append to an older one, even for scalar fields.
+- `frame-zeroed` captures the count once and gives a fresh owner to
+  the [loan checker](meta/checked.ss). Its count is stable for bounds
+  proofs. The [private helpers](meta/prelude.schwa) check the count
+  before scaling and available bytes before eight-byte rounding.
+  The shared 64 KiB budget matches the default ordinary frame. The
+  buffer is placed only when reached. Checking unused prelude helpers
+  used to consume address space after linking. The remaining-function
+  pass now skips the prelude. The ordinary 4 GiB boundary test caught
+  this regression and passes with the fix.
+- `new` uses the [row planner](schwa/build.schwa) with a destination
+  and an initializer callback. It checks the same field identities,
+  duplicates and completeness as static rows. Dynamic initializers
+  execute once in source order. This cut supports fixed unsealed
+  records, including handles, closed function values and embedded
+  records. It excludes narrow, repeated, nullable and SIMD fields.
+  No new interface for raw places, captures or scheduled work is
+  exposed. `S6002` reports invalid regions and scoped value uses.
+- The [Schwa](schwa/expand.schwa) and [Chez](meta/schwa.ss) expanders
+  put a marker on the existing label stack. Transfers restore the frames
+  between the source and the target. The outgoing values stay on the Wasm
+  stack. A synthetic `catch_all_ref` restores the mark and rethrows.
+  The exception also stays on the stack. Explicit jumps
+  unsupported across a frame fail at compile time. Direct tail calls
+  require surviving arguments and no live loan. An exception handler
+  starts with no proof about an index that may have been assigned.
+- [`number-at`](ggg/decimal.schwa) now uses [`with-frame`](ggg/base.schwa)
+  in place of its hand-written save, temporary result and restore.
+  Ordinary code gains cleanup but retains responsibility for raw
+  addresses. Transform stacks and other resources are unchanged.
+- Both session compilers give the private helpers a shared piece.
+  After a trap the [JS session host](host/js/ggg-session.js) resets
+  the mark at the outer call boundary. Checked code cannot reenter,
+  retain a frame address or observe a field before initialization.
+  This recovers scratch storage, without undoing writes to user
+  buffers. A standalone host should retire the instance after a trap
+  unless it provides equivalent reviewed recovery.
+
+### Evidence
+
+- The [frame caller](tests/regions.mjs) matches all 39 body bytes of
+  the [WAT caller](tests/reference-regions.wat), including an allocation,
+  a base/count call, a result and exceptional cleanup. The reference
+  allocator rounds the word count independently. The comparison is
+  scoped to the caller. It does not claim optimal allocator code.
+  Inlining the two mark operations reduced a separate dynamic-length
+  probe from 275 to 222 module bytes. Keeping the exception on the
+  stack reduced it again to 216.
+- A trace on two nested frames records evaluation, each restore, the
+  destination and the handler. It covers fallthrough, return, outward
+  branch, partial unwinding, break, continue, direct tail call, throw,
+  rethrow and an exception during return evaluation. Checked runs
+  reuse a full arena after each transfer and check zeroing, overflow,
+  ordered initialization and lifetime restrictions. Both compilers
+  and the instrumented build reject 43 invalid cases. The manual
+  example builds to 340 identical bytes and returns 2, 1, 16,382 and
+  2 for inputs 0, 1, 16,382 and 0.
+- The [session regression](tests/regions-session.mjs) dirties the
+  arena, traps in an inner allocation and immediately acquires all
+  16,384 words with zero in the first slot. Both REPLs also preserve
+  the old function after an escaping edit. The tests passed under
+  forced sweeping. Load, repair, thread and long-session tests passed.
+- Ran `tests/compile.sh` in sections. Both compilers matched on 37
+  fixtures and 50 common programs. Another 13 require Schwa. Chez,
+  two self-builds and the high-memory build agreed. Both modes passed
+  147 units and all 400 meta checks passed. Both compilers agreed on
+  623 diagnostic cases and 70 header cases. The instrumented compiler
+  matched 98 programs and all 693 answers. All 240 malformed inputs
+  completed without an internal trap. The language card ran 128
+  examples and 366 numeric instructions.
+- Holding M6A source fixed gave identical output for 117 CPU inputs
+  and 54 shader builds. With updated source, the decimal pilot added
+  15 bytes each to monitor, widgets, Tailwind, numbers and UI.
+  Console (+4,063) and desktop core (+3,558) include the compiler.
+  Units grew 411 bytes. Tailwind reached 63,462 bytes with identical
+  results for 11 games and 6,178 shots. The decimal oracle checked
+  63,066 rounded writes, 61,270 shortest writes and 30,020 reads.
+  All 75 SPIR-V shaders passed `spirv-val`. Tint and Apple's Metal
+  compiler were unavailable.
+
+### Compiler cost
+
+| Measure | M6A | M6B | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 365,862 | 369,403 | +0.97% |
+| REPL bytes | 315,467 | 319,007 | +1.12% |
+| Tool backend bytes | 376,396 | 380,073 | +0.98% |
+| Self-build requests | 1,236,981 | 1,248,464 | +0.93% |
+| Requested bytes | 38,590,394 | 38,927,524 | +0.87% |
+| Peak arena bytes | 40,106,744 | 40,446,552 | +0.85% |
+
+Net `meta/` and `schwa/` source growth was 495 lines (+576, −81).
+On fixed M6A compiler input the [arena probe](tools/compiler-arena.mjs)
+counted three extra requests for 45 bytes. The peak stayed unchanged,
+as it did on Tailwind and both checked examples. Parsing the larger
+prelude on the two examples cost 174 extra requests each, for 5,429
+and 5,469 additional bytes.
+
+[Fresh processes](tools/compiler-growth.mjs) used Node 26.14.0 on CPU
+3 of a Threadripper PRO 9965WX. Each run used three warmups and 61
+alternating pairs with file output, each compiler on its own tree.
+Other suites ran on separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 143.11 → 144.50 | +0.97% | +0.23% | 149.64 → 150.68 |
+| Tailwind | 60.90 → 61.14 | +0.40% | −0.68% | 84.97 → 82.89 |
+| Tiny | 30.27 → 30.08 | −0.63% | +0.89% | 32.97 → 32.35 |
+
+The repeat self-build median was 152.45 → 152.80 ms with a p95
+of 197.16 → 186.62 ms. The 31-pair nested and wide inline cases
+retained their bytes, moving +1.01% and +0.62% at the median.
+
+A 15-pair Chez bootstrap sample rose 11.76%. Two repeats of 31 pairs
+after three warmups on CPU 4 gave 746.13 → 748.55 ms (+0.32%) and
+696.19 → 702.84 ms (+0.96%). Their p95s were 778.71 → 763.42 and
+704.65 → 733.87 ms. The initial increase did not reproduce.
+
+Two warm REPL comparisons used 1,001 paired batches of 50 edits
+after 100 warmups on CPU 4. Per-edit medians were 7.47 → 7.49 and
+7.49 → 7.49 microseconds. Batch p95s per edit were 20.05 → 20.10
+and 20.57 → 19.19 microseconds.
+
+Temporary phase probes used 61 alternating pairs after five warmups
+on CPU 1 with `--no-liftoff` and fresh instances. Outputs matched
+ordinary builds. Phase medians need not sum to the total.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M6A |
+|---|---:|---:|
+| Setup, files and definitions | 6.27 → 6.25 | 6.32 → 6.38 |
+| Reading forms | 8.24 → 8.40 | 8.36 → 8.35 |
+| Expansion and typing | 28.56 → 28.88 | 29.29 → 29.36 |
+| Link and trim outside expansion | 10.23 → 10.36 | 10.67 → 10.68 |
+| Encoding | 6.69 → 7.07 | 7.49 → 7.67 |
+| Checking remaining definitions | 2.71 → 2.70 | 2.84 → 2.81 |
+| Whole interval | 63.02 → 63.84 | 65.02 → 65.37 |
+
+The compiler has no checked bodies of its own. On 101 pairs the
+checked pass took 5.2 → 4.7 microseconds on `prefix-sum` and 7.1 → 7.7
+on `slices`. Total medians rose 156.1 → 163.0 and 167.8 → 176.1
+microseconds respectively.
+
+**Size review.** The compiler grew by 3,541 bytes including 3,061
+code, 324 data, 144 names and 12 function declarations. The largest
+new bodies are field access (462 bytes, replacing an inline case),
+construction (295), zeroed allocation (284) and cleanup (284).
+Since M0 the core grew by 24,223 bytes (+7.02%), including 18,495
+code, 3,499 data and 1,959 names. The two 61-pair self-build medians
+rose 3.83% and 4.51% from M0. Their p95s rose 4.65% and 5.15%.
+
+**Decision.** Keep M6B despite the cumulative 5% size threshold.
+It closes the lifetime and cleanup gaps, shares the existing row and
+control machinery, and keeps unchanged programs byte-identical.
+No build-time increase above 10% repeated. Before extending the
+prelude again, profile its fixed cost on small checked modules.
 
 ## M6A. Scoped access and the slice ABI
 
