@@ -45,35 +45,36 @@ in order. The sum wraps like `i32.add`. See
 [how to inspect the proof](tools.md#checking-a-prefix).
 
 - A private `(buffer name i32 count)` uses a nonnegative literal count.
-  Its name denotes a read-only view of exactly that many elements.
+  Its name gives a view of that many elements, read-only by default.
+  To write, [borrow it exclusively](#borrowing-slices).
   An empty buffer is valid. `(^ words)` is an error.
 - `(slice-prefix view n)` evaluates the view and then the `i32` count,
   once each. It traps unless `n <=u length`. A nested prefix must fit
   its immediate parent. The count stays fixed if the variable that
   supplied it changes. `(slice-len view)` gives that count in elements.
 - `(each (p view) body ...)` evaluates the view once. Each iteration
-  supplies one read-only element. `(^ p)` reads its `i32` value.
+  borrows one element with the view's permissions. `(^ p)` reads it.
   The loop index is private. An empty view skips the body.
 
 The header must contain only `(checked)`. Exposed functions take scalar
 parameters and return a scalar or no value. Internal functions can also
 pass and return [sealed records](#sealed-sums),
-[handles and callbacks](#handles-and-checked-callbacks). The scalar
-types are `i32`, `i64`, `f32` and `f64`. Use local calls, numeric
-expressions, `let`, `begin`, `if`, `select`, `return`, `drop` and local
-updates.
+[handles and callbacks](#handles-and-checked-callbacks). They can
+borrow slices as parameters. The scalar types are `i32`, `i64`, `f32`
+and `f64`. Use local calls, numeric expressions, `let`, `begin`,
+`if`, `select`, `return`, `drop` and local updates.
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
-raw addresses and loads, stores, shared memory and the three-part
+raw addresses, raw loads and stores, shared memory and the three-part
 `each`. Ordinary modules keep that walk.
 
 **Host contract.** A successfully instantiated module uses unshared
 Wasm32 memory. The host can initialize the declared scalar buffers
 through the memory export between calls. During a call it must neither
 access memory nor reenter the module. Under that contract a checked
-load stays inside its own initialized buffer or execution stops before
-the access. This guarantee covers CPU reads only. Programs can still
-trap, exhaust resources, loop forever or compute a wrong answer.
+slice read or write stays inside its initialized buffer or execution
+stops before the access. This guarantee covers CPU code. Programs can
+still trap, exhaust resources, loop forever or compute a wrong answer.
 
 Checked modules also accept [static records](#static-rows-and-field-offsets).
 The host must leave record bytes untouched between calls, including
@@ -122,7 +123,7 @@ parent stops evaluation before the child's operands. A failed required
 lookup traps even if its result goes unused. An optional miss preserves
 all earlier effects and traps.
 
-A required lookup produces one read-only `(@ i32)`. An optional lookup
+A required lookup produces one `(@ i32)`. An optional lookup
 produces `(@? i32)`. Only the success arm of `if-some` gets a new name
 for the proven element. A `let` can copy a view, an element or an
 optional result. An explicit place annotation must match the evidence.
@@ -140,6 +141,66 @@ The compiler uses literal and folded integer bounds and the maximum
 length available from the parent. A known optional miss selects the
 fallback. Both arms still have to type-check. Other expressions can
 require a runtime check.
+
+### Borrowing slices
+
+A slice parameter is one argument. Here `total` shares a view for
+reading and `clear!` borrows it exclusively. The caller can use `xs`
+again after each call. Only the scalar wrapper is public.
+
+```scheme
+(module (examples take) (checked))
+(buffer words i32 8)
+
+(func (total [xs (slice i32)]) -> i32
+  (let ([s 0])
+    (each (p xs) (inc! s (^ p)))
+    s))
+
+(func (clear! [xs (mut (slice i32))])
+  (each (p xs) (set! (^ p) 0)))
+
+(func (take [start i32] [n i32]) -> i32
+  (let ([xs (mut (slice i32)) (slice-sub words start n)]
+        [sum (total xs)])
+    (clear! xs)
+    sum))
+
+(expose "take" take)
+```
+
+If the host fills the buffer with 1 through 8, `take(2, 3)` returns
+12 and clears just 3, 4 and 5. Repeating the call returns zero.
+The subview checks run before either helper. Each helper takes two
+internal Wasm `i32` parameters, the base byte address followed by
+the element count. No descriptor or permission flag is passed.
+
+- A direct call borrows each view as its operand is evaluated, left
+  to right, through the end of the call. Multiple shared arguments
+  may refer to the same buffer. An exclusive loan rules out every
+  competing path, even to a disjoint window of the same buffer.
+- In a `let`, `[r words]` shares the buffer. Write
+  `[w (mut (slice i32)) words]` to borrow it exclusively. A new
+  binding from `w` inherits its rights. Use `[r (slice i32) w]` to
+  lend only read access. The exclusive parent `w` is suspended
+  until the inner scope ends. Shadowing a name does not end a loan.
+- An element from `each`, `slice-at` or a successful `slice-at?`
+  match inherits the view's permissions. `(set! (^ p) x)` checks
+  the destination before evaluating `x` and stores one `i32`. You
+  can read the same `p` in `x`. The binding itself stays fixed.
+  A loop releases its element loan at the end of each iteration.
+- `S6001` reports conflicting access. For example, inside `clear!`
+  a use of `xs` in the walk body competes with `p`. In `take`,
+  using `words` while `xs` is live would also fail. Both arms are
+  checked. Loans local to a branch end there.
+- During a loan, call only checked functions taking slices. Such
+  functions must receive their buffers explicitly. This keeps a
+  second path through a module buffer or callback out of the call.
+  Scalar-only functions and callbacks have no such contract yet.
+  `no-checks` still rejects calls, even with a slice contract.
+- Views and element places cannot escape through results, records,
+  callback signatures or exports. Passing a raw pair of integers
+  in place of a slice fails with `S4000`.
 
 ### Index proofs and no-checks
 
@@ -430,7 +491,8 @@ call. Neither conversion adds an instruction.
   with `S5002`, including through an embedded record. There is no
   mutable slot, raw address or host parameter for these values.
 - **Effects.** Every checked target belongs to the same closed CPU
-  module. The same restrictions apply to direct and indirect calls.
+  module. [Loans](#borrowing-slices) restrict calls to direct
+  functions with explicit slice parameters while a loan is live.
   Imports, table operations and raw stores are unavailable. A call
   can still trap or diverge. `no-checks` rejects both kinds of calls.
   The standalone module keeps its table private. A session depends

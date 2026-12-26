@@ -143,6 +143,15 @@ the unit-step loop bound. Here the entry guard is `n <=u 4096` and the
 loop establishes `i <u n`. There are zero item guards. This layout gives
 `i32.load offset=16` and a 49-byte function body.
 
+For a function that [borrows slices](language.md#borrowing-slices),
+`describe` lists one parameter per source argument. Its `type` retains
+the full slice type, `mode` is `shared` or `exclusive`, and `unit` is
+`elements`. The Wasm count parameter is private. Inside the function,
+`explain` names the parameter as the root. A dynamic root has `null`
+for `elements` and a symbolic length such as `len(xs)`. Select the
+whole `set!` to see `write` permission and the encoder's `store`
+operation, byte offset and width. A conflicting loan gives `S6001`.
+
 For [subviews and indexed reads](language.md#subviews-and-indexed-reads)
 try the following queries.
 

@@ -5,10 +5,170 @@ tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
-rows and checked zero initialization (M5A), sealed sums (M5B) and
-nominal handles and checked callbacks (M5C). See the
+rows and checked zero initialization (M5A), sealed sums (M5B),
+nominal handles and checked callbacks (M5C), and scoped slice
+parameters (M6A). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6A. Scoped access and the slice ABI
+
+The [borrowing example](schwa-manual/language.md#borrowing-slices)
+uses a public scalar wrapper to sum and clear a dynamic subview.
+Commit `18acdc7` adds slice borrowing to the closed checked CPU
+subset. The comparison below uses `9f71589` as the M5C baseline.
+
+- `(slice i32)` shares, `(mut (slice i32))` lends exclusively. The
+  same annotations work in `let`. Ordinary buffer bindings still
+  share by default. A reborrow can preserve or weaken permissions.
+  A call holds each argument loan while evaluating later arguments.
+  All arguments, including subview bounds, execute once in source
+  order. The compiler rejects results, fields, raw exports, callback
+  signatures and forged integer pairs that would bypass this rule.
+- The [checker](schwa/checked.schwa) tracks the owner separately
+  from the view used for bounds and the identity of each lexical
+  loan. Two plain aliases can share a bound while the younger one
+  suspends its exclusive parent. Walking the lexical chain checks the
+  same owner even behind a shadowing name. The unit of exclusion is
+  the whole buffer, including disjoint windows. A branch or iteration
+  can only add local loans and releases them on exit. There is no
+  operation that consumes, resizes or frees an owner in M6A.
+- A checked slice function must receive its i32 buffers explicitly.
+  Under a loan, only such direct calls are allowed. This closes the
+  path through a global buffer, including through a macro or another
+  function. Scalar-only functions and callbacks lack verified effects
+  until M6D. The [sealed decoder](tests/sealed.mjs) now borrows the
+  input for validation and releases it before calling the reader.
+- One element operation replaces the read-only lowering. Both loads
+  and stores require a proven element. `set!` requires exclusive
+  access and resolves the destination before evaluating the value.
+  `S6001` diagnoses conflicts and missing loan permissions. Existing
+  proof reuse, invalidation, `S4001` and `no-checks` apply to stores.
+- The [head parser](schwa/build.schwa) keeps permissions in the
+  internal base type and gives base and count private identifiers.
+  Checked declaration validation rejects constructed results before
+  multi-result parsing. The [Chez compiler](meta/checked.ss) keeps
+  the source signature separately. Both lower one operand to a pair
+  of Wasm `i32` arguments, base then count. No runtime loan data,
+  descriptor or allocator is needed. Static calls use the same ABI.
+  A permission edit changes the source contract even when the Wasm
+  signature stays identical. Debug names distinguish count slots
+  from user parameters. `describe` shows source arity and permissions.
+  `explain` reports the actual store offset and dynamic length.
+- Corrected the Chez treatment of unused functions. Isolating
+  their layout changes used to suppress `no-checks` errors as a
+  side effect. Both compilers now reject an unproved store in an
+  unused definition. A statically erased arm still incurs no cost.
+  Callback errors use the source signature in both compilers.
+
+### Evidence
+
+- [The dynamic gate](tests/loans.mjs) matches all 149 bytes of
+  [independent WAT](tests/reference-loans.wat). The loop body is
+  42 bytes and the wrapper 35. Both compilers and the instrumented
+  build agree on the call, exclusive writes, optional hits and
+  misses, nested reborrowing, traps, evaluation order and debug
+  names. They reject 73 invalid uses. The manual's `take(2, 3)`
+  returned 12, cleared exactly three words and returned 0 on repeat.
+  A separate generated check used two roots and up to five nested
+  bindings. Both sessions matched a model of allowed names and
+  permissions on 680 expressions, accepting 222 and refusing 458.
+- Ran `tests/compile.sh` in sections, comparing 37 fixtures and
+  50 common programs. Another 13 require the self-hosted compiler.
+  Chez, two generations of self-build and the high-memory build
+  agreed. Both modes passed 146 units including the independent
+  scalar ABI check. All 400 meta checks passed. Both compilers
+  agreed on 619 diagnostic cases and 70 header cases.
+  The instrumented compiler matched 98 programs and all 689 answers.
+  All 240 malformed inputs completed without an internal trap.
+- The language card ran 125 examples and 366 numeric instructions.
+  Both [session engines](tests/loans-session.mjs) rejected a change
+  from shared to exclusive and kept the caller and its data usable.
+  Ordinary edits, file loads, long runs, forced sweeps and thread
+  tests passed. No held-out agent repair measurements are available.
+- All 117 fixed-source modules and 54 shader builds retained their
+  M5C bytes. On updated sources 60 of 63 programs were unchanged.
+  Console (+2,775) and desktop core (+2,499) embed compiler code.
+  The added unit cost 366 bytes. Tailwind stayed at 63,447 bytes
+  with the same 11 games and 6,178 shots. All 75 SPIR-V shaders
+  passed `spirv-val`. Tint and Apple's Metal compiler were unavailable.
+
+### Compiler cost
+
+| Measure | M5C | M6A | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 363,495 | 365,862 | +0.65% |
+| REPL bytes | 312,981 | 315,467 | +0.79% |
+| Tool backend bytes | 373,870 | 376,396 | +0.68% |
+| Self-build requests | 1,230,434 | 1,236,981 | +0.53% |
+| Requested bytes | 38,403,910 | 38,590,394 | +0.49% |
+| Peak arena bytes | 39,904,352 | 40,106,744 | +0.51% |
+
+The net source change in `meta/` and `schwa/` was +328 lines
+(+441, −113). On fixed M5C input [arena use](tools/compiler-arena.mjs)
+grew by one request and nine bytes. Peak storage stayed unchanged on
+that input, Tailwind and the two checked examples.
+
+[Fresh builds](tools/compiler-growth.mjs) used Node 26.14.0 on CPU 3
+of a Threadripper PRO 9965WX. Both runs used three warmups and 61
+alternating pairs with process startup and file output. Each compiler
+built its own tree. Other suites ran on separate cores.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 218.19 → 216.56 | −0.75% | −0.17% | 233.19 → 244.61 |
+| Tailwind | 90.56 → 90.37 | −0.21% | −0.37% | 96.68 → 94.58 |
+| Tiny | 33.74 → 33.66 | −0.26% | −0.16% | 36.20 → 36.24 |
+
+The repeat self-build median was 219.73 → 219.36 ms with a p95 of
+257.82 → 244.14 ms. Two longer runs of 101 pairs gave medians of
+211.10 → 212.81 ms (+0.81%) and 139.13 → 140.48 ms (+0.97%).
+Their p95s were 219.04 → 220.11 ms and 218.41 → 216.72 ms.
+Absolute times varied considerably. Across all four comparisons the
+median change stayed within 1% in either direction.
+
+The 31-pair nested and wide inline cases kept their bytes and moved
++0.14% and −0.16% at the median. Chez took 1,296.23 → 1,299.86 ms
+in 15 paired bootstraps.
+
+Two warm session runs used 1,001 paired batches of 50 edits after
+100 warmups on CPU 4. Medians were 13.33 → 13.08 and 13.22 → 13.26
+microseconds per edit. Batch p95s per edit were 35.40 → 33.50 and
+30.77 → 30.10 microseconds.
+
+Temporary phase probes used 61 alternating pairs after five warmups,
+fresh instances and `--no-liftoff` on CPU 1. Every output matched the
+ordinary build. Phase medians need not sum to the total.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M5C |
+|---|---:|---:|
+| Setup, files and definitions | 9.43 → 9.46 | 9.34 → 9.31 |
+| Reading forms | 13.19 → 13.49 | 13.16 → 13.32 |
+| Expansion and typing | 44.19 → 44.78 | 44.15 → 44.18 |
+| Link and trim outside expansion | 16.39 → 16.31 | 15.98 → 16.13 |
+| Encoding | 9.70 → 9.69 | 9.64 → 9.55 |
+| Checking remaining definitions | 4.13 → 4.18 | 4.15 → 4.11 |
+| Whole interval | 98.01 → 98.27 | 96.68 → 97.16 |
+
+The compiler has no checked bodies of its own. On 101 paired builds
+the checked pass took 6.3 → 6.6 microseconds for `prefix-sum` and
+9.1 → 9.3 for `slices` at the median. Each added two requests, for
+101 and 161 additional bytes respectively.
+
+**Size review.** The core grew by 2,367 bytes from M5C, including
+1,856 code, 378 data, 122 names and 11 function declarations. The
+largest new bodies lower arguments (320) and parameters (314). The
+261-byte element operation replaces the 178-byte read. Since M0 the
+core has grown 20,682 bytes (+5.99%), including 15,434 code, 3,175
+data and 1,815 names. The two 61-pair self-build medians rose 3.65%
+and 4.38% from M0. The p95 rose 10.23% and 2.95%.
+
+**Decision.** Keep M6A despite crossing the cumulative 5% size
+threshold. The added checks prevent competing access and preserve
+permissions across calls and edits. The dynamic gate matches WAT,
+fixed program bytes are unchanged and no timing run reached the
+10% median threshold. Reuse the same loan stack for M6B and profile
+it again before adding more owner states.
 
 ## M5C. Handles and checked callbacks
 
