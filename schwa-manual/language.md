@@ -60,10 +60,10 @@ The header must contain only `(checked)`. Exposed functions take scalar
 parameters and return a scalar or no value. Internal functions can also
 pass and return [sealed records](#sealed-sums),
 [handles and callbacks](#handles-and-checked-callbacks). They can
-borrow slices as parameters and allocate
-[temporary storage](#frame-regions). The scalar types are `i32`, `i64`, `f32`
-and `f64`. Use local calls, numeric expressions, `let`, `begin`,
-`if`, `select`, `return`, `drop` and local updates.
+borrow slices as parameters and allocate [temporary storage](#frame-regions)
+including [checked vectors](#checked-vectors). The scalar types are
+`i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
+`let`, `begin`, `if`, `select`, `return`, `drop` and local updates.
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
 raw addresses, raw loads and stores, shared memory and the three-part
@@ -278,6 +278,67 @@ In ordinary code, import `(ggg base)` to use `with-frame` with the
 existing frame allocator, as in
 [`number-at`](../ggg/decimal.schwa). It saves and restores the mark.
 The caller remains responsible for the lifetime of raw addresses.
+
+### Checked vectors
+
+Use `(vec-of r i32)` in a `let` inside [a frame](#frame-regions).
+It creates an empty vector. A second binding such as `[a v]` names
+the same vector. Always supply a bound name as the vector operand.
+No import is needed.
+
+```scheme
+(module (examples saved) (checked))
+
+(func (saved [x i32]) -> i32
+  (with-frame (r)
+    (let ([v (vec-of r i32)] [a v])
+      (vec-append-one! v x)
+      (with-view! (xs a)
+        (set! (^ (slice-at xs 0)) (+ x 1)))
+      (let ([first (with-view (xs v) (^ (slice-at xs 0)))])
+        (vec-append-one! a 7)
+        first))))
+
+(expose "saved" saved)
+```
+
+`saved` returns `x + 1`. Keep a scalar across growth as above. To
+access an element again, save its index and acquire a new view. After
+removal the same index may refer to a different element.
+
+- `(vec-count v)` counts initialized words. `(vec-append-one! v x)`
+  evaluates `x` once, reserves space if needed, writes the word and
+  then increments the count. If `x` throws, the append publishes
+  nothing. Earlier effects of evaluating `x` remain.
+- `(vec-reserve! v n)` makes room for **n additional words** without
+  changing the count. A negative count, capacity overflow or lack
+  of space traps. For a recoverable failure use `(vec-try-reserve! v n)`.
+  It returns 1 on success or 0 on failure. Failure leaves the vector
+  and frame mark unchanged. For example, after evaluating `x`, use
+  `(when (vec-try-reserve! v 1) (vec-append-one! v x))`.
+- `(vec-pop! v)` removes and returns the last word. It traps on empty.
+  `(vec-clear! v)` resets the count. Both keep the allocated capacity.
+- `(with-view (xs v) body ...)` takes a shared slice. Other shared
+  views and `vec-count` are allowed. `(with-view! (xs v) body ...)`
+  takes an exclusive slice. Read its count with `(slice-len xs)`.
+  The usual [loan rules](#borrowing-slices) apply. Both forms capture
+  the base and count once. Each new view needs its own bounds proof.
+- Until the view ends, any structural mutation through any alias
+  gives `S6001`, even a reserve that would fit. An unrelated vector
+  can still grow. Only the innermost region can accept growth, so
+  appending to an outer vector inside another frame gives `S6002`.
+  Reading, popping or clearing it still follows the loan rules.
+- An owner cannot escape via an argument, result, field or callback.
+  Pass a slice to a helper. The ordinary `vec-push!`, `vec-free!`
+  and raw fields are outside checked code (`S4000`). `no-checks`
+  rejects creation, both reserves, append and pop (`S4002`). It
+  allows count, clear and acquiring a view.
+
+The header takes 16 bytes including alignment. Storage grows in powers
+of two from 8 through 8,192 words. Each growth copies the initialized
+prefix to a new allocation. **Old allocations still consume space**
+until frame exit. All vectors, records and temporary slices share the
+same 64 KiB. Reserve in advance when space is tight.
 
 ### Index proofs and no-checks
 

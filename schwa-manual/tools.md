@@ -159,6 +159,13 @@ checks. `frame-zeroed` as the root identifies private storage.
 An invalid region or escaping record gives `S6002`. A request above
 capacity traps at run time, even for a literal count.
 
+For [checked vectors](language.md#checked-vectors), try `describe`
+on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of
+`v`, use `explain` on a `slice-at` read or store. The root has
+`storage` set to `vector` and `capturedLength` reads `vec-count(v)`.
+This is the count at view entry. An attempted append through an
+alias during the loan gives `S6001` at the append.
+
 For [subviews and indexed reads](language.md#subviews-and-indexed-reads)
 try the following queries.
 
@@ -236,6 +243,12 @@ cd ~/film               # film/main.schwa begins (module (film main) ...)
 node ~/ggg/tools/run.mjs ~/ggg/out/schwac.wasm --lib ~/ggg \
   film/main.schwa out/main.wasm
 ```
+
+Keep `meta/checked-runtime.schwa` alongside `meta/prelude.schwa` in
+the trusted compiler sources. A checked build loads the private
+runtime when it encounters `with-frame` or a macro definition that
+could generate it. Checked sessions load it at startup for future
+edits. No user import is needed.
 
 A file's header says where it is, in one of those folders. The compiler
 that Chez runs has no `--lib`: it builds the tree, from its root.
