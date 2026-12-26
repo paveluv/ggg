@@ -55,6 +55,9 @@ in order. The sum wraps like `i32.add`. See
 - `(each (p view) body ...)` evaluates the view once. Each iteration
   borrows one element with the view's permissions. `(^ p)` reads it.
   The loop index is private. An empty view skips the body.
+  `(continue)` ends this iteration and advances once. `(break)`
+  ends the innermost walk. Both release the current element and
+  restore any [frames](#frame-regions) crossed by the transfer.
 
 The header must contain only `(checked)`. Exposed functions take scalar
 parameters and return a scalar or no value. Internal functions can also
@@ -68,6 +71,12 @@ Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It rejects imports, host calls,
 raw addresses, raw loads and stores, shared memory and the three-part
 `each`. Ordinary modules keep that walk.
+
+Checked modules reserve the names of checked operations at the
+top level. For example, naming a function `vec-count` or a macro
+`slice-at` gives `S4000` at the declaration, even if unused. Rename
+the declaration and its uses. A local variable may still have the
+same name as an operation.
 
 **Host contract.** A successfully instantiated module uses unshared
 Wasm32 memory. The host can initialize the declared scalar buffers
@@ -209,6 +218,26 @@ the element count. No descriptor or permission flag is passed.
   callback signatures or exports. Passing a raw pair of integers
   in place of a slice fails with `S4000`.
 
+A temporary store destination fixes the address without taking a
+separate element loan. For example, given an exclusive `xs` and
+the `clear!` above, this clears the slice and writes 7 at the
+original index.
+
+```scheme
+(set! (^ (slice-at xs i)) (begin (clear! xs) 7))
+```
+
+The bounds check runs first. A bad index traps before `clear!`.
+Changing `i` while computing the value cannot redirect the store.
+If computing the value throws, earlier writes remain and the final
+store never runs. The exclusive view keeps storage stable throughout.
+If the slice borrows a vector, that vector still cannot grow, shrink
+or reserve space during the store.
+
+Binding `[p (slice-at xs i)]` first gives `p` its own loan until the
+scope ends. In `(set! (^ p) (begin (clear! xs) 7))` the call then
+conflicts with `p` (`S6001`). Reading `(^ p)` is still allowed.
+
 ### Frame regions
 
 Use `with-frame` for temporary work. This function returns 2 for zero
@@ -235,9 +264,12 @@ elements and `n` for 1 through 16,382. The last eight bytes of the
 (expose "scratch" scratch)
 ```
 
-- `(with-frame (r) body ...)` saves the mark and introduces a fresh
-  region. Only the innermost region accepts allocations. Outer objects
-  remain readable. The region name has no runtime value.
+- `(with-frame (r) body ...)` introduces a fresh region. Supply at
+  least one body expression. Only the innermost region accepts
+  allocations. Outer objects remain readable. The region name has
+  no runtime value. The compiler saves the mark only if the body
+  allocates in `r`. Allocations in nested frames use their own marks.
+  The same lifetime rules apply even when the frame compiles away.
 - `(frame-zeroed r i32 n)` evaluates the element count once, checks
   it as unsigned against 16,384 before multiplying by four, checks
   remaining bytes and clears the requested words. It gives an
@@ -278,6 +310,9 @@ In ordinary code, import `(ggg base)` to use `with-frame` with the
 existing frame allocator, as in
 [`number-at`](../ggg/decimal.schwa). It saves and restores the mark.
 The caller remains responsible for the lifetime of raw addresses.
+Use `with-frame` for cleanup. The internal `frame-scope` form no
+longer accepts user-supplied restore functions (`S6002` in ordinary
+code). The compiler relies on the restore being unable to throw.
 
 ### Checked vectors
 
@@ -321,8 +356,9 @@ removal the same index may refer to a different element.
 - `(with-view (xs v) body ...)` takes a shared slice. Other shared
   views and `vec-count` are allowed. `(with-view! (xs v) body ...)`
   takes an exclusive slice. Read its count with `(slice-len xs)`.
-  The usual [loan rules](#borrowing-slices) apply. Both forms capture
-  the base and count once. Each new view needs its own bounds proof.
+  The usual [loan rules](#borrowing-slices) apply. Both forms fix
+  the base and count at entry. The compiler omits unused loads.
+  Each new view needs its own bounds proof.
 - Until the view ends, any structural mutation through any alias
   gives `S6001`, even a reserve that would fit. An unrelated vector
   can still grow. Only the innermost region can accept growth, so
@@ -333,6 +369,23 @@ removal the same index may refer to a different element.
   and raw fields are outside checked code (`S4000`). `no-checks`
   rejects creation, both reserves, append and pop (`S4002`). It
   allows count, clear and acquiring a view.
+
+Inside a shared view of the whole vector, `(vec-count v)` and
+`(slice-len xs)` give the same bound. An alias of `v` works too.
+For example, given a vector `v` and an `i32` index `i`, this needs
+only the explicit comparison.
+
+```scheme
+(with-view (xs v)
+  (if (<u i (vec-count v))
+      (no-checks (^ (slice-at xs i)))
+      -1))
+```
+
+The comparison does not prove a bound for a shorter subview, another
+vector or a later loan. During an exclusive loan `vec-count` is
+forbidden even inside a shared reborrow. Use `slice-len` on the
+active view.
 
 The header takes 16 bytes including alignment. Storage grows in powers
 of two from 8 through 8,192 words. Each growth copies the initialized

@@ -166,6 +166,12 @@ on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of
 This is the count at view entry. An attempted append through an
 alias during the loan gives `S6001` at the append.
 
+For the shared whole-vector example in the guide, select the read.
+`explain` shows `(<u i (vec-count v))` as the origin of the reused
+fact and zero item guards. If a checked module defines a function
+or macro named after a checked operation, `check` and `describe`
+point to the conflicting declaration name (`S4000`).
+
 For [subviews and indexed reads](language.md#subviews-and-indexed-reads)
 try the following queries.
 

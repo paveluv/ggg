@@ -7,9 +7,193 @@ explicit source selection (M3B), read-only queries (M3C) and checked
 read-only slices and guard assertions (M4), followed by fixed static
 rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
-(M6A), frame regions with cleanup (M6B) and checked vectors (M6C). See the
+(M6A), frame regions with cleanup (M6B), checked vectors (M6C) and
+the M6 review changes (M6R). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6R. Review of loans, frames and vectors
+
+Commit `bd55ac4` updates the [Schwa](schwa/checked.schwa) and
+[Chez](meta/checked.ss) compilers. Comparisons below use M6C
+(`36c23cd`) as the baseline.
+
+### Decisions and migration
+
+- Checked operations have one meaning at a call, a tail call and
+  a tool query. A conflicting top-level declaration now gives
+  `S4000` on its name, including an unused function or a macro.
+  Previously, a user `vec-count` could run only via `return_call`
+  and a macro named `vec-clear!` could describe a different action
+  from the one compiled. Rename those declarations. Local variable
+  names and ordinary module declarations are unaffected.
+- Checked `each` uses its prelude expansion identity for `break`
+  and `continue`. Both end the current element loan and restore
+  only crossed frames. Continue advances exactly once. The expander
+  drops unused targets. [Tests](tests/loans.mjs) cover nonzero
+  offsets, nested walks, shadowing, two crossed frames and reuse
+  of the entire arena.
+- A [temporary store](schwa-manual/language.md#borrowing-slices)
+  checks the destination before computing the value and keeps the
+  original address. An exclusive slice keeps the storage stable.
+  A helper can write through that slice while computing the value.
+  A named element instead holds its own loan and suspends the parent.
+  Tests pin this existing distinction, including a bad index,
+  reassignment of the index and a throwing value. No runtime loan
+  machinery was added.
+- Use `with-frame` in place of a handwritten `frame-scope`.
+  A throwing restore used to run twice on an early exit. Both
+  expanders require a generated reference to the restore defined
+  by the private runtime or `(ggg base)`. The trusted restore must
+  remain nonthrowing. A same-named user function or macro fails
+  (`S6002` in ordinary code). [Cleanup tests](tests/regions.mjs)
+  record the order using an instrumented copy of the base library.
+- Only `new`, `frame-zeroed` and `vec-of` can first allocate in
+  a checked region. Calls cannot name that region. After checking
+  the entire body, omit the mark, handler and restores if no such
+  allocation uses it. An inner frame still has its own lifetime.
+  A frame needs at least one body expression.
+- [Vector views](schwa-manual/language.md#checked-vectors) share
+  demand for base and count across aliases. Load each needed field
+  once at entry. Keep the loan even when both loads disappear.
+  A shared whole view may use a comparison with `vec-count` through
+  any owner alias. `explain` reports the original comparison.
+  A subview, another owner or a newly acquired loan cannot inherit
+  this proof. Access through the owner stays forbidden during an
+  exclusive loan, even under a shared reborrow.
+
+### Generated code
+
+The probes below compare Wasm body bytes including locals and end.
+The guarded read uses the same explicit comparison in both builds.
+
+| Probe | M6C | M6R | Reference |
+|---|---:|---:|---|
+| `(with-frame (r) n)` | 33 | 4 | Direct `n` |
+| `with-view!` returning only `slice-len` | 44 | 36 | `vec-count` |
+| Read guarded by `vec-count` | 129 | 117 | Guard by `slice-len` |
+
+The first two now match the entire direct modules, 66 and 213 bytes.
+The last matches the 497-byte slice version and now passes `no-checks`.
+The [slice module](tests/reference-loans.wat) still matches all 149
+bytes. The [throwing frame caller](tests/reference-regions.wat) and
+[vector caller](tests/reference-vectors.wat) still match all 39 and
+189 body bytes respectively. The frame and vector comparisons cover
+the callers only. Their allocators differ.
+
+**Remaining cost.** A frame returning the length of a `frame-zeroed`
+slice still takes 38 body bytes, including an exception handler.
+Removing handlers from allocating bodies needs a proof that no Wasm
+exception can escape the body. Leave this to M6D. The current rule
+for calls under loans also stays in force. Trap recovery remains a
+host responsibility.
+
+### Verification
+
+- Ran `tests/compile.sh` in sections. Both compilers agreed on 37
+  fixtures and 50 common programs. Another 13 require Schwa.
+  Chez, two self-builds and the high-memory build agreed byte for
+  byte. All 149 units passed normally and with checks. All 400
+  meta tests passed. Diagnostics matched for 631 cases and 70
+  headers. The instrumented compiler matched 98 programs and 701
+  answers. All 240 malformed cases completed without an internal
+  trap, with 222 refused.
+- Both compilers and the instrumented build rejected 84 invalid
+  loan and operation cases, 45 frame cases and 41 vector cases.
+  [Vector tests](tests/vectors.mjs) include stale and mismatched
+  proofs, calls, optional matches and effects on unused views.
+  The index suite passed 27 paths and 33 `no-checks` refusals.
+  Both REPLs passed rejected edits and trap recovery with normal
+  and forced sweeping. The language card ran 137 examples and
+  checked 366 numeric instructions. No held-out agent repair rates
+  were measured.
+- On fixed M6C input, all 117 CPU outputs and 54 shader builds kept
+  their bytes. With updated sources, console grew 833 bytes and
+  desktop core 816. Both contain compiler code. The unit suite grew
+  390 bytes. Tailwind stayed at 63,462 bytes and replay matched
+  across 11 games and 6,178 shots. All 75 SPIR-V shaders passed
+  `spirv-val`. Tint and Apple's Metal compiler were unavailable.
+
+### Compiler cost
+
+| Measure | M6C | M6R | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 370,895 | 371,745 | +0.23% |
+| REPL bytes | 320,491 | 321,320 | +0.26% |
+| Tool backend bytes | 381,564 | 382,447 | +0.23% |
+| Self-build requests | 1,252,148 | 1,254,387 | +0.18% |
+| Requested bytes | 39,039,508 | 39,103,780 | +0.16% |
+| Peak arena bytes | 40,515,864 | 40,584,768 | +0.17% |
+
+Net `meta/` and `schwa/` growth was 127 lines (+208, −81).
+Static bytes rose from 142,080 to 142,144. On fixed M6C compiler
+input the [arena probe](tools/compiler-arena.mjs) reported identical
+request counts, requested bytes and peak use.
+
+[Fresh Node processes](tools/compiler-growth.mjs) ran on CPU 3
+of a Threadripper PRO 9965WX with Node 26.14.0, warm files, three
+warmups and 61 alternating pairs. Each compiler built its own
+tree and wrote output. Other suites used separate cores. Changes
+use unrounded measurements.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 141.17 → 141.17 | −0.01% | +0.11% | 197.64 → 198.66 |
+| Tailwind | 57.94 → 57.58 | −0.62% | −0.52% | 60.66 → 59.48 |
+| Tiny | 22.49 → 22.38 | −0.48% | −0.65% | 24.11 → 23.48 |
+
+Repeat self-build median was 152.16 → 152.33 ms and p95 was
+157.80 → 158.16 ms. Over 31 pairs the nested and wide inline
+cases kept their bytes and moved +0.17% and +1.97% at the median.
+Chez Scheme 10.0.0 on CPU 4 took 780.68 → 789.44 ms (+1.12%)
+at the median and 890.05 → 883.69 ms at p95 over 31 pairs after
+three warmups.
+
+Warm REPL measurements used 1,001 paired batches of 50 edits after
+100 warmups on CPU 4. Times are microseconds per edit. The checked
+function allocates a zeroed frame slice and returns its length.
+
+| Edit | Run | Median, old → new | p95, old → new |
+|---|---:|---:|---:|
+| Ordinary | 1 | 7.68 → 7.60 | 20.84 → 21.53 |
+| Ordinary | 2 | 7.57 → 7.61 | 22.89 → 20.39 |
+| Checked | 1 | 7.62 → 7.59 | 16.06 → 16.87 |
+| Checked | 2 | 7.49 → 7.57 | 15.99 → 16.19 |
+
+Temporary phase probes used 61 alternating pairs after five warmups
+on CPU 1 with `--no-liftoff` and fresh instances. Outputs matched
+ordinary builds. Phase medians need not sum to the whole interval.
+
+| Self-build phase | Median ms, own trees | Median ms, fixed M6C |
+|---|---:|---:|
+| Setup, files and definitions | 6.35 → 6.34 | 6.43 → 6.43 |
+| Reading forms | 8.59 → 8.59 | 8.55 → 8.55 |
+| Expansion and typing | 29.66 → 29.79 | 30.14 → 30.15 |
+| Link and trim outside expansion | 10.72 → 10.71 | 11.11 → 11.08 |
+| Encoding | 7.26 → 7.43 | 7.96 → 8.27 |
+| Checking remaining definitions | 2.77 → 2.75 | 2.89 → 2.92 |
+| Whole interval | 65.33 → 66.00 | 67.51 → 67.62 |
+
+The compiler has no checked bodies. Over 101 pairs the checked
+pass took 5.4 → 5.5 microseconds on `prefix-sum` and 6.4 → 6.7
+on `slices`. Total medians were 159.3 → 157.0 and 165.9 → 169.7
+microseconds. On two 201-pair runs scratch took 227.6 → 230.5
+and 228.1 → 227.9 microseconds. The vector caller took 236.3 →
+237.9 and 238.4 → 241.3 microseconds.
+
+**Size review.** The 850 added bytes include 695 code, 81 names,
+70 data and four in the function section. The largest body increases
+were `checked-definition!` (+158), `frame-restore?` (+152),
+`comparison` (+93) and `whole-view` (+64). Since M0 the core grew
+from 345,180 to 371,745 bytes (+26,565 or 7.70%), including 20,187
+code, 3,951 data and 2,140 names. Against M0 the two 61-pair
+self-build medians rose 4.65% and 5.12%. The p95s moved +8.24%
+and +5.24%.
+
+**Decision.** Keep the 850 bytes despite the cumulative 5% size
+review threshold. They pay for consistent declaration resolution,
+restricted cleanup and smaller generated code on three measured
+paths. The paired self-builds show no material time change from M6C.
 
 ## M6C. Checked vectors
 
