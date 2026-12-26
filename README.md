@@ -119,6 +119,11 @@ For [read-only queries](schwa-manual/tools.md#read-only-queries), run
 the compiler's decisions at a UTF-8 byte offset. The
 [language card](schwa-manual/language-card.md) gives tested examples.
 
+The [checked prefix pilot](schwa-manual/language.md#checked-prefix-pilot)
+checks read-only walks over private `i32` buffers. See the complete
+[prefix sum](examples/prefix-sum.schwa) and
+[inspect its guard and load](schwa-manual/tools.md#checking-a-prefix).
+
 The compiler's module is not kept in the repository: Chez builds it
 wherever the tree is built. `./build schwac-native` also makes the
 compiler a native binary, `out/schwac-native`, which runs with no

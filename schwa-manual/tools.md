@@ -121,6 +121,35 @@ Run `node tests/language-card.mjs` to test the examples. After reviewing
 a language change, update the descriptions and run the same command
 with `--write` to regenerate the card.
 
+## Checking a prefix
+
+The `(checked)` module header selects the
+[checked subset](language.md#checked-prefix-pilot).
+`schwa-tool check` validates the module in its declared mode.
+The separate `checks` build option instruments memory use for debugging.
+
+```sh
+./build tool
+./schwa-tool check examples/prefix-sum.schwa --jsonl
+./schwa-tool explain examples/prefix-sum.schwa --byte 161 --jsonl
+node tools/run.mjs out/schwac.wasm examples/prefix-sum.schwa out/sum.wasm
+```
+
+The summary includes `checked` and, for a checked module, `hostContract`.
+Byte 161 selects `(^ p)`. Its `access` records the root `words`, the
+captured count, read permission, element width and the actual load offset.
+`guards` lists the prefix checks in evaluation order. `facts` includes
+the unit-step loop bound. Here the entry guard is `n <=u 4096` and the
+loop establishes `i <u n`. There are zero item guards. This layout gives
+`i32.load offset=16` and a 49-byte function body.
+
+Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
+same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
+and `(sum -1)`. A session can load a module of the same mode only. The
+Chez session accepts checked statements with `--chez` and has no file
+loader. Checked sessions use unshared memory without the ordinary
+execution interrupt word.
+
 ## A project in a folder of its own
 
 `(film cut)` is the file `film/cut.schwa` in the folder that schwac is

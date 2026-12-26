@@ -21,6 +21,63 @@ write is the instructions you get.
 A module's shaders are functions of the same language: the compiler
 writes them for the GPU as well ([shaders.md](shaders.md)).
 
+## Checked prefix pilot
+
+A `(checked)` module can sum a prefix without accepting an address
+from its caller. This is the complete
+[prefix sum](../examples/prefix-sum.schwa).
+
+```scheme
+(module (examples prefix-sum) (checked))
+(buffer words i32 4096)
+
+(func (sum [n i32]) -> i32
+  (let ([s 0] [xs (slice-prefix words n)])
+    (each (p xs) (inc! s (^ p)))
+    s))
+
+(expose "sum" sum)
+```
+
+The caller supplies an `i32` count. Both −1 and 4097 trap before any
+load. Zero skips the loop. A full prefix visits all 4096 elements once
+in order. The sum wraps like `i32.add`. See
+[how to inspect the proof](tools.md#checking-a-prefix).
+
+- A private `(buffer name i32 count)` uses a nonnegative literal count.
+  Its name denotes a read-only view of exactly that many elements.
+  An empty buffer is valid. `(^ words)` is an error.
+- `(slice-prefix view n)` evaluates the view and then the `i32` count,
+  once each. It traps unless `n <=u length`. A nested prefix must fit
+  its immediate parent. The count stays fixed if the variable that
+  supplied it changes. `(slice-len view)` gives that count in elements.
+- `(each (p view) body ...)` evaluates the view once. Only the loop
+  creates an element. `(^ p)` reads one `i32`. Copying a view or
+  element with `let` preserves its origin and bound. Both bindings are
+  immutable and local to the function. The loop index is private.
+- `S4000` reports a violation of the checked subset. `S4001` reports
+  a literal prefix count that cannot fit even the known upper bound.
+  Other count expressions can require a runtime check, including
+  arithmetic the ordinary compiler later folds.
+
+The header must contain only `(checked)`. Functions take scalar
+parameters and return a scalar or no value. The scalar types are
+`i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
+`let`, `begin`, `if`, `select`, `return`, `drop` and scalar local updates.
+Expression macros must expand into supported forms. The compiler checks
+both branches and unused functions. It rejects imports, host calls,
+raw addresses and loads, stores, shared memory and the three-part
+`each`. Ordinary modules keep that walk. General subviews, indexed
+lookups and `no-checks` remain outside this pilot.
+
+**Host contract.** A successfully instantiated module uses unshared
+Wasm32 memory. The host can initialize the declared scalar buffers
+through the memory export between calls. During a call it must neither
+access memory nor reenter the module. Under that contract a checked
+load stays inside its own initialized buffer or execution stops before
+the access. This guarantee covers CPU reads only. Programs can still
+trap, exhaust resources, loop forever or compute a wrong answer.
+
 ## Libraries and modules
 
 ```scheme

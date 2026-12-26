@@ -3,9 +3,140 @@
 Branch `schwa/checked` starts at `acb3890`. It includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
-explicit source selection (M3B) and read-only queries (M3C). See the
+explicit source selection (M3B), read-only queries (M3C) and the first
+checked memory kernel (M4 in progress). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M4 started. One checked prefix sum
+
+The [example](examples/prefix-sum.schwa) runs in a single closed
+`(checked)` CPU module. The [language guide](schwa-manual/language.md)
+defines the host contract and the subset. Memory is unshared and
+exported. A cooperative host may fill declared buffers between calls.
+It must avoid memory access and reentry during a call.
+
+- Both [Schwa](schwa/checked.schwa) and [Chez](meta/checked.ss)
+  expand expression macros under the existing work budgets and check
+  the resulting operations, including unused functions. A lexical
+  environment tracks views and elements separately from scalar types.
+  Function boundaries accept only scalars. Only a walk can issue a read.
+  Imports, stores, raw addresses and the raw three-part walk fail closed.
+- The buffer definition identifies the root even under shadowing or
+  beside an empty buffer at the same address. The memory, read permission,
+  type and four-byte stride are fixed. A prefix keeps its parent's base
+  and captures its own count once. An unsigned guard establishes the
+  smaller interval before any later operand. The ordinary local borrowing
+  rules preserve that snapshot across assignment.
+- The index starts at zero. Entry requires a nonempty view and every
+  back edge tests the incremented index against the captured count.
+  A root contains at most 536,870,911 elements, so a unit step cannot
+  wrap. Scaling a valid index by four and loading four bytes stays in
+  the root. The compiler folds the constant base into the load offset.
+  Views and proofs require no runtime descriptor or separate allocation.
+- Every module now checks buffer and repeated-field extents before
+  multiplication, including counts large enough to overflow an i64.
+  A zero count is valid. Zero stride, overflowing record padding and a
+  static end beyond `0xffffffff` are errors. Page rounding and static
+  allocation use widened arithmetic. Sessions retain their tighter limit.
+- [Tool queries](schwa-manual/tools.md#checking-a-prefix) show guard
+  origins, loop bounds and encoded offsets. The summary states the host
+  contract. The checked REPL uses no shared interrupt word. A rejected
+  edit leaves the previous definition usable. A new buffer declaration
+  invalidates dependent functions, including erased length uses.
+
+### Verification
+
+The two compilers produced the same **111-byte module**. Its sole
+**49-byte function body** matches [the control](tests/reference-each.wat)
+byte for byte, including locals and the final `end`. There is one range
+trap before the loop, one load inside, no call and no per-item check.
+
+- [Prefix tests](tests/checked-prefix.mjs) check all 4,097 valid lengths
+  against wrapping addition, four invalid inputs and unchanged memory.
+  There are 729 three-prefix combinations against mathematical byte
+  intervals, adjacent buffers, nested walks, scalar reassignment, aliases,
+  shadowing, earlier traps and 38 rejected programs. Both compilers
+  also pass [the layout cases](tests/layout-overflow.mjs). The same
+  tests passed with the memory-instrumented compiler.
+- [Tool tests](tests/checked-tool.mjs) change roots, inspect nested
+  guards and check diagnostic ranges. The checked sessions agreed on
+  14 statements and 10 pieces. Both terminal hosts ran the statements.
+  The self-hosted terminal also checked file reloads and rejected a
+  change of mode. Ordinary sessions, threads and forced sweeps passed.
+- The compiler suite passed 37 fixtures, 50 common programs and 13
+  self-host-only programs. Chez, two self-builds and a high-memory
+  build agreed. The 400 meta checks, 142 units in both modes, 22
+  expansion cases, cancellation and 60 query comparisons passed.
+  The card exercised 113 examples and 366 numeric instructions.
+  Both compilers accepted 200 sequential prefix captures in a single
+  binding list and diagnosed the 201st.
+- All 13 benchmarks, 37 fixtures and 61 of 63 programs kept their M3C
+  bytes. Console (+5,675) and desktop core (+5,150) embed compiler code.
+  The memory-instrumented compiler matched 98 programs and 673 diagnostic
+  and header cases. It handled 240 malformed inputs.
+
+### Kernel timing
+
+Run `taskset -c 4 node --liftoff-only tests/checked-prefix.mjs --time`
+and repeat with `--no-liftoff`. Each sample includes 4,096 JS calls
+over 4,096 elements. The four implementations rotate after each round.
+These are median / p95 milliseconds over 32 rounds after four warmups.
+
+| Implementation | Body bytes | Liftoff | Optimizing tier |
+|---|---:|---:|---:|
+| Hand WAT | 49 | 10.045 / 12.105 | 3.326 / 3.593 |
+| Checked `each` | 49 | 9.855 / 12.269 | 3.376 / 3.590 |
+| Review guarded `for` | 57 | 9.181 / 9.525 | 3.336 / 3.570 |
+| Current guarded `for` | 49 | 9.161 / 9.317 | 3.400 / 3.639 |
+
+The [historical control](tests/reference-guarded.wat) matches the module
+built from the ordinary guarded sum at `64b385c`. That compiler explicitly
+initialized two zero locals. Today's ordinary loop saves eight bytes and
+still tests at the top. It ran faster on Liftoff here. Even identical
+bodies vary in timing. These results cover one V8 version and one CPU.
+
+### Compiler growth
+
+Against `67f9879`, **schwac grew from 354,605 to 359,693 bytes**
+(+5,088, +1.43%). The REPL grew from 304,103 to 309,260 bytes and the
+tool backend from 363,312 to 368,866 bytes. Changes to `meta/` and
+`schwa/` added 776 lines and removed 94, a net **+682**.
+
+| Input | Median ms, old → new | Change | Repeat | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Compiler | 144.70 → 144.74 | +0.03% | +0.77% | 147.94 → 149.26 |
+| Tailwind | 56.90 → 57.40 | +0.87% | +0.12% | 60.38 → 59.90 |
+| Tiny module | 18.72 → 18.78 | +0.33% | −0.02% | 19.98 → 19.98 |
+
+[Compiler growth](tools/compiler-growth.mjs) ran on CPU 3 of a Threadripper
+PRO 9965WX with Node 26.14.0. Each run alternated 61 pairs of fresh
+processes after three warmups. The repeat self-build median was
+142.72 → 143.81 ms. Some runs overlapped other tests on separate cores.
+The 31-pair `--inline` test kept both sizes and took 55.86 → 55.90 ms
+nested and 24.40 → 23.95 ms wide. Chez bootstrap took 717.97 → 731.73 ms
+(+1.92%) over 15 pairs. Two warm-session runs of 101 batches of 50
+edits after 20 warmup batches gave 11.08 → 10.92 and 10.89 → 10.79
+microseconds per edit. In a separate 61-pair run the current compiler
+built the ordinary guarded and checked sums in 24.54 and 24.52 ms
+respectively, including process startup.
+
+Since `acb3890` the core has grown by **14,513 bytes (+4.20%)** and
+**2,188 lines** under `meta/` and `schwa/`. The two 61-pair runs gave
+self-build median changes of +7.21% and +7.13%, Tailwind +3.00% and
++3.87%, and the tiny module +1.42% and +0.15%. The review thresholds
+are +5% bytes and +10% median time. The size margin is 2,746 bytes.
+
+### Still open in M4
+
+The next step is `slice-sub` with two ordered, non-wrapping checks.
+`slice-at`, `slice-at?`, invalidation of arbitrary index
+facts and `no-checks` (`S4002`) remain. `S4001` currently covers literal
+counts beyond a known upper bound. Folded arithmetic can still trap
+at runtime. More than 200 separate prefix captures in one binding list
+hit an expansion depth limit. Writes require the later permissions work.
+A second engine and CPU, per-phase timing, peak arena use and agent
+repair rates remain unmeasured.
 
 ## M3C. Read-only queries
 
