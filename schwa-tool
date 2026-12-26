@@ -1,0 +1,3 @@
+#!/bin/sh
+# Keep the caller's working directory and library search order.
+exec node "$(dirname "$0")/tools/schwa-tool.mjs" "$@"

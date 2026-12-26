@@ -344,3 +344,10 @@ if [ "$said" != "$want" ]; then
 fi
 echo "and of a file of several mistakes it says each, up to 20, and none \
 that follows from one"
+
+# The read-only tool has its own Wasm imports and never writes a module.
+./build tool
+node tests/tool.mjs
+node tests/describe.mjs
+node tests/explain.mjs
+node tests/language-card.mjs

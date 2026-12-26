@@ -30,7 +30,8 @@
 
 (library (schwa expand)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa float) (schwa forms) (schwa instrs)
           (schwa wasm)
           (schwa words) (schwa sweep) (schwa defs) (schwa macro))
@@ -225,6 +226,7 @@
                          " is always one")
               (string-of "none is no place, and no number: "
                          (str (type-name t)) " is wanted"))))
+  (trace-result i (see-literal (i32 n) (i32 i) (type-name t))
   (case t
     [(t-i32)
      (unless (node.whole n) (not-whole n "i32"))
@@ -279,7 +281,7 @@
                                      " may be")
                                     "")))))
         (instr-with op-i32.const (i64 (i32 (node.value n))))]
-       [else (oops "a number is wanted where no value is")])]))
+       [else (oops "a number is wanted where no value is")])])))
 
 ;; Returns the instruction that leaves a vector of lanes t written out,
 ;; with a number for each lane: `count` nodes at `nodes`, each a number
@@ -395,6 +397,7 @@
 
 ;; Says that what wants a `t` has an `nt`.
 (func (wants [who (@ str)] [t i32] [nt i32]) -> never
+  (observing (see-types (type-name t) (type-name nt)))
   (oops (string-of (str who) " wants " (str (type-name t)) ", has "
                    (str (type-name nt)) (str (digits-text t nt)))))
 
@@ -581,6 +584,7 @@
 
 (func (fact-new [b (@ binding)] [test (@? form)]) -> (@ fact)
   (let ([f (mem-new c-who fact)])
+    (observing (see-test (i32 f) (i32 test)))
     (set! (fact.id f) b)
     (set! (fact.version f) (if test (i32 b) (i32 f)))
     (set! (fact.test f) test)
@@ -613,6 +617,7 @@
           (break))
         (let ([copy (mem-new c-who fact)])
           (memory.copy copy p (size-of fact))
+          (observing (see-copy (i32 copy) (i32 p)))
           (if-some (last last)
             (then (set! (fact.next last) copy))
             (else (set! head copy)))
@@ -624,6 +629,7 @@
 
 (func (derived [x (@ fact)] [y (@? fact)]) -> (@ fact)
   (let ([f (fact-new (fact.id x) (fact.test x))])
+    (observing (see-derived (i32 f) (i32 x) (i32 y)))
     (when (fact.test x)
       (let ([p (mem-new c-who proof)])
         (set! (proof.left p) x)
@@ -656,6 +662,7 @@
                    ". Test it inside the loop")))
 
 (func (assigned! [b (@ binding)])
+  (observing (see-write (i32 b)))
   (when (at-maybe? (binding.type b))
     (let ([ls labels])
       (while-some (l ls (label.next l))
@@ -740,6 +747,7 @@
 ;; later operand. Inference, tests and type-is? see the declared type.
 (func (usable-type [n (@ node)] [who (@ str)]) -> i32
   (when-some (f (node.proof n))
+    (observing (see-use (i32 f) (i32 n)))
     (let ([todo (need-proof f who none)])
       (while todo
         (let ([p (@ proof) todo])
@@ -1479,6 +1487,7 @@
 ;; was meant.
 (func (not-a [who (@ str)] [name (@? form)] [said (@ str)] [wanted i32]
              [vars (@? binding)]) -> never
+  (observing (see-name (i32 name)))
   (oops (string-of (str who) (str (short-form name)) (str said)
                    (str (meant name wanted vars)))))
 
@@ -4899,6 +4908,7 @@
 ;; A build decision may ask about types or targets, but even an
 ;; inlined argument that happens to be a number is a runtime value.
 (func (not-static) -> never
+  (observing (see-rule "S3001"))
   (oops (string-of "S3001: " (str (atom-str (sure c-atoms) choosing))
                    " needs a build-time constant")))
 
@@ -5028,6 +5038,8 @@
     (when (lit? test)
       (unless (node.whole test) (oops "if: a float is not a truth"))
       (inc! picked)
+      (observing (see-choice (if static "static" "folded")
+                             (= (node.value test) 0)))
       (unless static
         (return (folded rest (= (node.value test) 0) other 0 vars hint e)))
       (set! facts (on-edge e (!= (node.value test) 0)))
@@ -5145,6 +5157,7 @@
 (func (bind-match [vars (@? binding)] [name (@? form)] [local i32]
                   [type i32] [s (@? snapshot)]) -> (@ binding)
   (let ([b (bind vars name local type)])
+    (observing (see-match (i32 b) (i32 name)))
     (set! (binding.access b) match-name)
     (when-some (s s)
       (set! (snapshot.next s) (binding.matches b))
@@ -5628,6 +5641,7 @@
                       " is a for counter: (break) ends the loop, "
                       "and a while sets its own"))]
     [(match-name)
+     (observing (see-readonly (i32 b)))
      (oops (string-of (str (name-of (binding.name b)))
                       " is a read-only match. Bind a mutable copy with let"))]
     [else (nop)])
@@ -6255,6 +6269,7 @@
                    (decision form source vars) none)])
     ;; A static test emits no code. On false even the type of
     ;; the label is irrelevant. The values still run in order.
+    (observing (when known (see-choice "static" (lit-is? (sure known) 0))))
     (when (and known (lit-is? known 0))
       (unless (form-id? name) (oops "br_if: a block's name is wanted"))
       (let ([n (ex-several carried vars hint)])
@@ -6508,6 +6523,7 @@
         (for (i 0 n)
           (for (j from (word ends i))
             (when (= (vec-i32 keys j) v)
+              (observing (see-choice (if ordinary "folded" "static") i))
               (when ordinary
                 (return (folded clauses i other 1 vars hint none)))
               (return (ex-body (form-cdr (form-car c))
@@ -6516,6 +6532,7 @@
                                  (else vars)) hint))))
           (set! from (word ends i))
           (set! c (form-cdr c)))
+        (observing (see-choice (if ordinary "folded" "static") n))
         (when ordinary (return (folded clauses n other 1 vars hint none)))
         (return (if other
                     (ex-body (form-cdr other) vars hint)
@@ -8001,6 +8018,7 @@
         (let ([by (co n t "for's step")])
           (when (known? by)
             (when (= (instr.a by) 0)
+              (observing (see-rule "S2001"))
               (oops "for: a step of 0 never comes to the end"))
             (return (node-whole (cond [(one-of (instr.a by) 1 -1) (instr.a by)]
                                       [(< (instr.a by) 0) -2]
@@ -9048,6 +9066,9 @@
             [body
              (loop again
                (inline-work!)
+               (observing
+                 (see-inline (atom-str (sure c-atoms) (def.atom f))
+                             (def-path f) (def.line f)))
                (set! facts none)
                ;; A failed attempt may have made a loop or a return.
                (set! (written.again mark) none)
@@ -9541,6 +9562,22 @@
 ;; use.
 (func (ex [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (expression-work!)
+  (observing
+    (when (see-enter? (i32 form) (i32 cur-fn) erasing)
+      (let ([here facts])
+        (while-some (f here (fact.next f))
+          (when (fact.test f)
+            (let ([b (fact.id f)])
+              (see-fact (i32 f) (i32 b) (name-of (binding.name b)))))))))
+  (trace-result result
+    (when (see-leave? (i32 form) (i32 result))
+      (let ([t (node.type result)])
+        (see-value (case t
+                     [(t-lit) "literal"] [(t-str) "(@ str)"]
+                     [(t-never) "never"] [(t-void) "void"]
+                     [else (type-name t)])
+                   (lit? result) (node.whole result) (node.value result)
+                   (i32 (node.first result)) (i32 (node.last result)))))
   (case (form-kind form)
     [(kind-int) (node-whole (form-int-value form))]
     [(kind-float) (node-float (form-float-value form))]
@@ -9586,12 +9623,13 @@
     ;; steps would push it out of the two forms shown in a diagnostic.
     [(kind-pair)
      (when (prelude-id? (form-car form))
-       (return (ex-pair form vars hint)))
+       (return (trace-result n (drop (see-leave? (i32 form) (i32 n)))
+                             (ex-pair form vars hint))))
      (let ([depth (form-in! (i32 form))]
            [n (ex-pair form vars hint)])
        (forms-out! depth)
        n)]
-    [else (oops "what is here is no form")]))
+    [else (oops "what is here is no form")])))
 
 ;;; ---------------------------------------------------------------- attention
 ;;; Nothing outside a module can stop its code or make it wait: the code
@@ -9810,6 +9848,11 @@
 ;;; ---------------------------------------------------------------- functions
 
 (func (expand-fn! [f (@ fn)])
+  (observing
+    (see-context 0)
+    (when (def.lib f)
+      (see-scope (i32 f) (def-path f) (def.line f)
+                 (atom-str (sure c-atoms) (def.atom f)))))
   ;; one that is only written out has no code of its own
   (when (only-written-out? f)
     (set! (fn.expanded f) 1)

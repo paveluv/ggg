@@ -1,0 +1,55 @@
+;;; The tool's implementation of (schwa observe). Identities last for
+;;; one clean build. The host copies text before error recovery can
+;;; rewind the compiler's frame.
+
+(library (schwa observe)
+  (layer 20)
+  (export observing trace-result see-source see-open see-close see-bad
+          see-describing? see-error see-context see-name see-types
+          see-enter? see-leave? see-value see-macro see-inline see-choice
+          see-test see-copy see-derived see-fact see-use see-write
+          see-created see-literal see-func see-op see-size see-rule
+          see-suggest see-match see-readonly see-scope))
+
+(macro (observing body ...) (begin body ...))
+(macro (trace-result name after value) (let ([name value]) after name))
+
+(host-func (see-source [reader i32] [path (@ str)] [text (@ str)])
+  "inspect" "source")
+(host-func (see-open [reader i32] [start i32] [line i32]) "inspect" "open")
+(host-func (see-close [form i32] [end i32]) "inspect" "close")
+(host-func (see-bad [reader i32] [at i32]) "inspect" "bad")
+(host-func (see-describing?) -> i32 "inspect" "describing")
+(host-func (see-error [order i32] [text (@ str)] [file (@? str)] [line i32]
+              [form i32]) "inspect" "error")
+(host-func (see-context [form i32]) "inspect" "context")
+(host-func (see-name [id i32]) "inspect" "name")
+(host-func (see-types [want (@ str)] [got (@ str)]) "inspect" "types")
+(host-func (see-enter? [form i32] [fn i32] [erased i32]) -> i32
+  "inspect" "enter")
+(host-func (see-leave? [form i32] [node i32]) -> i32 "inspect" "leave")
+(host-func (see-value [type (@ str)] [lit i32] [whole i32] [bits i64]
+              [first i32] [last i32]) "inspect" "value")
+(host-func (see-macro [form i32] [name (@ str)] [file (@ str)] [line i32])
+  "inspect" "macro")
+(host-func (see-inline [name (@ str)] [file (@ str)] [line i32])
+  "inspect" "inline")
+(host-func (see-choice [kind (@ str)] [take i32]) "inspect" "choice")
+(host-func (see-test [fact i32] [test i32]) "inspect" "test")
+(host-func (see-copy [fact i32] [from i32]) "inspect" "copy")
+(host-func (see-derived [fact i32] [left i32] [right i32]) "inspect" "derived")
+(host-func (see-fact [fact i32] [id i32] [name (@ str)]) "inspect" "fact")
+(host-func (see-use [fact i32] [node i32]) "inspect" "use")
+(host-func (see-write [id i32]) "inspect" "write")
+(host-func (see-created [instr i32]) "inspect" "created")
+(host-func (see-literal [node i32] [instr i32] [type (@ str)])
+  "inspect" "literal")
+(host-func (see-func [ordinal i32] [fn i32] [name (@ str)]) "inspect" "func")
+(host-func (see-op [instr i32] [name (@ str)] [at i32]) "inspect" "op")
+(host-func (see-size [size i32]) "inspect" "size")
+(host-func (see-rule [code (@ str)]) "inspect" "rule")
+(host-func (see-suggest [id i32] [replacement (@ str)]) "inspect" "suggest")
+(host-func (see-match [binding i32] [id i32]) "inspect" "match")
+(host-func (see-readonly [binding i32]) "inspect" "readonly")
+(host-func (see-scope [fn i32] [file (@ str)] [line i32] [name (@ str)])
+  "inspect" "scope")

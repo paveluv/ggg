@@ -10,6 +10,7 @@
 #                        as it is (GitHub Pages)
 #   ./build wat fireflies   one of them as text too, out/fireflies.wat,
 #                        by the compiler that Chez runs
+#   ./build tool         build the read-only schwa-tool backend
 #   ./build repl         the compiler of a session, out/repl.wasm, which
 #                        node tools/repl.mjs then runs at the terminal
 #   ./build core         the desktop's core, out/core.wasm: the compiler
@@ -568,6 +569,12 @@ case "${1:-all}" in
       cp "out/$name.wasm" "demo/$name.wasm"
       echo "demo/$name.wasm"
     done ;;
+  tool)
+    compiler
+    # Resolve (schwa observe) here before looking in the ordinary tree.
+    (cd tools/inspect &&
+      node ../run.mjs ../../out/schwac.wasm --lib ../.. schwa/tool.schwa \
+        ../../out/schwa-tool.wasm) ;;
   repl)
     compiler
     compile schwa/repl.schwa ;;

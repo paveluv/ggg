@@ -17,7 +17,8 @@
 
 (library (schwa wasm)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec))
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec))
   (export wasm-module wasm-new wasm-who
           wasm-type wasm-import wasm-func wasm-table wasm-memory wasm-tag
           wasm-global wasm-export wasm-elem wasm-data wasm-custom
@@ -217,6 +218,7 @@
   (let ([i (mem-new who instr)])
     (memory.fill i 0 (size-of instr))
     (set! (instr.op i) op)
+    (observing (see-created (i32 i)))
     i))
 
 ;; Adds an instruction at a row's end: `first` and `last` are the row's,

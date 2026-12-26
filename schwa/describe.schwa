@@ -1,0 +1,150 @@
+;;; schwa/describe.schwa — a name as the module sees it. Keep this out
+;;; of schwac and the REPL. The host copies the answers before returning.
+
+(library (schwa describe)
+  (layer 20)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+          (schwa forms) (schwa defs) (schwa words) (schwa session)
+          (schwa wasm) (schwa instrs))
+  (export describe!))
+
+(host-func (description! [name (@ str)] [kind (@ str)] [lib (@ str)]
+                         [path (@ str)] [line i32] [form (@? form)]
+                         [signature (@ str)])
+  "inspect" "description")
+(host-func (parameter! [name (@? str)] [type (@ str)])
+  "inspect" "parameter")
+(host-func (attribute! [key (@ str)] [value (@ str)])
+  "inspect" "attribute")
+(host-func (used-by! [name (@ str)] [file (@ str)] [line i32] [form (@? form)])
+  "inspect" "usedBy")
+
+(func (definition-form [d (@ def)]) -> (@? form)
+  (if-some (u ((@? unit) (def.unit d)))
+    (then (unit.form u)) (else none)))
+
+(func (parameters! [count i32] [names i32] [types i32])
+  (for (i 0 count)
+    (let ([name (if names
+                    (form-name (sure c-forms)
+                               ((@? form) (^ (+ ((@ i32) names) i))))
+                    none)])
+      (parameter! name (type-name (^ (+ ((@ i32) types) i)))))))
+
+;; The session's def-users walks interactive definitions. A file build
+;; has no session. Look for the same references in the root module only.
+(func (root-users! [top (@ lib)] [wanted (@ def)])
+  (let ([defs (lib.defs top)]
+        [at (map-next defs 0)])
+    (while (>= at 0)
+      (let ([d ((@ def) (map-value-at defs at))])
+        (when-some (uses ((@? (vec i32)) (def.uses d)))
+          (for (i 0 (vec-count uses))
+            ;; Low bits distinguish a reference from a direct or inline
+            ;; call. Each definition is listed once.
+            (when (= (bit-and (vec-i32 uses i) -4) (i32 wanted))
+              (used-by! (def-name d) (def-path d) (def.line d)
+                        (definition-form d))
+              (break)))))
+      (set! at (map-next defs (+ at 1))))))
+
+;; After linking, indices in some instructions have replaced pointers.
+;; Read only the operations themselves. A direct summary is no proof
+;; about an arbitrary callee or a different specialization.
+(func (operations! [row (@? instr)] [seen (@ u8)])
+  (while-some (i row (instr.next i))
+    (let ([op (instr.op i)])
+      (unless (^ (+ seen op))
+        (set! (^ (+ seen op)) 1)
+        (attribute! "operation" (instr-name op)))
+      (operations! (instr.args i) seen)
+      (case (instr-shape op)
+        [(shape-block shape-try) (operations! (instr.body i) seen)]
+        [(shape-if)
+         (operations! (instr.body i) seen)
+         (operations! ((@? instr) (instr.other i)) seen)]))))
+
+(func (describe-result! [t i32])
+  (attribute! "returns" (if t (type-name t) "no value")))
+
+(func (describe-definition! [d (@ def)])
+  (let ([signature (text-of c-who)]
+        [form (definition-form d)]
+        [kind (case-is d
+                [(d field) "field"]
+                [(d accessor) "accessor"]
+                [(f fn) (if (fn.gpu f) "shader-func" (def-kind-name d))]
+                [else (def-kind-name d)])])
+    (def-says! signature d)
+    (description! (def-name d) kind (lib-label (def.lib d))
+                  (def-path d) (def.line d) form (text->str c-who signature))
+    (case-is d
+      [(f fn)
+       (parameters! (fn.params f) (fn.param-names f) (fn.param-types f))
+       (describe-result! (fn.result f))
+       (when (or (fn.gpu f) (fn.alone f)) (attribute! "only" "shader"))
+       (when (and (fn.module f) (not (fn.gpu f))) (attribute! "only" "cpu"))
+       (when (fn.code f)
+         (let ([seen (mem-new c-who u8 op-count)])
+           (memory.fill seen 0 op-count)
+           (operations! ((@? instr) (fn.code f)) seen)))]
+      [(s sig)
+       (parameters! (sig.params s) 0 (sig.param-types s))
+       (describe-result! (sig.result s))]
+      [(t tagdef) (parameters! (tagdef.params t) 0 (tagdef.param-types t))]
+      [(a alias-def) (attribute! "alias" (type-name (alias-def.type a)))]
+      [(l layout-def)
+       (attribute! "size" (string-of (int (layout-def.size l))))]
+      [(f field)
+       (let ([name (def-name ((@ layout-def) (field.layout f)))])
+         (parameter! "record" (string-of "(@ " (str name) ")")))
+       (attribute! "offset" (string-of (int (field.offset f))))
+       (describe-result! (if (= (field.load f) -1)
+                             (field.gives f) (field.type f)))]
+      [(m memdef)
+       (when (memdef.gpu m) (attribute! "only" "shader"))]
+      [(m macro-def)
+       (let ([rules (macro-def.rules m)])
+         (while rules
+           (let ([out (text-of c-who)])
+             (form-write! (sure c-forms) out (form-car (form-car rules)))
+             (attribute! "pattern" (text->str c-who out))
+             (when (= rules (macro-def.rules m))
+               (let ([parts (form-cdr (form-car (form-car rules)))])
+                 (while parts
+                   (let ([part (text-of c-who)])
+                     (form-write! (sure c-forms) part (form-car parts))
+                     (attribute! "syntax" (text->str c-who part)))
+                   (set! parts (form-cdr parts))))))
+           (set! rules (form-cdr rules))))]
+      [else (nop)])))
+
+;; Machine signatures are available directly from the instruction table.
+;; A contextual instruction needs its source to determine its operands.
+(func (describe-instruction! [op i32])
+  (attribute! "operation" (instr-name op))
+  (let ([t (instr-leaves op)])
+    (unless (= t sig-x)
+      (for (i 0 3)
+        (let ([arg (instr-takes op i)])
+          (when (= arg sig-none) (break))
+          (parameter! none (type-name arg))))
+      (attribute! "returns" (case t
+                              [(sig-void) "no value"]
+                              [(sig-never) "never"]
+                              [else (type-name t)])))))
+
+(func (describe! [top (@ lib)] [name (@ str)]) -> i32
+  (let ([atom (atom-find (sure c-atoms) (str-bytes name) (str-len name))])
+    (when (< atom 0) (return 0))
+    (when-some (d (lib-ref top atom))
+      (describe-definition! d)
+      (root-users! top d)
+      (return 1))
+    (when (>= (word-instr atom) 0)
+      (describe-instruction! (word-instr atom))
+      (return 1))
+    (when (or (schwas-own? atom) (defining-word? atom))
+      (attribute! "builtin" (if (defining-word? atom) "definition" "form"))
+      (return 1))
+    0))

@@ -35,7 +35,8 @@
 
 (library (schwa macro)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa words) (schwa defs))
   (export macro-expand form-plain use-site-id ident-lib ident-macro not-taken!
           pattern-vars!))
@@ -500,6 +501,9 @@
     [else f]))
 
 (func (macro-expand [m (@ macro-def)] [form (@? form)]) -> (@? form)
+  (observing
+    (see-macro (i32 form) (atom-str (sure c-atoms) (def.atom m))
+               (def-path m) (def.line m)))
   (macro-work! 1)
   (let ([e (expn-new m (form-car form))]
         [rules (macro-def.rules m)]

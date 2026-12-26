@@ -22,7 +22,8 @@
 
 (library (schwa encode)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg text)
           (schwa bytes) (schwa sweep) (schwa instrs) (schwa wasm))
   (export encode-roots! wasm-encode wasm-encode-linked))
 
@@ -160,6 +161,7 @@
 (func (put-instr! [out (@ (vec u8))] [i (@ instr)])
   (let ([op (instr.op i)]
         [code (instr-code op)])
+    (observing (see-op (i32 i) (instr-name op) (text-size out)))
     (if (>u code 255)
         (begin
           (text-byte! out (shr-u code 16))
@@ -289,6 +291,7 @@
     (set! numbers (wasm-func.numbers f))
     (put-body! code (wasm-func.body f))
     (set! numbers none)
+    (observing (see-size (text-size code)))
     (put-sized! out code)
     (text-free! code)))
 

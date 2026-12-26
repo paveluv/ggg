@@ -1,0 +1,10 @@
+;;; Observation sites disappear during expansion in the usual compiler.
+;;; ./build tool resolves this library in tools/inspect first. No hook,
+;;; event buffer or extra field is needed by ordinary builds or sessions.
+
+(library (schwa observe)
+  (layer 20)
+  (export observing trace-result))
+
+(macro (observing body ...) (begin))
+(macro (trace-result name after value) value)

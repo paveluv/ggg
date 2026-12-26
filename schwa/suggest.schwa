@@ -40,7 +40,8 @@
 
 (library (schwa suggest)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (ggg host) (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa words)
           (schwa instrs) (schwa defs) (schwa macro) (schwa expand)
@@ -537,6 +538,18 @@
             (set! nearest by)
             (none-found!))
           (found! a))))
+    ;; Only an unambiguous local spelling can become an edit. The
+    ;; editor host still has to recheck the entire module with the edit.
+    (observing
+      (when (and (= found 1) (not known) (= wanted wants-value)
+                 (= (form-kind id) kind-symbol))
+        (let ([here vars])
+          (while-some (b here (binding.next b))
+            (let ([word (binding.name b)])
+              (when (and (= (form-kind word) kind-symbol)
+                         (= (form-atom word) first))
+                (see-suggest (i32 id) (atom-str atoms first))
+                (break)))))))
     (when (one-of found 1 2)
       (set! near (saying ": the nearest name is " first ""))
       (when (= found 2)

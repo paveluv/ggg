@@ -1,0 +1,373 @@
+// Shared by describe and the executable language card. Examples are
+// bodies of () -> i32 functions. Targets name tested builds. Effects
+// describe the form itself, in addition to those of its operands.
+const forms = new Map();
+export const descriptions = () => [...forms.values()];
+export const description = name => forms.get(name);
+
+function add(name, args, evaluation, example, expected, details = {}) {
+  const params = args.map(arg => {
+    const [name, mode = 'value', unit = null, type] =
+      Array.isArray(arg) ? arg : [arg];
+    return { name, mode, unit, ...(type && { type }) };
+  });
+  const parts = [name, ...params.map(p => p.name)];
+  forms.set(name, {
+    name, signature: '(' + parts.join(' ') + ')', params, evaluation,
+    mutations: 'None directly.', invalidation: 'None directly.',
+    failure: 'Invalid operand types or arity fail at build time.',
+    targets: ['wasm'], constraints: 'Subject to target and operand types.',
+    example, expected, ...details,
+  });
+}
+
+const once = 'Evaluate each operand once from left to right.';
+const body = ['body ...', 'body'];
+const test = ['test', 'value', 'truth'];
+const yes = ['yes', 'branch'];
+const no = ['no', 'branch'];
+const key = ['key', 'constant'];
+const clauses = ['clauses ...', 'syntax'];
+const label = ['label', 'name'];
+const values = ['values ...', 'value'];
+const destination = ['destination', 'place'];
+const type = ['type', 'type'];
+const place = ['place', 'value', 'address'];
+const cells = '(data cells i32 7 11)';
+const exampleContext = `(layout item [kind i32])
+(layout leaf (sub item) [x i32])
+(layout stem (sub item) [y i32])
+(sum-layout (item i) (item.kind i) [0 leaf] [1 stem])
+(buffer leaves leaf 1)
+(const tree ((@ item) leaves))`;
+const assignment = {
+  mutations: 'Writes the destination.',
+  invalidation: 'Assigning a local ends its presence proof.',
+  failure: 'A read-only target fails to build. A memory access can trap.',
+};
+const staticTest = {
+  failure: 'S3001 if the decision needs a runtime value.',
+};
+const snapshot = {
+  invalidation: 'A read-only snapshot keeps its address across reassignment.',
+};
+const access = {
+  failure: 'An invalid typed access can fail at build time or trap.',
+  constraints: 'Dynamic addresses require separate bounds and lifetime checks.',
+};
+
+add('let', [['bindings', 'syntax'], body],
+  'Initialize in order. Later bindings see earlier ones. Then run the body.',
+  '(let ([n 2] [n (+ n 1)]) n)', 3, {
+    mutations: 'Creates locals. Omitted numeric initializers mean zero.',
+    failure: 'A non-null place needs an initializer.',
+  });
+add('begin', [body], 'Run forms in order and return the last result.',
+  '(begin (drop 1) 7)', 7);
+add('drop', ['value'], 'Evaluate once and discard the result.',
+  '(begin (drop 9) 2)', 2);
+add('values', [values], once, '(let ([(x y) (values 2 5)]) (- y x))', 3);
+add('set!', [destination, 'value'],
+  'Resolve the destination once, then evaluate the value once and store.',
+  '(let ([n 0]) (set! n 4) n)', 4, assignment);
+add('local.tee', [['local', 'name'], 'value'],
+  'Evaluate once, assign and return the value.',
+  '(let ([n 0]) (+ (local.tee n 3) n))', 6, assignment);
+for (const name of ['inc!', 'dec!']) {
+  add(name, [destination, ['delta', 'value', 'destination units']],
+    'Resolve once, read, evaluate the delta once, then store. Default delta 1.',
+    `(let ([n 3]) (${name} n (local.tee n 5)) n)`,
+    name === 'inc!' ? 8 : -2, {
+      ...assignment, signature: `(${name} destination [delta])`,
+      mutations: 'Non-atomic update. A failed delta skips the store.',
+    });
+}
+
+add('if', [test, yes, no],
+  'Check both arms. Evaluate the test once and run only the chosen arm.',
+  '(if 1 7 8)', 7, { signature: '(if test yes [no])' });
+add('case', ['index', clauses],
+  'Check all clauses. Evaluate the index once and run its clause or else.',
+  '(case 2 [(1 2) 7] [else 0])', 7);
+add('select', ['yes', 'no', test],
+  'Evaluate both values and then the test, once each.',
+  '(let ([n 0]) (select n (local.tee n 3) n))', 0);
+add('cond', [clauses],
+  'Test clauses in order until one holds. Run that body or the final else.',
+  '(cond [(= 2 3) 1] [else 5])', 5);
+add('when', [test, body], 'Test once. Run the body if true.',
+  '(let ([n 0]) (when 1 (inc! n)) n)', 1);
+add('unless', [test, body], 'Test once. Run the body if false.',
+  '(let ([n 0]) (unless 0 (inc! n)) n)', 1);
+add('static-if', [key, yes, no],
+  'Decide at build time. Expand only the chosen arm.',
+  '(static-if 1 7 (missing))', 7,
+  { ...staticTest, signature: '(static-if key yes [no])' });
+add('static-when', [key, body],
+  'Expand the body only if the build-time test holds.',
+  '(begin (static-when 0 (missing)) 7)', 7, staticTest);
+add('static-case', [key, clauses],
+  'Require constant keys. Expand only the selected clause.',
+  '(static-case 2 [(2) 7] [else (missing)])', 7, staticTest);
+add('block', [label, body], 'Run once until the end or a jump to the label.',
+  '(block out (br out 9))', 9);
+add('loop', [label, body], 'Repeat only on a jump back to this label.',
+  '(let ([n 0]) (loop top (inc! n) (br_if top (< n 3))) n)', 3, {
+    failure: 'A loop with no back edge is refused.',
+  });
+add('br', [label, values], 'Evaluate carried values in order, then jump.',
+  '(block out (br out 7))', 7, {
+    mutations: 'A jump back to a loop can reassign its named variables.',
+    invalidation: 'Reassignment invalidates the corresponding local proofs.',
+  });
+add('br_if', [label, values, test],
+  'Evaluate carried values once before the test. False leaves the values.',
+  '(let ([n 7]) (block out (br_if out n (local.tee n 0))))', 7, {
+    failure: 'An unknown target fails to build even if the test is false.',
+  });
+add('static-br_if', [label, values, key],
+  'Always evaluate values once in order. Resolve the label only on true.',
+  '(static-br_if absent 7 0)', 7, staticTest);
+add('br_table', [['labels ...', 'name'], values, 'index'],
+  'Evaluate values before the index. The final label is the default.',
+  '(block out (br_table out 4 0))', 4);
+add('return', [values], 'Evaluate once in order, then exit the function.',
+  '(return 6)', 6);
+
+add('for', [['i', 'binding'], 'start', 'end', 'step', body],
+  'Read start, end and step once in order. The end is exclusive.',
+  '(let ([n 0]) (for (i 0 6 2) (inc! n i)) n)', 6, {
+    signature: '(for (i start end [step]) body ...)',
+    mutations: 'The counter is read-only. Step defaults to 1.',
+    failure: 'A constant zero step is rejected. A runtime zero traps on CPU.',
+    constraints: 'A zero step in shader code exits the function.',
+  });
+add('while', [test, body], 'Test before every turn. Stop on false.',
+  '(let ([n 0]) (while (< n 2) (inc! n)) n)', 2);
+add('forever', [body], 'Repeat until a jump leaves the loop.',
+  '(begin (forever (break)) 7)', 7);
+add('break', [], 'Exit the innermost enclosing prelude loop.',
+  '(begin (while 1 (break)) 7)', 7);
+add('continue', [], 'Finish this turn, including any step, then test again.',
+  '(let ([n 0]) (for (i 0 2) (when i (continue)) (inc! n)) n)', 1);
+add('unroll', [['i', 'binding'], ['start', 'constant'], ['end', 'constant'],
+               body], 'Substitute consecutive literals in source order.',
+  '(let ([n 0]) (unroll (i 0 3) (inc! n i)) n)', 3, {
+    signature: '(unroll (i start end) body ...)',
+    failure: 'A single unroll permits at most 4,096 turns. Build limits apply.',
+  });
+add('one-of', ['subject', values],
+  'Evaluate the subject once. Stop at the first equal value.',
+  '(let ([n 0]) (one-of (local.tee n (+ 1 n)) 0 1))', 1);
+
+const binding = ['name', 'binding'];
+const kind = ['kind', 'type'];
+const step = ['step', 'body'];
+add('if-some', [binding, place, yes, no],
+  'Evaluate once. Bind the non-null address in the true arm.',
+  '(let ([p (@? i32) cells]) (if-some (s p) (then (^ s)) (else 0)))', 7,
+  { ...snapshot, signature: '(if-some (name place) yes [no])',
+    exampleContext: cells });
+add('when-some', [binding, place, body],
+  'Evaluate once and run the body with the snapshot if present.',
+  '(let ([p (@? i32) cells]) (when-some (s p) (return (^ s))) 0)', 7,
+  { ...snapshot, signature: '(when-some (name place) body ...)',
+    exampleContext: cells });
+add('some-or', [place, 'fallback'],
+  'Evaluate once. Evaluate the fallback only for none.',
+  '(let ([p (@? i32) none]) (^ (some-or p cells)))', 7,
+  { exampleContext: cells });
+add('each', [binding, place, ['count', 'value', 'elements'], body],
+  'Evaluate the start and count once. Advance one element per turn.',
+  '(let ([n 0]) (each (p cells 2) (inc! n (^ p))) n)', 18,
+  { ...access, signature: '(each (name place count) body ...)',
+    exampleContext: cells });
+add('is?', [kind, place], 'Evaluate once and test the tag. None fails.',
+  '(is? leaf tree)', 1, { exampleContext });
+add('if-is', [binding, kind, place, yes, no],
+  'Test the tag once. Bind a snapshot only in the matching arm.',
+  '(if-is (v leaf tree) (then 7) (else 0))', 7,
+  { ...snapshot, signature: '(if-is (name kind place) yes [no])',
+    exampleContext });
+add('when-is', [binding, kind, place, body],
+  'Test the tag once. Bind a snapshot and run the body on a match.',
+  '(begin (when-is (v leaf tree) (return 7)) 0)', 7,
+  { ...snapshot, signature: '(when-is (name kind place) body ...)',
+    exampleContext });
+add('case-is', [place, clauses],
+  'Evaluate once. Match the tag and run one clause with its snapshot.',
+  '(case-is tree [(v leaf) 1] [(s stem) 2])', 1,
+  { ...snapshot, exampleContext });
+for (const tagged of [false, true]) {
+  const match = tagged ? 'v leaf p' : 'v p';
+  const source = tagged ? '(@? item) tree' : '(@? i32) cells';
+  const name = tagged ? 'while-is' : 'while-some';
+  const args = tagged ? [binding, kind, place] : [binding, place];
+  add(name, [...args, step, body],
+    'Test before each turn. With a step, update the cursor after the body.',
+    `(let ([p ${source}] [n 0]) (${name} (${match} none) (inc! n)) n)`, 1,
+    { ...snapshot, exampleContext: tagged ? exampleContext : cells,
+      signature:
+        `(${name} (name ${tagged ? 'kind ' : ''}place [step]) body ...)`,
+      mutations: 'A stepped walk updates its cursor variable.' });
+}
+add('@', [type], 'A typed address. Addition counts elements.',
+  '(^ ((@ i32) cells))', 7, { exampleContext: cells });
+add('@?', [type], 'A nullable address. Test for presence before a read.',
+  '(if-some (p ((@? i32) cells)) (then (^ p)) (else 0))', 7,
+  { exampleContext: cells });
+add('^', [place], 'Evaluate the place once. Read one element.',
+  '(^ (+ cells 1))', 11, { ...access, exampleContext: cells });
+add('place-of', [['field-or-load', 'place']],
+  'Compute the address once without loading the value.',
+  '(^ (place-of (i32.load cells)))', 7, { exampleContext: cells });
+const unsafe = {
+  failure: 'Unchecked assertion. A false claim can allow invalid reads.',
+};
+add('sure', [place], 'Assume presence without a test. Prefer a local guard.',
+  '(let ([p (@? i32) cells]) (^ (sure p)))', 7,
+  { ...unsafe, exampleContext: cells });
+add('sure-is', [kind, place],
+  'Assume the tag without a test. Prefer a checked match.',
+  '(leaf.x (sure-is leaf tree))', 0, { ...unsafe, exampleContext });
+add('size-of', [['name', 'type or data']],
+  'Return the size in bytes at build time.', '(size-of cells)', 8,
+  { exampleContext: cells });
+const count = ['count', 'value', 'bytes'];
+const bulk = {
+  exampleContext: '(buffer dest i32 2)\n' + cells,
+  mutations: 'Overwrites the destination bytes.',
+  invalidation: 'Overlapping views can observe changed data.',
+  failure: 'An out-of-memory-range access traps.',
+  constraints: 'Requires Wasm bulk memory.',
+};
+add('memory.copy', [destination, 'source', count],
+  'Evaluate in order once. Copy bytes, allowing overlap.',
+  '(begin (memory.copy dest cells 8) (^ (+ dest 1)))', 11, bulk);
+add('memory.fill', [destination, ['value', 'value', 'byte'], count],
+  'Evaluate in order once. Fill bytes with the low byte of the value.',
+  '(begin (memory.fill dest 1 1) (^ dest))', 1, bulk);
+
+add('type-is?', [['form', 'syntax'], type],
+  'Inspect the type without executing the form.',
+  '(let ([n 0]) (drop (type-is? (local.tee n 3) i32)) n)', 0);
+add('built-for?', [['target', 'name']],
+  'Query the build target set at build time.', '(built-for? wasm)', 1,
+  { constraints: 'In functions. Use wasm, wgsl, spirv, msl or checks.',
+    targets: ['wasm', 'wgsl', 'spirv', 'msl'] });
+for (const [name, what] of [
+  ['shared-memory?', 'shared memory'], ['shading?', 'shader expansion'],
+  ['interruptible?', 'interruptible code'],
+]) {
+  add(name, [], `Query ${what} at build time.`, `(${name})`, 0,
+    { constraints: 'Only in function code.' });
+}
+add('static-assert', [key, ['message', 'syntax']],
+  'Check a constant during the build.',
+  '(begin (static-assert 1 "ok") 3)', 3, {
+    failure: 'A false assertion in reachable code stops the build.',
+  });
+add('check', [test], 'Test once and return a diagnostic on failure.',
+  '(begin (check 1) 0)', 0, { constraints: 'For test bodies.' });
+add('check-near', ['x', 'y', 'epsilon'],
+  'Check that the absolute difference is smaller than epsilon.',
+  '(begin (check-near 1.0 1.01 0.1) 0)', 0,
+  { constraints: 'For test bodies.' });
+for (const name of ['call', 'inline', 'return_call']) {
+  const operation = { call: 'Make an out-of-line call.',
+    inline: 'Expand the body at the call site.',
+    return_call: 'Return the call result directly.' }[name];
+  add(name, [['function', 'name'], values], once + ' ' + operation,
+    `(${name} twice 4)`, 8, {
+      exampleContext: '(func (twice [x i32]) -> i32 (* x 2))',
+      mutations: 'Depends on the callee. Arguments are passed by value.',
+      invalidation: 'The callee can mutate aliased storage.',
+      failure: 'The call can propagate failures from the callee.',
+    });
+}
+
+add('and', [values], 'Evaluate in order through the first false operand.',
+  '(and 0 (unreachable))', 0);
+add('or', [values], 'Evaluate in order through the first true operand.',
+  '(or 1 (unreachable))', 1);
+add('not', [test], 'Evaluate once. Return 1 for false and 0 for true.',
+  '(not 0)', 1);
+add('*', ['a', 'b'], once + ' A fractional literal quotient uses f64.',
+  '(i32 (* 2 (/ 7 2)))', 7);
+add('/', ['a', 'b'], once + ' Type an operand for machine division.',
+  '(* 2 (/ (i32 7) 2))', 6, {
+    failure: 'Integer division by zero or signed overflow traps.',
+  });
+for (const [name, expected] of Object.entries({
+  '+': 9, '-': 5, '/u': 3, rem: 1, 'rem-u': 1,
+  min: 2, max: 7, 'min-u': 2, 'max-u': 7,
+  '=': 0, '!=': 1, '<': 0, '>': 1, '<=': 0, '>=': 1,
+  '<u': 0, '>u': 1, '<=u': 0, '>=u': 1,
+  'bit-and': 2, 'bit-or': 7, 'bit-xor': 5, shl: 28, shr: 1, 'shr-u': 1,
+})) {
+  const details = {};
+  const args = ['a', 'b'];
+  if (['+', '-'].includes(name)) {
+    args[1] = ['b', 'value', 'elements for typed address arithmetic'];
+  }
+  if (['shl', 'shr', 'shr-u'].includes(name)) {
+    args[1] = ['count', 'value', 'bits'];
+  }
+  if (['/u', 'rem', 'rem-u'].includes(name)) {
+    details.failure = 'Machine integer division or remainder by zero traps.';
+  }
+  add(name, args, once, `(${name} (i32 7) 2)`, expected, details);
+}
+for (const [name, x, expected] of [
+  ['abs', '-3.0', 3], ['sqrt', '9.0', 3], ['ceil', '3.7', 4],
+  ['floor', '3.7', 3], ['nearest', '3.7', 4], ['trunc', '3.7', 3],
+]) {
+  add(name, ['x'], once, `(i32 (${name} (f32 ${x})))`, expected);
+}
+add('copysign', ['magnitude', 'sign'], once,
+  '(i32 (copysign (f32 3) (f32 -1)))', -3);
+for (const name of ['i32', 'i64', 'f32', 'f64', 'i64-u', 'f32-u']) {
+  add(name, ['x'], 'Evaluate once and convert to the named scalar type.',
+    `(i32 (${name} (i32 7)))`, 7);
+}
+
+const i32 = name => [name, 'value', null, 'i32'];
+const address = ['address', 'value', 'address', '(@ i32)'];
+const offset = ['offset', 'constant', 'bytes'];
+const align = ['align', 'constant', 'bytes'];
+add('i32.add', [i32('a'), i32('b')], once + ' Add modulo 2^32.',
+  '(i32.add 7 2)', 9);
+add('i32.div_s', [i32('a'), i32('b')],
+  once + ' Divide signed integers towards zero.',
+  '(i32.div_s -7 2)', -3, {
+    failure: 'Division by zero or signed integer overflow traps.',
+  });
+add('i32.load', [offset, align, address],
+  'Evaluate the address once and read four bytes at the byte offset.',
+  '(i32.load offset=4 cells)', 11, {
+    ...access, signature: '(i32.load [offset=n] [align=n] address)',
+    exampleContext: cells,
+  });
+add('i32.store', [offset, align, address, i32('value')],
+  'Evaluate the address once, then the value once. Store four bytes.',
+  '(begin (i32.store cells 42) (^ cells))', 42, {
+    ...access, signature: '(i32.store [offset=n] [align=n] address value)',
+    mutations: 'Writes a 32-bit word to memory.',
+    invalidation: 'Overlapping views can observe changed data.',
+    exampleContext: cells,
+  });
+
+// The compiler provides the operand types of ordinary scalar and SIMD
+// instructions. Use positive operands, including nonzero divisors.
+// Contextual operations need their own examples and declarations.
+export function numericExample(name, types) {
+  if (!/^(?:[if]\d+(?:x\d+)?|v128)\./.test(name) ||
+      /\.(load|store|atomic|const|shuffle)/.test(name) || !types.length ||
+      types.some(t => !['i32', 'i64', 'f32', 'f64', 'v128'].includes(t))) {
+    return null;
+  }
+  const args = types.map((t, i) =>
+    '(' + (t === 'v128' ? 'i32x4.splat' : t) + (i ? ' 2)' : ' 6)'));
+  if (/\.(extract|replace)_lane/.test(name)) args.unshift('0');
+  return '(' + [name, ...args].join(' ') + ')';
+}

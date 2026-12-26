@@ -1,0 +1,36 @@
+;;; Clean builds only. The host supplies the module, a name to describe
+;;; (or ""), target words and library roots. No output path exists.
+
+(module (schwa tool)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg program)
+          (schwa observe) (schwa fail) (schwa defs) (schwa encode)
+          (schwa build) (schwa suggest) (schwa describe)
+          (schwa wgsl) (schwa spirv) (schwa msl) (schwa command)))
+
+(impl (main) -> i32
+  (try
+    (wgsl-target!)
+    (spirv-target!)
+    (msl-target!)
+    (let ([i 2])
+      (while (< i (arg-count))
+        (let ([word (arg none i)])
+          (inc! i)
+          (if (str=? word "--lib")
+              (then (library-folder! (arg none i)) (inc! i))
+              (else (drop (targets! word 0)))))))
+    (mistakes-said! 20)
+    (let ([out (text-of none)])
+      (wasm-encode-linked (build-file (arena-new) (arg none 0)) out)
+      (drop (check-rest!))
+      (when (see-describing?)
+        (for (i 0 (vec-count (sure c-libs)))
+          (let ([l ((@ lib) (vec-i32 (sure c-libs) i))])
+            (when (lib.module l)
+              (drop (describe! l (arg none 1)))
+              (break))))))
+    0
+    (catch (mistake text path line)
+      (see-error -1 text path line 0)
+      1)
+    (catch (stopped) 1)))

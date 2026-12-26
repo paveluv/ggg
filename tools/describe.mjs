@@ -1,0 +1,131 @@
+// Consume metadata from (schwa describe) during this particular build.
+// Never run application code to manufacture an example or infer effects.
+import { description, numericExample } from './language-card.mjs';
+
+const externalWrite = op =>
+  /\.store|\.rmw|^(global\.set|struct\.set|data\.drop|elem\.drop)/.test(op) ||
+  /^(memory|table|array)\.(copy|fill|init|grow|set)/.test(op);
+const failure = op =>
+  /\.load|\.store|\.atomic|\.div_[us]|\.rem_[us]|\.trunc_[if]/.test(op) ||
+  /^(throw|unreachable|memory\.(copy|fill|init)|table\.|struct\.)/.test(op) ||
+  /^(array\.|ref\.(as_non_null|cast))/.test(op);
+
+function properties(kind, operations, only) {
+  const macro = kind === 'macro';
+  const callable = ['func', 'inline', 'host-func', 'hook', 'shader-func',
+    'signature', 'instruction'].includes(kind);
+  const access = ['field', 'accessor'].includes(kind);
+  const body = operations.length > 0;
+  const writes = operations.filter(externalWrite);
+  const traps = operations.filter(failure);
+  const calls = operations.some(op => /^(return_)?call/.test(op));
+  const unknown = !body || calls;
+  const evaluation = macro
+    ? 'Match syntax. Evaluation count and order depend on the matched rule.'
+    : callable || access
+      ? 'Evaluate each argument once from left to right.'
+      : 'No ordinary call arguments.';
+  const mutations = macro
+    ? 'Depends on the expanded form.'
+    : access
+      ? 'Reads a field. As a destination, writes that field.'
+      : writes.length
+        ? 'Possible direct writes via ' + writes.join(', ') + '.'
+        : body ? 'No direct external writes observed.' : 'Unknown.';
+  const invalidation = macro
+    ? 'Depends on the expanded form.'
+    : callable
+      ? 'Arguments are passed by value. Aliased storage can change.'
+      : 'No invalidation contract declared.';
+  return {
+    evaluation, mutations, invalidation,
+    failure: traps.length
+      ? 'Potential traps or exceptions via ' + traps.join(', ') + '.'
+      : access ? 'An invalid access may trap.'
+        : 'No failure contract declared.',
+    effectsPartial: true,
+    effectsScope: unknown
+      ? 'Direct operations only. Callees and other expansions are unknown.'
+      : 'Direct operations in this expansion only.',
+    targets: only ? [only] : body ? ['wasm'] : [],
+    constraints: only ? 'Requires ' + only + ' execution.'
+      : body ? 'CPU expansion only. Shader compatibility is unproven.'
+        : 'Target suitability depends on the selected build and use site.',
+  };
+}
+
+export function descriptions(read, locate) {
+  let definition, signature, example;
+  const params = [], uses = [], patterns = [], operations = [];
+  const info = {};
+
+  const imports = {
+    description(n, k, lib, path, line, form, sig) {
+      const location = form && locate(form);
+      definition = {
+        name: read(n), kind: read(k), library: read(lib), file: read(path),
+        line, range: location?.range ?? null, source: location?.source ?? null,
+      };
+      signature = read(sig);
+    },
+    parameter(n, t) {
+      const type = read(t);
+      const name = read(n) ?? 'arg' + (params.length + 1);
+      const unit = type.startsWith('(@') ? 'address' : null;
+      params.push({ name, type, mode: 'value', unit });
+    },
+    attribute(key, val) {
+      const field = read(key), value = read(val);
+      switch (field) {
+        case 'pattern': patterns.push(value); break;
+        case 'operation': operations.push(value); break;
+        case 'syntax':
+          params.push({ name: value, mode: 'syntax', unit: null });
+          break;
+        case 'size': info.sizeBytes = Number(value); break;
+        case 'offset': info.offsetBytes = Number(value); break;
+        default: info[field] = value;
+      }
+    },
+    usedBy(n, path, line, form) {
+      const location = form && locate(form);
+      uses.push({
+        name: read(n), file: read(path), line, range: location?.range ?? null,
+      });
+      if (location?.source && (!example || line < example.line)) {
+        example = { line, source: location.source };
+      }
+    },
+  };
+
+  function result(name) {
+    const { builtin, only, ...fields } = info;
+    const card = !definition || definition.library === '(meta prelude)'
+      ? description(name) : undefined;
+    if (!definition && !card && !builtin && !operations.length) return null;
+    const kind = builtin ?? (operations.length ? 'instruction' : 'form');
+    const resolved = definition ?? { kind, name, library: 'schwa' };
+    const args = params.map(p => p.type ?? p.name);
+    const numeric = !definition && kind === 'instruction'
+      ? numericExample(name, args) : null;
+    const fallback = '(' + [name, ...args].join(' ') + ')';
+    uses.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
+    const details = {
+      name, definition: resolved, ...fields,
+      signature: signature || patterns[0] || fallback,
+      params, ...(patterns.length ? { patterns } : {}),
+      uses, usesPartial: true, usesScope: 'Root module lookups only.',
+    };
+    if (card) return { ...details, ...card, exampleKind: 'tested expression' };
+    return {
+      ...details,
+      ...properties(resolved.kind, operations, only),
+      example: numeric ?? example?.source ?? resolved.source ?? null,
+      exampleKind: numeric ? 'tested expression'
+        : example ? 'checked user definition'
+        : resolved.source ? 'source declaration' : null,
+    };
+  }
+
+  return { imports, result };
+}

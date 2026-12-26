@@ -41,7 +41,8 @@
 
 (library (schwa reader)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa float))
   (export reader reader-new read-form read-end form-text-of outside-text))
 
@@ -101,6 +102,7 @@
     r))
 
 (func (reader-fail-at [r (@ reader)] [line i32] [message (@ str)]) -> never
+  (observing (see-bad (i32 r) (- (reader.at r) (reader.start r))))
   (fail-at (reader.path r) line message))
 
 (func (reader-fail [r (@ reader)] [message (@ str)]) -> never
@@ -469,13 +471,16 @@
   (inc! deep)
   (when (> deep deep-most)
     (reader-fail r "forms are more than 1000 deep in each other"))
+  (reader-skip r)
+  (observing
+    (see-open (i32 r) (- (reader.at r) (reader.start r)) (reader.line r)))
   (let ([form (read-here r)])
+    (observing (see-close (i32 form) (- (reader.at r) (reader.start r))))
     (dec! deep)
     form))
 
 ;; Reads a form of any kind, for read-any.
 (func inline (read-here [r (@ reader)]) -> (@? form)
-  (reader-skip r)
   (let ([fs (reader.fs r)])
     (case (reader-byte r)
       [(-1) (reader-fail r "the text ends where a form should be")]

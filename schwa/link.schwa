@@ -14,7 +14,8 @@
 
 (library (schwa link)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa fail) (schwa forms) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
           (schwa defs) (schwa macro) (schwa expand) (schwa shade)
@@ -1265,6 +1266,9 @@
           [else
            (let ([w (vec-push! (wasm-module.funcs m))]
                  [(runs count numbers) (local-runs f)])
+             (observing
+               (see-func (vec-count (wasm-module.funcs m)) (i32 f)
+                         (atom-str (sure c-atoms) (def.atom f))))
              (set! (wasm-func.type w) type)
              (set! (wasm-func.runs w) count)
              (set! (wasm-func.locals w) ((@? i32) runs))

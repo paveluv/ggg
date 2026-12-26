@@ -31,7 +31,8 @@
 
 (library (schwa build)
   (layer 20)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
+  (import (schwa observe)
+          (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (ggg file)
           (schwa fail) (schwa forms) (schwa reader) (schwa bytes)
           (schwa instrs) (schwa wasm) (schwa words) (schwa sweep)
@@ -2818,7 +2819,8 @@
 ;; returns it. The header names the library, and the name is where the
 ;; file is.
 (func (load-source! [path (@ str)] [source (@ str)]) -> (@ lib)
-  (let ([r (reader-new (sure c-forms) source path)]
+  (let ([r (trace-result r (see-source (i32 r) path source)
+                         (reader-new (sure c-forms) source path))]
         [(read line) (read-form r)]
         [header ((@? form) read)]
         [was c-lib]
@@ -3045,6 +3047,7 @@
         (when (= (vec-i32 (sure said-in) i) (i32 w)) (set! follows 1)))
       (vec-push-i32! (sure said-in) (i32 w)))
     (unless follows
+      (observing (see-error at message path line (i32 form)))
       (vec-push-i32! (sure said) at)
       ;; a copy, for the frame is given back once this is kept
       (let ([text (text-of c-who)])
@@ -3071,6 +3074,7 @@
 ;; What the mistake says is given back: thousands may follow from one,
 ;; and would use up the frame.
 (func (defined-or-said! [l (@ lib)] [form (@? form)] [line i32])
+  (observing (see-context (i32 form)))
   (let ([seq c-seq]
         [mark (frame-mark)])
     (when units-noted
@@ -3287,6 +3291,7 @@
     (set! said-in (vec-of who i32))
     (expand-new!)
     (expansion-reset!)
+    (observing (units-noted! (see-describing?)))
     (load-prelude!)))
 
 ;; Returns a session's own library: a module's top file that has no
