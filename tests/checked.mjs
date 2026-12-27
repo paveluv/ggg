@@ -210,10 +210,12 @@ await each(mangled, async (file) => {
        `says no mistake, and stops:\n${l.said}`);
 });
 
-// Check the effect graph with instrumented form and memory accesses.
-const effects = spawnSync(process.execPath, ['tests/effects.mjs', looks],
-                          { stdio: 'inherit' });
-if (effects.status !== 0) fail('effect checks failed');
+// Check effects and ownership with instrumented form and memory accesses.
+for (const suite of ['effects', 'linear']) {
+  const r = spawnSync(process.execPath, [`tests/${suite}.mjs`, looks],
+                      { stdio: 'inherit' });
+  if (r.status !== 0) fail(suite + ' checks failed');
+}
 
 console.log(`a compiler that checks its memory, and its forms' kinds, ` +
             `says what the compiler says: of ${programs.length} ` +

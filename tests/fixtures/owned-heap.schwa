@@ -1,0 +1,7 @@
+;; Test the private allocator in isolation from checked lowering.
+(module (tests fixtures owned-heap)
+  (import (internals (meta checked-runtime))))
+
+(expose "allocate" owned-alloc)
+(expose "release" owned-free!)
+(expose "reset" owned-reset!)

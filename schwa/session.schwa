@@ -1274,6 +1274,8 @@
        (let ([t (alias-def.type (sure-is alias-def old))])
          (or (= t (alias-def.type new))
              (and (= t (nominal-of old))
+                  (= (alias-def.linear (sure-is alias-def old))
+                     (alias-def.linear new))
                   (= (alias-def.type new) (nominal-of new)))))]
       [(new tabledef)
        (and (= (tabledef.type (sure-is tabledef old))

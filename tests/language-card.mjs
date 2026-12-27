@@ -70,7 +70,8 @@ const prelude = words('meta/prelude.schwa');
 const runtime = words('meta/checked-runtime.schwa');
 const exported = prelude.match(/\(export ([^)]+)\)/)[1].split(' ');
 for (const symbol of exported) {
-  if (symbol !== 'str') assert.ok(description(symbol), symbol);
+  if (symbol !== 'str')
+    assert.ok(description(symbol) || checkedDescription(symbol), symbol);
 }
 const digest = createHash('sha256')
   .update(JSON.stringify([vocabulary.at(-1), instructions, prelude,
@@ -234,6 +235,18 @@ An escaping record or invalid region gives \`S6002\`.
 ${checkedDescription('new').exampleContext}
 
 ${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
+\`\`\`
+
+Each linear value must be consumed once on every completing path.
+The prelude macro \`with-owned\` adds \`free!\` to each binding.
+A general cleanup accepts one value and cannot throw or call the host.
+
+\`\`\`scheme
+(layout point [x i32])
+${examples(checkedDescription, ['with-owned'])}
+
+${checkedDescription('with-cleanup').exampleContext}
+${examples(checkedDescription, ['with-cleanup'])}
 \`\`\`
 
 A vector stores initialized words. End its view before changing

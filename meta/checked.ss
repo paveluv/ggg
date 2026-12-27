@@ -27,17 +27,67 @@
         [(and (pair-of? t 'mut) (slice? (cadr t))) 'exclusive]
         [else #f]))
 
+(define (bad-linear)
+  (schwa-error "S6005: invalid linear use"))
+(define (unspent)
+  (schwa-error "S6005: exit leaves a linear value unconsumed"))
+
+(define (token-type x)
+  (let ([t (and (id? x) (lookup x))])
+    (and (linear-handle? t) t)))
+
+(define (record-layout x name)
+  (and (list? x) (= (length x) 2) (named? (car x) name)
+       (let ([l (layout-named (cadr x))])
+         (and l (not (sealed-tag l)) (null? (layout-params l))
+              (positive? (layout-def-size l))
+              (eq? (layout-def-lib l) (base-lib))
+              (begin (before-seal! l) l)))))
+
+(define (owned-layout x) (record-layout x 'own))
+
+;; The source declaration preserves the permission across session edits.
+;; The machine sees an ordinary record place under a private name.
+(define (record-mode t)
+  (cond
+    [(owned-layout t) => (lambda (l) (list 'own l))]
+    [(record-layout t '@) => (lambda (l) (list 'read-loan l))]
+    [(and (list? t) (= (length t) 2) (named? (car t) 'mut)
+          (record-layout (cadr t) '@))
+     => (lambda (l) (list 'write-loan l))]
+    [else #f]))
+
+(define (record-mode? t)
+  (and (pair? t) (memq (car t) '(own read-loan write-loan))))
+
+(define (linear-result f)
+  (let ([t (fn-result f)])
+    (cond
+      [(linear-handle? t) t]
+      [(and (place? t) (layout-def? (place-of t))
+            (not (sealed-tag (place-of t))))
+       (place-of t)]
+      [else #f])))
+
 ;; Mutable vectors are borrowed by a direct helper, never published.
 ;; Pass one stable header in the private runtime's address type.
 (define (view-mode t)
-  (if (equal? t '(mut (vec i32))) 'owner (slice-mode t)))
+  (if (equal? t '(mut (vec i32))) 'owner
+      (or (slice-mode t) (record-mode t))))
 
-(define (slice-param? p) (memq (cdr p) '(shared exclusive owner)))
+(define (slice-param? p)
+  (or (memq (cdr p) '(shared exclusive owner))
+      (record-mode? (cdr p)) (linear-handle? (cdr p))))
 
 (define (slice-abi params)
   (let expand ([ps params])
     (cond
       [(null? ps) '()]
+      [(or (record-mode? (cdar ps)) (linear-handle? (cdar ps)))
+       (let ([t (cdar ps)])
+         (cons (cons (gensym (symbol->string (caar ps)))
+                     (if (linear-handle? t) t (at-type (cadr t) #f)))
+               (expand (cdr ps))))]
       [(eq? (cdar ps) 'owner)
        (let* ([lib (hashtable-ref *libs* '(meta checked-runtime) #f)]
               [t (at-type (lib-ref lib 'vector-header) #f)])
@@ -65,11 +115,14 @@
       (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                          slice-at slice-at? each each-view ^ if-some is?
                          case-is wrap unwrap effects with-frame frame-zeroed new
+                         new-owned with-cleanup free!
                          vec-of with-view with-view! vec-count vec-reserve!
                          vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
         (schwa-error "S4000: reserved checked operation ~a" name))))
   (case (car form)
     [(buffer)
+     (when (and (>= (length form) 3) (token-type (caddr form)))
+       (bad-linear))
      (unless (and (= (length form) 4)
                   (integer? (cadddr form)) (exact? (cadddr form)))
        (schwa-error "S4000: checked needs a literal buffer count"))]
@@ -78,7 +131,12 @@
                   (for-all
                    (lambda (field)
                      (when (and (pair? field) (pair? (cdr field))
-                                (view-mode (cadr field)))
+                                (or (token-type (cadr field))
+                                    (owned-layout (cadr field))))
+                       (bad-linear))
+                     (when (and (pair? field) (pair? (cdr field))
+                                (or (slice-mode (cadr field))
+                                    (equal? (cadr field) '(mut (vec i32)))))
                        (schwa-error "S4000: a view cannot be stored"))
                      (or (not (and (list? field) (= (length field) 3)))
                          (and (integer? (caddr field))
@@ -93,9 +151,16 @@
      (unless (and (>= (length form) 3) (layout-named (caddr form)))
        (outside))]
     [(alias)
+     (when (and (= (length form) 3) (token-type (caddr form)))
+       (bad-linear))
      (unless (and (= (length form) 3) (checked-scalar? (caddr form)))
        (outside))]
     [(const)
+     (when (and (= (length form) 3) (list? (caddr form))
+                (= (length (caddr form)) 3)
+                (named? (caaddr form) 'wrap)
+                (token-type (cadr (caddr form))))
+       (bad-linear))
      (unless (and (= (length form) 3) (pair? (caddr form))
                   (let ([v (caddr form)])
                     (or (memq (car v) '(offset-of function))
@@ -121,7 +186,11 @@
                       tail)]
             [type? (if (eq? (car form) 'host-func)
                        (lambda (x) (memq x '(i32 i64 f32 f64)))
-                       checked-type?)])
+                       (lambda (x)
+                         (when (and (not (eq? (car form) 'func))
+                                    (or (token-type x) (owned-layout x)))
+                           (bad-linear))
+                         (or (checked-type? x) (owned-layout x))))])
        (unless (and (not (and (pair? body) (clause? (car body) 'effects)
                               (pair? (cdr body)) (clause? (cadr body) 'any)))
                     (null? (anys-of tail))
@@ -215,6 +284,9 @@
                  [else (test-result n yes *facts*)]))
              n))])))
 
+(define-record-type resource (fields type code mode))
+(define-record-type lent (fields value write?))
+
 (define (checked-body forms params)
   (define home (base-lib))
   (define slices (and *cur-fn* (fn-views *cur-fn*)))
@@ -270,13 +342,16 @@
      (lambda (xs b)
        (let ([p (cdr b)])
          (cond
+           [(resource? p)
+            (if (memq (resource-mode p) '(auto read-loan write-loan))
+                (cons '(#f . borrowed) xs) xs)]
            [(proof? p)
             (let ([k (owner p)])
               (cons (cons (and (konst? k) (konst-name k)) (proof-mode p))
                     xs))]
            [(memq p '(region allocated)) (cons '(#f . frame) xs)]
            [else xs])))
-     '() vars))
+     (if (or pending (pair? live)) '((#f . pending)) '()) vars))
   (define (access! root mode vars stop)
     (let scan ([rest vars])
       (unless (null? rest)
@@ -307,12 +382,132 @@
           [(exclusive) (void)]
           [else (conflict "a shared view cannot be borrowed for writing")]))
       p))
-  (define (scalar x vars)
-    (let ([v (value x vars)])
-      (when (scoped? v) (lifetime))
-      (when (proof? v)
-        (schwa-error "S4000: checked code needs a scalar value"))
+  ;; Bindings own their obligation. A temporary result is transferred to
+  ;; the next consuming position before that position may publish it.
+  ;; Every nonlocal transfer must also account for pending arguments.
+  (define live '())
+  (define pending #f)
+  (define reachable? #t)
+  (define targets '())
+  (define frozen #f)
+  (define result (and *cur-fn* (linear-result *cur-fn*)))
+  (define (same? a b)
+    (or (eq? a b)
+        (and (= (length a) (length b)) (for-all eq? a b))))
+  (define (linear-exit!)
+    (when (or (pair? live) pending) (unspent))
+    (set! reachable? #f))
+  (define (jump! label)
+    (let ([target (assq label targets)])
+      (when (or pending (not (same? live (if target (cdr target) '()))))
+        (bad-linear)))
+    (set! reachable? #f))
+  ;; Structured transfers across blocks, loops, matches and handlers
+  ;; cannot change an outer obligation. A binding inside a scope may
+  ;; still be created and completely consumed on that path.
+  (define (steady k)
+    (fluid-let ([frozen live] [reachable? #t])
+      (let ([answer (k)])
+        (unless (same? live frozen) (bad-linear))
+        answer)))
+  (define (resource-id x vars)
+    (let ([b (and (id? x) (assq x vars))])
+      (and b (resource? (cdr b)) (cdr b))))
+  (define (bind type id mode)
+    (let ([v (make-resource type id mode)])
+      (when (eq? mode 'own) (set! live (cons v live)))
       v))
+  (define (check-use! v vars write?)
+    (when (or (and (eq? (resource-mode v) 'own) (not (memq v live)))
+              (and write? (eq? (resource-mode v) 'read-loan))
+              (exists (lambda (b)
+                        (and (lent? (cdr b)) (eq? (lent-value (cdr b)) v)
+                             (or write? (lent-write? (cdr b)))))
+                      vars))
+      (bad-linear)))
+  (define (lend v write? vars)
+    (check-use! v vars write?)
+    (cons (cons #f (make-lent v write?)) vars))
+  (define (take! v vars)
+    (unless (resource? v) (bad-linear))
+    (case (resource-mode v)
+      [(fresh constructed) v]
+      [(own)
+       (when (and frozen (memq v frozen)) (bad-linear))
+       (check-use! v vars #t)
+       (set! live (remq v live))
+       (make-resource (resource-type v) (resource-code v) 'fresh)]
+      [else
+       (schwa-error "S6005: cannot consume a borrowed or scoped value")]))
+  (define (take-as! v vars t)
+    (unless (and (resource? v) (eq? (resource-type v) t)) (bad-linear))
+    (resource-code (take! v vars)))
+  ;; Preserve a result type while building surrounding let or begin
+  ;; forms. Ordinary scalar positions never erase an obligation.
+  (define (carry v k)
+    (if (resource? v)
+        (make-resource (resource-type v) (k (resource-code v)) 'fresh)
+        (k v)))
+  (define (sequence xs vars)
+    (cond
+      [(null? xs) '()]
+      [(null? (cdr xs))
+       (let ([v (value (car xs) vars)])
+         (carry (if (resource? v) (take! v vars) (ordinary v)) list))]
+      [else
+       (let ([first (scalar (car xs) vars)])
+         (carry (sequence (cdr xs) vars)
+                (lambda (tail) (cons first tail))))]))
+  (define (returned xs)
+    (cond
+      [(resource? xs)
+       (unless (eq? (resource-type xs) result) (bad-linear))
+       (resource-code xs)]
+      [(and result reachable?) (bad-linear)]
+      [else xs]))
+  ;; Check each arm with the same entry state. Ignore terminating arms
+  ;; at a join. A missing else falls through with the entry state.
+  (define (choose x vars)
+    (unless (memv (length x) '(3 4)) (outside))
+    (let* ([test (scalar (cadr x) vars)]
+           [start live] [entry? reachable?]
+           [seen? #f] [after #f] [type #f])
+      (define (arm a)
+        (set! live start)
+        ;; Always check the nested join, even in unreachable source.
+        (set! reachable? #t)
+        (let ([v
+               (cond
+                 [(not a) 0]
+                 [(and (pair? a) (id? (car a))
+                       (memq (id-name (car a)) '(then else)))
+                  (carry (sequence (cdr a) vars)
+                         (lambda (xs) (cons (car a) xs)))]
+                 [else
+                  (let ([v (value a vars)])
+                    (if (resource? v) (take! v vars) (ordinary v)))])])
+          (when reachable?
+            (let ([t (and (resource? v) (resource-type v))])
+              (when (and seen? (not (same? live after)))
+                (schwa-error "S6005: branches leave different owners"))
+              (when (and seen? (not (eq? t type))) (bad-linear))
+              (set! seen? #t)
+              (set! after live)
+              (set! type t)))
+          (if (resource? v) (resource-code v) v)))
+      (let* ([branches (map arm (cddr x))]
+             [code (cons* (car x) test branches)])
+        (when (< (length branches) 2) (arm #f))
+        (set! reachable? (and entry? seen?))
+        (when seen? (set! live after))
+        (if type (make-resource type code 'fresh) code))))
+  (define (ordinary v)
+    (when (resource? v) (bad-linear))
+    (when (scoped? v) (lifetime))
+    (when (proof? v)
+      (schwa-error "S4000: checked code needs a scalar value"))
+    v)
+  (define (scalar x vars) (ordinary (value x vars)))
   (define (body xs vars)
     (map (lambda (x) (scalar x vars)) xs))
   (define (view x vars)
@@ -431,6 +626,7 @@
       (outside))
     (let ([v (value (cadadr x) vars)])
       (cond
+        [(resource? v) (bad-linear)]
         [(not (proof? v))
          (let ([inner (cons (cons (caadr x) 'scalar) vars)])
            (cons* (car x) (list (caadr x) v) (branch (caddr x) inner)
@@ -465,7 +661,7 @@
                        (if (named? (car head) '_) vars
                            (cons (cons (car head) 'scalar) vars))]
                       [else (outside)])])
-        (cons head (body (cdr c) scope))))
+        (fluid-let ([reachable? #t]) (cons head (body (cdr c) scope)))))
     (unless (pair? (cdr x)) (outside))
     (cons* (car x) (scalar (cadr x) vars) (map clause (cddr x))))
   (define (each x vars)
@@ -527,9 +723,27 @@
   ;; single capture, exactly where this operand is evaluated. Only the
   ;; compile-time loan survives while checking subsequent arguments.
   (define (call x vars f)
+    (define outer-pending pending)
     (define (operands ps args vars i mapping)
       (cond
-        [(null? ps) (effect-call! f mapping (loan-stack vars)) '()]
+        [(null? ps)
+         ;; Pending transfers from this call now belong to the callee.
+         (set! pending outer-pending)
+         (effect-call! f mapping (loan-stack vars))
+         '()]
+        [(or (linear-handle? (cdar ps))
+             (and (record-mode? (cdar ps)) (eq? (cadar ps) 'own)))
+         (let* ([t (cdar ps)] [kind (if (pair? t) (cadr t) t)]
+                [arg (take-as! (value (car args) vars) vars kind)])
+           (set! pending #t)
+           (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]
+        [(record-mode? (cdar ps))
+         (let ([v (resource-id (car args) vars)] [t (cdar ps)])
+           (unless (and v (eq? (resource-type v) (cadr t))) (bad-linear))
+           (cons (resource-code v)
+                 (operands (cdr ps) (cdr args)
+                           (lend v (eq? (car t) 'write-loan) vars)
+                           (+ i 1) mapping)))]
         [(eq? (cdar ps) 'owner)
          (let* ([v (vector-operand (car args) vars 'exclusive #t)]
                 [loan (make-proof v #f 0 #f #f #f '() v 'exclusive)])
@@ -547,37 +761,51 @@
          (let ([arg (scalar (car args) vars)])
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]))
     (hazard!)
-    (let ([ps (and (fn? f) (fn-views f))])
-      (cost 'call x
-            (cons (car x)
-                  (cond
-                    [ps
-                     (unless (= (length (cdr x)) (length ps)) (outside))
-                     (operands ps (cdr x) vars 0 '())]
-                    [else
-                     (effect-call! f '() (loan-stack vars))
-                     (body (cdr x) vars)])))))
+    (let* ([ps (and (fn? f) (fn-views f))]
+           [args (cond
+                   [ps
+                    (unless (= (length (cdr x)) (length ps)) (outside))
+                    (operands ps (cdr x) vars 0 '())]
+                   [else
+                    (let ([args (body (cdr x) vars)])
+                      (effect-call! f '() (loan-stack vars))
+                      args)])]
+           [code (cost 'call x (cons (car x) args))]
+           [type (and (fn? f) (linear-result f))])
+      (if type (make-resource type code 'fresh) code)))
   ;; Keep scalar bindings flat. Views and elements live only here, in a
   ;; lexical environment keyed by the same identifiers as the expander.
+  ;; A direct constructor already has a private local for its stores.
+  ;; Extend that let around the continuation instead of copying the word.
+  (define (introduce v name k)
+    (let* ([code (resource-code v)]
+           [ctor? (eq? (resource-mode v) 'constructed)]
+           [bs (if ctor? (cadr code) (list (list (private name) code)))]
+           [writes (if ctor? (list-head (cddr code) (- (length code) 3))
+                       '())])
+      (carry (k (caar bs))
+             (lambda (body) (list (cons* 'let bs (append writes body)))))))
   (define (bindings x vars)
-    (define (wrap bs forms) (if (null? bs) forms
-                                (list `(let ,(reverse bs) ,@forms))))
+    (define (wrap bs forms)
+      (if (null? bs) forms
+          (carry forms (lambda (body) (list `(let ,(reverse bs) ,@body))))))
     (unless (and (pair? (cdr x)) (list? (cadr x))) (outside))
     (let next ([rest (cadr x)] [vars vars] [bs '()] [depth 0])
       (when (> depth 200) (limit-hit "view depth" 200))
       (cond
         [(null? rest)
-         (let ([forms (body (cddr x) vars)])
-           (if (null? bs) forms (wrap bs forms)))]
+         (wrap bs (sequence (cddr x) vars))]
         [else
          (let ([b (car rest)])
            (unless (and (list? b) (<= 2 (length b) 3) (id? (car b)))
              (outside))
            (let* ([name (car b)] [a (cadr b)] [typed? (pair? (cddr b))]
                   [mode (and typed? (slice-mode a))]
+                  [t (and typed? (or (owned-layout a) (token-type a)))]
                   [bare? (and (not typed?) (checked-scalar? a)
                               (not (assq a vars)))]
                   [init (cond
+                          [t (value (caddr b) vars)]
                           [mode (view (caddr b) vars)]
                           [(and typed? (checked-type? a))
                            (scalar (caddr b) vars)]
@@ -601,19 +829,35 @@
                               (pair? (proof-steps init)))
                          (+ depth 1) depth)))
              (cond
+               [(or t (resource? init))
+                (let* ([v (take! init vars)] [type (resource-type v)])
+                  (define (bound id bs)
+                    (let* ([local (bind type id 'own)] [made (go local bs)])
+                      (when (memq local live) (unspent))
+                      made))
+                  (when (and t (not (eq? t type))) (bad-linear))
+                  (if (eq? (resource-mode v) 'constructed)
+                      (wrap bs (introduce v (id-name name)
+                                 (lambda (id) (bound id '()))))
+                      (let ([id (private (id-name name))])
+                        (bound id (cons (list id (resource-code v)) bs)))))]
+               [(and bare? (token-type a)) (bad-linear)]
                [(proof? init)
                 (let ([saved (borrow init mode vars)])
                   (if (null? (proof-steps init))
                       (go saved bs)
-                      (wrap bs (capture init (go saved '())))))]
+                      (wrap bs (carry (go saved '())
+                                (lambda (xs) (capture init xs))))))]
                [else
                 (go 'scalar (cons (if typed? (list name a init)
                                      (list name init))
                                   bs))])))])))
   (define (branch x vars)
-    (if (and (pair? x) (id? (car x)) (memq (id-name (car x)) '(then else)))
-        (cons (car x) (body (cdr x) vars))
-        (scalar x vars)))
+    (fluid-let ([reachable? #t])
+      (if (and (pair? x) (id? (car x))
+               (memq (id-name (car x)) '(then else)))
+          (cons (car x) (body (cdr x) vars))
+          (scalar x vars))))
   ;; Only a direct comparison against the length of a named view
   ;; certifies the current index. Neither operand can write it.
   (define (comparison x vars op code)
@@ -732,7 +976,11 @@
     (make-proof place #f 0 #f #f #f steps place layout))
   ;; Use the static row planner's field resolution, completeness and
   ;; ordering rules. All writes finish before the object becomes usable.
+  (define (owned-field? t)
+    (or (memq t '(i32 i64 f32 f64))
+        (and (nominal? t) (not (linear-handle? t)))))
   (define (construct x vars)
+    (define owned? (named? (car x) 'new-owned))
     (define writes '())
     (define (plan! layout dest fields depth)
       (when (> depth 200) (limit-hit "row depth" 200))
@@ -753,6 +1001,8 @@
                 [of (place-of (field-place f))])
            (define (write! v)
              (set! writes (cons (list 'set! slot v) writes)))
+           (when (and owned? (not (owned-field? of)))
+             (bad-linear))
            (cond
              [(cdr (hashtable-ref *field-makers* f #f)) (unsupported)]
              [(layout-def? of)
@@ -763,21 +1013,92 @@
               (unless (and (layout-def? (place-of of)) (not (place-maybe? of)))
                 (unsupported))
               (let ([v (value init vars)])
+                (when (resource? v) (bad-linear))
                 (unless (and (scoped? v) (eq? (proof-mode v) (place-of of)))
                   (lifetime))
                 (write! (car (capture v (list (base v))))))]
              [(or (nominal? of) (memq of '(i32 i64 f32 f64)))
               (write! (scalar init vars))]
              [else (unsupported)])))))
-    (unless (>= (length x) 3) (outside))
-    (check-region! (cadr x) vars)
-    (let ([l (layout-named (caddr x))] [p (private 'object)])
+    (unless (>= (length x) (if owned? 2 3)) (outside))
+    (unless owned? (check-region! (cadr x) vars))
+    (let* ([info (if owned? (cdr x) (cddr x))]
+           [l (layout-named (car info))] [p (private 'object)])
       (unless (and l (eq? (def-lib l) home)) (outside))
-      (plan! l p (cdddr x) 0)
+      (fluid-let ([pending (or owned? pending)])
+        (plan! l p (cdr info) 0))
       (let* ([size (layout-def-size l)]
-             [alloc (cost 'call x (list (runtime 'region-object) size))])
-        (scoped l p (list `(let ([,p ((@ ,(caddr x)) ,alloc)])
-                             ,@(reverse writes)))))))
+             [op (runtime (if owned? 'owned-alloc 'region-object))]
+             [alloc (cost 'call x (list op size))]
+             [init `(let ([,p ((@ ,(car info)) ,alloc)]) ,@(reverse writes))])
+        (if owned?
+            (make-resource l (append init (list p)) 'constructed)
+            (scoped l p (list init))))))
+  (define (dispose! v)
+    (let ([t (resource-type v)])
+      (unless (layout-def? t) (bad-linear))
+      (effect! 'release #f 'free!)
+      (effect! 'write #f 'free!)
+      `(,(runtime 'owned-free!) (i32 ,(resource-code v))
+        ,(layout-def-size t))))
+  ;; The designated consumer receives this exact binding on every exit.
+  ;; M6D verifies the edge, including the no-throw/no-host obligation.
+  (define (cleanup p name vars)
+    (let* ([f (and (id? name) (lookup name))]
+           [ps (and (fn? f) (eq? (fn-lib f) home) (fn-views f))]
+           [t (and (pair? ps) (null? (cdr ps)) (cdar ps))])
+      (unless (and t (not (fn-result f))
+                   (or (and (linear-handle? t) (eq? (resource-type p) t))
+                       (and (record-mode? t) (eq? (car t) 'own)
+                            (eq? (resource-type p) (cadr t)))))
+        (bad-linear))
+      (effect-call! f '() (cons '(#f . cleanup) (loan-stack vars)))
+      (list (private (fn-name f)) (resource-code p))))
+  (define (with-cleanup x vars)
+    (unless (and (pair? (cdr x)) (pair? (cddr x)) (list? (cadr x))
+                 (pair? (cadr x)))
+      (bad-linear))
+    (let next ([bs (cadr x)] [vars vars] [depth 0])
+      (when (> depth 200) (limit-hit "cleanup depth" 200))
+      (if (null? bs)
+          (sequence (cddr x) vars)
+          (let ([b (car bs)])
+            (unless (and (list? b) (= (length b) 3) (id? (car b)))
+              (bad-linear))
+            (let ([v (take! (value (cadr b) vars) vars)])
+              (introduce v (id-name (car b))
+                (lambda (id)
+                  (let* ([p (bind (resource-type v) id 'auto)]
+                         [restore (if (named? (caddr b) 'free!)
+                                      (dispose! p)
+                                      (cleanup p (caddr b) vars))]
+                         [before hazards]
+                         [scope (cons (cons (car b) p) vars)]
+                         [forms (next (cdr bs) scope (+ depth 1))])
+                    (carry forms
+                      (lambda (code)
+                        (let ([rest (cons* 'frame-scope restore code)])
+                          (list (if (= before hazards)
+                                    (note 'frame x rest #f #f) rest)))))))))))))
+  (define (record-slot q vars write?)
+    (let* ([f (and (list? q) (= (length q) 2) (id? (car q))
+                   (lookup (car q)))]
+           [slot (hashtable-ref *field-places* f #f)]
+           [p (and slot (resource-id (cadr q) vars))])
+      (unless (and p (eq? (car slot) (resource-type p))) (outside))
+      (unless (and (not (cdr (hashtable-ref *field-makers* f #f)))
+                   (owned-field? (place-of (cdr slot))))
+        (bad-linear))
+      (check-use! p vars write?)
+      (list (car q) (resource-code p))))
+  (define (write-field x vars head)
+    (let* ([q (cadr x)] [dest (record-slot q vars #t)]
+           [v (resource-id (cadr q) vars)])
+      (unless (eq? head 'set!) (effect! 'read #f head))
+      (effect! 'write #f head)
+      ;; A temporary shared loan permits reads through the same binding
+      ;; while preventing a move or release before this store executes.
+      (cons* (car x) dest (body (cddr x) (lend v #f vars)))))
   (define (read-field x vars f slot)
     (unless (and (= (length x) 2)
                  (not (cdr (hashtable-ref *field-makers* f #f))))
@@ -787,6 +1108,7 @@
            [word? (or (assq of data-kinds) (nominal? of))]
            [arg (cadr x)])
       (cond
+        [(resource-id arg vars) (record-slot x vars #f)]
         [(sealed-tag layout)
          (unless word? (outside))
          (list (car x) (scalar arg vars))]
@@ -803,6 +1125,7 @@
               (list (car x) (private (id-name arg)))]
              [else
               (let ([v (value arg vars)])
+                (when (resource? v) (bad-linear))
                 (unless (and (scoped? v) (eq? (proof-mode v) layout))
                   (outside))
                 (let ([code (list (car x) (base v))])
@@ -836,11 +1159,16 @@
                              (cons (cons id 'scalar) scope)))
                        vars (cdadr c))])
            (cons* (car c) (cadr c) (body (cddr c) inner)))]))
-    (cons (car x) (map part (cdr x))))
+    (cons (car x) (map (lambda (c)
+                         (if (catch-clause? c)
+                             (fluid-let ([reachable? #t]) (part c))
+                             (part c)))
+                       (cdr x))))
   (define (operation x vars)
     (unless (and (list? x) (id? (car x))) (outside))
     (let ([head (id-name (car x))])
       (case head
+        [(new-owned) (effect! 'alloc #f head) (effect! 'write #f head)]
         [(frame-zeroed vec-of new)
          (effect! 'frame #f head) (effect! 'write #f head)]
         [(with-view with-view! case-is is?) (effect! 'read #f head)]
@@ -858,37 +1186,72 @@
         [(vec-append-one!) (vector-op x vars 'vector-append!)]
         [(vec-pop!) (vector-op x vars 'vector-pop!)]
         [(vec-clear!) (vector-op x vars 'vector-clear!)]
-        [(new) (construct x vars)]
+        [(new new-owned) (construct x vars)]
+        [(free!)
+         (unless (= (length x) 2) (bad-linear))
+         (cost 'call x (dispose! (take! (value (cadr x) vars) vars)))]
+        [(with-cleanup)
+         (carry (with-cleanup x vars)
+                (lambda (code) (cost 'call x (cons 'begin code))))]
+        [(return)
+         (let ([r (returned (sequence (cdr x) vars))])
+           (linear-exit!)
+           (cons (car x) r))]
         [(block loop br throw return_call)
          (unless (and (pair? (cdr x)) (id? (cadr x))) (outside))
          (case head
-           [(loop) (checked-loop x vars)]
+           [(loop block)
+            (fluid-let ([targets (cons (cons (cadr x) live) targets)])
+              (steady
+               (lambda ()
+                 (if (eq? head 'loop)
+                     (checked-loop x vars)
+                     (cons* (car x) (cadr x) (body (cddr x) vars))))))]
            [(return_call)
             (let ([f (lookup (cadr x))])
               (unless (and (fn? f) (eq? (fn-lib f) home)) (outside))
+              (when (or result (linear-result f)
+                        (exists (lambda (p)
+                                  (or (linear-handle? (cdr p))
+                                      (record-mode? (cdr p))))
+                                (or (fn-views f) '())))
+                (bad-linear))
               (when (or (fn-views f) (loaned? vars)) (lifetime))
               (hazard!)
-              (effect-call! f '() (loan-stack vars))
-              (cost 'call x (cons* head (cadr x) (body (cddr x) vars))))]
+              (let ([args (body (cddr x) vars)])
+                (effect-call! f '() (loan-stack vars))
+                (linear-exit!)
+                (cost 'call x (cons* head (cadr x) args))))]
            [else
             (when (and (eq? head 'br) (> (length x) 3)) (outside))
-            (cons* (car x) (cadr x) (body (cddr x) vars))])]
+            (let ([code (cons* (car x) (cadr x) (body (cddr x) vars))])
+              (if (eq? head 'br) (jump! (cadr x)) (linear-exit!))
+              code)])]
         [(break continue rethrow)
          (unless (null? (cdr x)) (outside))
+         (if (eq? head 'rethrow) (linear-exit!) (jump! #f))
          x]
-        [(try) (checked-try x vars)]
-        [(let) (cons 'begin (bindings x vars))]
+        [(try) (steady (lambda () (checked-try x vars)))]
+        [(begin let)
+         (carry (if (eq? head 'let) (bindings x vars)
+                    (sequence (cdr x) vars))
+                (lambda (code) (cons 'begin code)))]
         [(no-checks)
          (fluid-let ([asserted? #t]) (cons 'begin (body (cdr x) vars)))]
-        [(if)
-         (unless (pair? (cdr x)) (outside))
-         (cons* 'if (scalar (cadr x) vars)
-                (map (lambda (b) (branch b vars)) (cddr x)))]
+        [(if) (choose x vars)]
+        [(and or)
+         (cons (car x)
+               (map (lambda (a) (steady (lambda () (scalar a vars))))
+                    (cdr x)))]
         [(set! inc! dec! local.tee)
          (cond
            [(and (eq? head 'set!) (= (length x) 3) (pair? (cadr x))
                  (named? (caadr x) '^))
             (access-one (cadr x) vars x)]
+           [(and (pair? (cdr x)) (pair? (cadr x))
+                 (not (eq? head 'local.tee)))
+            (write-field x vars head)]
+           [(and (pair? (cdr x)) (resource-id (cadr x) vars)) (bad-linear)]
            [else
             (unless (and (pair? (cdr x)) (id? (cadr x))
                          (let ([p (assq (cadr x) vars)])
@@ -901,12 +1264,19 @@
             (cons* head (cadr x) (body (cddr x) vars))])]
         [(slice-prefix slice-sub) (subview x vars (eq? head 'slice-sub))]
         [(slice-at slice-at?) (lookup-at x vars (eq? head 'slice-at?))]
-        [(if-some) (match-element x vars)]
-        [(case-is) (match-kind x vars)]
+        [(if-some) (steady (lambda () (match-element x vars)))]
+        [(case-is) (steady (lambda () (match-kind x vars)))]
         [(is? wrap unwrap)
          (unless (and (= (length x) 3) (id? (cadr x)))
            (outside))
-         (list (car x) (cadr x) (scalar (caddr x) vars))]
+         (let ([t (token-type (cadr x))])
+           (cond
+             [(and t (eq? head 'wrap))
+              (let ([code (list (car x) (cadr x) (scalar (caddr x) vars))])
+                (make-resource t code 'fresh))]
+             [(and t (eq? head 'unwrap))
+              (list (car x) (cadr x) (take-as! (value (caddr x) vars) vars t))]
+             [else (list (car x) (cadr x) (scalar (caddr x) vars))]))]
         [(slice-len)
          (unless (= (length x) 2) (outside))
          (let ([v (view (cadr x) vars)])
@@ -919,7 +1289,7 @@
                (unless (and (pair? out) (ident? (car out))
                             (eq? (id-name (car out)) 'each-view))
                  (outside))
-               (each out vars))))]
+               (steady (lambda () (each out vars))))))]
         [(^) (access-one x vars #f)]
         [else
          (let ([d (lookup (car x))])
@@ -953,7 +1323,12 @@
             (case (cdr d)
               [(region allocated) (lifetime)]
               [(scalar) x]
-              [else (access (cdr d) vars)])]
+              [else
+               (let ([v (cdr d)])
+                 (when (and (resource? v) (eq? (resource-mode v) 'own)
+                            (not (memq v live)))
+                   (schwa-error "S6005: linear value already consumed"))
+                 (if (resource? v) v (access v vars)))])]
            [(and (not d) (named? x 'none)) x]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])
@@ -979,6 +1354,12 @@
   (define (bindings-of ps abi i)
     (cond
       [(null? ps) '()]
+      [(or (record-mode? (cdar ps)) (linear-handle? (cdar ps)))
+       (let* ([t (cdar ps)]
+              [v (if (linear-handle? t)
+                     (bind t (caar abi) 'own)
+                     (bind (cadr t) (caar abi) (car t)))])
+         (cons (cons (caar ps) v) (bindings-of (cdr ps) (cdr abi) (+ i 1))))]
       [(eq? (cdar ps) 'owner)
        (let ([v (make-proof (caar abi) #f 0 #f #f #f '() #f 'vector)])
          (set! formals (cons (cons (caar abi) i) formals))
@@ -991,4 +1372,7 @@
       [else
        (cons (cons (caar ps) 'scalar)
              (bindings-of (cdr ps) (cdr abi) (+ i 1)))]))
-  (body forms (bindings-of (or slices params) params 0)))
+  (let* ([vars (bindings-of (or slices params) params 0)]
+         [out (returned (sequence forms vars))])
+    (when (pair? live) (unspent))
+    out))

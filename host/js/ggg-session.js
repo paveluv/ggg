@@ -280,11 +280,12 @@ export function session(host) {
   // and with `thread`, that a thread stopped. A session without threads
   // may have a lock all the same.
   async function mend(thread) {
-    // The checked runtime has no host calls or escaped frame addresses.
-    // After a trap the stack is empty. Only the private mark survives.
+    // No checked owner or loan survives the stack. A trap skips normal
+    // cleanup, so reclaim both private stores after the stack unwinds.
     // Future allocations zero their slices or initialize every field.
-    const restore = kept['(meta checked-runtime)']?.['region-restore!'];
-    if (restore) restore(0);
+    const runtime = kept['(meta checked-runtime)'];
+    runtime?.['region-restore!']?.(0);
+    runtime?.['owned-reset!']?.();
     mending = true;
     try {
       const free = kept['(ggg thread)']?.['thread-broken-off']

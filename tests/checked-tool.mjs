@@ -18,6 +18,14 @@ function explain(file, text) {
   return row;
 }
 
+const linear = 'examples/linear.schwa';
+const [voucher] = ask(0, 'describe', linear, 'voucher');
+assert.equal(voucher.linear, true);
+const [redeem] = ask(0, 'describe', linear, 'redeem!');
+assert.deepEqual(redeem.params.map(p => p.mode), ['exclusive', 'consume']);
+const [deposit] = ask(0, 'describe', linear, 'deposit');
+assert.deepEqual(deposit.checkedEffects, ['alloc', 'read', 'write', 'release']);
+
 const sum = 'examples/prefix-sum.schwa';
 const [summary] = ask(0, 'check', sum);
 assert.equal(summary.checked, true);

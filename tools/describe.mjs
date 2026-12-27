@@ -77,12 +77,14 @@ export function descriptions(read, locate) {
         type === '(mut (vec i32))' ? 'owner' : 'value';
       const unit = mode === 'owner' ? 'vector' :
         mode !== 'value' ? 'elements' :
-        type.startsWith('(@') ? 'address' : null;
+        /^\((@|mut \(@|own )/.test(type) ? 'address' : null;
       params.push({ name, type, mode, unit });
     },
     attribute(key, val) {
       const field = read(key), value = read(val);
       switch (field) {
+        case 'linear': info.linear = true; break;
+        case 'passing': params.at(-1).mode = value; break;
         case 'checkedEffects':
           info.checkedEffects = value ? value.split(' ') : [];
           break;

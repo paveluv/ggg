@@ -496,7 +496,8 @@
                       (let needs? ([v (form-datum x)])
                         (if (pair? v)
                             (or (needs? (car v)) (needs? (cdr v)))
-                            (memq v '(with-frame macro vec)))))
+                            (memq v '(with-frame macro vec new-owned
+                                      with-cleanup free! own)))))
              (load-library! '(meta checked-runtime)))
            (load-form! lib x))
          (cdr forms))

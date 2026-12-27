@@ -3276,3 +3276,24 @@
 (tag (stop))
 (func (raise) (throw stop))
 (func (quiet) (effects) (raise))
+;;; a linear handle cannot be discarded
+(checked)
+(handle ticket i32 (linear))
+(func (bad [t ticket]) (nop))
+;;; both continuing arms must discharge the same obligations
+(checked)
+(handle ticket i32 (linear))
+(func (bad [t ticket] [n i32])
+  (if n (then (drop (unwrap ticket t))))
+  (drop (unwrap ticket t)))
+;;; a scoped owner cannot be released twice
+(checked)
+(layout point [x i32])
+(func (bad [p (own point)])
+  (with-cleanup ([q p free!]) (free! q)))
+;;; a cleanup must not throw
+(checked)
+(handle ticket i32 (linear))
+(tag (stop))
+(func (close [t ticket]) (drop (unwrap ticket t)) (throw stop))
+(func (bad [t ticket]) (with-cleanup ([q t close]) (nop)))

@@ -6,7 +6,8 @@
 (library (meta prelude)
   (layer 0)
   (export when static-when unless cond while for forever one-of
-          check-near when-some while-some some-or each when-is while-is str))
+          check-near when-some while-some some-or each when-is while-is str
+          with-owned))
 
 ;; A string: its length, and then its bytes. One that is written out is
 ;; a place of this, an (@ str), which the compiler has put in memory.
@@ -215,3 +216,7 @@
        (set! name (+ name 1))))]
   [(each (name view) body ...)
    (each-view (name view) body ...)])
+
+;; Heap ownership is one instance of a checked cleanup scope.
+(macro (with-owned ([name init] ...) body ...)
+  (with-cleanup ([name init free!] ...) body ...))

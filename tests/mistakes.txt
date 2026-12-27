@@ -2091,3 +2091,14 @@ line 4: S6003: invalid effects for clock
 line 4: S6003: invalid effects for wrong
 > a caller cannot hide a throw behind a helper
 line 6: S6003: quiet exceeds its effects: quiet -> raise -> throw may throw
+> a linear handle cannot be discarded
+line 5: bad: S6005: exit leaves a linear value unconsumed
+> both continuing arms must discharge the same obligations
+line 6: bad: S6005: branches leave different owners
+  in (if n (then (drop (unwrap ticket t))))
+> a scoped owner cannot be released twice
+line 6: bad: S6005: cannot consume a borrowed or scoped value
+  in (free! q)
+  in (with-cleanup ((q p free!)) (free! q))
+> a cleanup must not throw
+line 7: S6005: linear transfer or cleanup may throw or call host

@@ -232,6 +232,41 @@ add('new', ['region', 'layout', ['fields ...', 'body']],
   (let ([p (new r point [y 2] [x 40])]) (+ (point.x p) (point.y p))))`, 42, {
     ...frames, mutations: 'Advance the frame mark and write the fields.',
   });
+const owners = {
+  ...checked, hostContract, exampleContext: '(layout point [x i32])',
+  constraints: 'Discharge each owner exactly once on each completing path.',
+  failure: 'S6005 for invalid linear use. Traps bypass cleanup.',
+};
+add('new-owned', ['layout', ['fields ...', 'body']],
+  'Allocate a record and fill its fields once in source order.',
+  '(let ([p (new-owned point [x 2])]) (free! p) 42)', 42, {
+    ...owners, mutations: 'Allocate and write. Exhausting 64 KiB traps.',
+    returns: '(own layout)',
+  });
+add('free!', [['owner', 'consume']],
+  'Consume this owner and release its exact allocation.',
+  '(begin (free! (new-owned point [x 2])) 42)', 42, {
+    ...owners, mutations: 'Return storage to the private heap.',
+    invalidation: 'The owner is spent.',
+  });
+add('with-owned', [binding, body],
+  'Expand to with-cleanup with free! for each binding.',
+  '(with-owned ([p (new-owned point [x 42])]) (point.x p))', 42, {
+    ...owners, signature: '(with-owned ([name init] ...) body ...)',
+    mutations: 'Free the scoped records in reverse order on exit.',
+    invalidation: 'The loans end with the scope.',
+  });
+add('with-cleanup', [binding, body],
+  'Acquire left to right. Consume in reverse order on exit.',
+  '(with-cleanup ([t (wrap ticket 7) finish!]) 42)', 42, {
+    ...owners, signature: '(with-cleanup ([name init dispose] ...) body ...)',
+    exampleContext: `(handle ticket i32 (linear))
+(func (finish! [t ticket]) (drop (unwrap ticket t)))`,
+    constraints: 'Each cleanup must consume one value, return no result ' +
+      'and have neither throw nor host effects.',
+    mutations: 'Includes the effects of each cleanup.',
+    invalidation: 'The scoped values cannot move or escape.',
+  });
 const vectors = {
   ...checked, exampleContext: '', hostContract,
   constraints: 'Use an i32 vector owner, alias or parameter. Growth needs ' +
@@ -403,7 +438,7 @@ add('wrap', [['type', 'name'], 'value'],
   'Give one i32 the declared handle type. The bits stay unchanged.',
   '(read-id (wrap texture 42))', 42, { ...owner, returns: 'handle' });
 add('unwrap', [['type', 'name'], 'handle'],
-  'Read the i32 representation of a handle of this type.',
+  'Read the i32 representation. This consumes a linear handle.',
   '(unwrap texture (wrap texture 9))', 9, { ...owner, returns: 'i32' });
 add('function', [['signature', 'name'], ['function', 'name']],
   'Check the target type and effects. Get a callback of this signature.',

@@ -80,3 +80,55 @@
 
 (func inline (vector-clear! [v (@ vector-header)])
   (set! (vector-header.count v) 0))
+
+;; Private, non-moving heap for complete fixed-size records. The
+;; sentinel's length is zero until initialization. Dead blocks hold two
+;; words of linkage, so the smallest allocation is eight bytes.
+(layout owned-block [bytes i32] [next (@? owned-block)])
+(buffer owned-space i64 8192)
+(buffer owned-list owned-block 1)
+
+;; Only the session host may restart a used heap, after unwinding
+;; the entire checked stack. No owner can outlive that stack.
+(func (owned-reset!)
+  (let ([first ((@ owned-block) (i32 owned-space))])
+    (set! (owned-block.bytes first) 65536)
+    (set! (owned-block.next first) none)
+    (set! (owned-block.next owned-list) first)
+    (set! (owned-block.bytes owned-list) 1)))
+
+;; First fit. Split from the high end so the free list stays linked.
+(func (owned-alloc [bytes i32]) -> i32
+  (when (or (= bytes 0) (>u bytes 65536)) (unreachable))
+  (unless (owned-block.bytes owned-list) (owned-reset!))
+  (let ([need (bit-and (+ bytes 7) -8)] [prev owned-list])
+    (while-some (b (owned-block.next prev) (owned-block.next prev))
+      (when (>=u (owned-block.bytes b) need)
+        (let ([left (- (owned-block.bytes b) need)])
+          (if left
+              (set! (owned-block.bytes b) left)
+              (set! (owned-block.next prev) (owned-block.next b)))
+          (return (+ (i32 b) left))))
+      (set! prev b)))
+  (unreachable))
+
+;; The checker supplies a live allocation and its original size. Grow
+;; the gap below if adjacent, otherwise insert a new gap after it.
+;; Merge the next gap too, keeping every free interval maximal.
+(func (owned-free! [p i32] [bytes i32])
+  (let ([b ((@ owned-block) p)] [prev owned-list]
+        [n (bit-and (+ bytes 7) -8)])
+    (while-some (next (owned-block.next prev) (owned-block.next prev))
+      (when (>u (i32 next) p) (break))
+      (set! prev next))
+    (if (and (!= prev owned-list)
+             (= (+ (i32 prev) (owned-block.bytes prev)) p))
+        (then (inc! n (owned-block.bytes prev))
+              (set! b prev))
+        (else (set! (owned-block.next b) (owned-block.next prev))
+              (set! (owned-block.next prev) b)))
+    (when-some (next (owned-block.next b))
+      (when (= (+ (i32 b) n) (i32 next))
+        (inc! n (owned-block.bytes next))
+        (set! (owned-block.next b) (owned-block.next next))))
+    (set! (owned-block.bytes b) n)))

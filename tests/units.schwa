@@ -534,6 +534,41 @@
     (map-put! m (+ i 1000) i))
   77)
 
+;; Hold two outside blocks live while three middle holes merge.
+;; Fill every byte of the remaining space, then reclaim the lot.
+(test owned-record-storage
+  (let ([a (owned-alloc 1)] [b (owned-alloc 8)] [c (owned-alloc 9)]
+        [d (owned-alloc 16)] [e (owned-alloc 31)])
+    (check (= (bit-and (bit-or a b c d e) 7) 0))
+    (set! (^ ((@ u8) a)) 71)
+    (set! (^ ((@ u8) (+ e 30))) 93)
+    (owned-free! d 16)
+    (owned-free! b 8)
+    (owned-free! c 9)
+    (let ([large (owned-alloc 65456)] [middle (owned-alloc 40)])
+      (check (= middle d))
+      (memory.fill ((@ u8) middle) 255 40)
+      (memory.fill ((@ u8) large) 255 65456)
+      (check (= (^ ((@ u8) a)) 71))
+      (check (= (^ ((@ u8) (+ e 30))) 93))
+      (owned-free! e 31)
+      (owned-free! a 1)
+      (owned-free! large 65456)
+      (owned-free! middle 40)))
+  (let ([large (owned-alloc 65528)] [small (owned-alloc 8)])
+    (owned-free! large 65528)
+    (owned-free! small 8))
+  ;; Both frame and owned storage can be full at the same time.
+  (let ([mark (region-mark)] [frame (region-object 65536)]
+        [full (owned-alloc 65536)])
+    (check (or (<=u (+ full 65536) frame) (<=u (+ frame 65536) full)))
+    (owned-free! full 65536)
+    (region-restore! mark)))
+
+(test-trap owned-record-oversize (drop (owned-alloc 65537)))
+(test-trap owned-record-negative (drop (owned-alloc -1)))
+(test-trap owned-record-empty (drop (owned-alloc 0)))
+
 ;; Observe actual relocation and the unchanged header and mark on
 ;; failed reserve. Only the test can look behind a checked view.
 (test a-frame-vector

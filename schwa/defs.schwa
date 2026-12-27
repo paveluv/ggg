@@ -28,7 +28,7 @@
    wasm-of written-type unify-types type-fits? types-fit?
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
-   nth-layout nth-word plain-type slice-mode slice-base
+   nth-layout nth-word plain-type slice-mode slice-base resource-mode
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
@@ -357,7 +357,17 @@
   (counted-of 0 w-i32 4 (+ 2 mode) 0 0))
 
 (func (slice-mode [type i32]) -> i32
-  (if (counts? type) (max 0 (- (nth-what.how (what-of type)) 2)) 0))
+  (if (and (counts? type) (not (nth-layout type)))
+      (max 0 (- (nth-what.how (what-of type)) 2)) 0))
+
+;; Keep record loan modes in the internal signature even when they
+;; all lower to one word. Modes 1/2 borrow, 3 moves, 4 is a token.
+(func (resource-mode [t i32]) -> i32
+  (cond
+    [(counts? t) (max 0 (- (nth-what.how (what-of t)) 4))]
+    [(and (nominal? t) (is? alias-def (nominal-def t))
+          (alias-def.linear (sure-is alias-def (nominal-def t)))) 4]
+    [else 0]))
 
 ;; Returns the type of a place of what t is a place of, that can't be
 ;; none; and that may be.
@@ -777,6 +787,9 @@
                           (else (type-name (nullable-of t)))))
              (text-byte! out #\))])
           (text->str c-who out))]
+       [(= (resource-mode t) 3) (string-of "(own " (str (thing-name t)) ")")]
+       [(= (resource-mode t) 2)
+        (string-of "(mut (@ " (str (thing-name t)) "))")]
        [(slice-mode t)
         (if (= (slice-mode t) 2) "(mut (slice i32))" "(slice i32)")]
        [(and c-runtime (counts? t) (nth-layout t)
@@ -2286,7 +2299,7 @@
              (shl (def.index ((@ def) (bit-and t -8))) 8))]))
 
 ;; Another name for a type.
-(def-record alias-def [type i32])
+(def-record alias-def [type i32] [linear i32])
 
 (func (alias-new [atom i32] [line i32] [type i32]) -> (@ alias-def)
   (let ([a (sure-is alias-def

@@ -9,9 +9,10 @@
           (schwa instrs) (schwa wasm) (schwa observe))
   (export effect-names read-effects verify-effects!
           owner-form? owner-type owner-param?
-          start-effects! effect! invocation invoke! lend! supply! risk
+          start-effects! effect! invocation invoke! cleanup! lend! supply! risk
           table-entry! audit!
-          fx-alloc fx-frame fx-throw fx-read fx-write fx-resize fx-reset))
+          fx-alloc fx-frame fx-throw fx-read fx-write fx-resize fx-reset
+          fx-release))
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
@@ -116,6 +117,15 @@
     (set! (invocation.next e) (flow.out g))
     (set! (flow.out g) e)
     e))
+
+;; A registered cleanup is an ordinary call for effect propagation.
+;; Its target may never throw, even after a same-signature edit.
+;; Reserve the bit above the effect names for the IR audit alone.
+(func (cleanup! [e (@ invocation)])
+  (let ([g (current)])
+    (dec! (flow.risk g))
+    (set! (flow.mask g) (bit-or (flow.mask g) (shl 1 fx-end)))
+    (lend! e -2 0)))
 
 ;; Active lexical loans constrain ambient effects only. Explicit
 ;; parameters have already been borrowed, from left to right.
@@ -300,6 +310,12 @@
     (when (invocation.loans e)
       (while-some (p (summary (callee l (invocation.name e))) (cause.next p))
         (while-some (a (invocation.loans e) (cause.next a))
+          (when (and (= (cause.owner a) -2)
+                     (one-of (cause.kind p) fx-host fx-throw))
+            (observing (see-rule "S6005")
+                       (see-rejected (i32 (invocation.site e))))
+            (fail-at (def-path f) (def.line f)
+              "S6005: linear transfer or cleanup may throw or call host"))
           (when (or (= (cause.kind p) fx-host)
                     (and (> (cause.owner a) 0)
                          (or (= (cause.kind p) fx-write)
@@ -358,6 +374,10 @@
   (when (= (def.lib d) c-runtime)
     ;; These are the only non-inlined runtime entry points.
     (let ([id (def.atom d)] [bits (flow.mask g)])
+      (when (= id (name-atom "owned-alloc"))
+        (return (bit-and bits (shl 1 fx-alloc))))
+      (when (= id (name-atom "owned-free!"))
+        (return (bit-and bits (shl 1 fx-release))))
       (return
         (if (one-of id (name-atom "vector-reserve!")
                     (name-atom "vector-try-reserve!"))
@@ -383,7 +403,10 @@
                   [(= op op-throw) (bit-and bits (shl 1 fx-throw))]
                   [(= op op-throw_ref)
                    (or (bit-and bits (shl 1 fx-throw))
-                       (and (flow.out g) (bit-and bits (shl 1 fx-frame))))]
+                       (and (flow.out g)
+                            (bit-and bits
+                              (bit-or (shl 1 fx-frame)
+                                      (shl 1 fx-release) (shl 1 fx-end)))))]
                   [(one-of op op-global.get op-global.set)
                    (and (= (def.lib ((@ def) (i32 (instr.a i)))) c-runtime)
                         (bit-and bits (shl 1 fx-frame)))]

@@ -991,7 +991,10 @@
 ;; In a checked module the declaration itself is the type, just as for
 ;; handles. A low-level signature still calls through a raw table index.
 (define-record-type sigdef (fields name params result lib))
-(define-record-type handledef (fields name lib))
+(define-record-type handledef (fields name lib linear?))
+
+(define (linear-handle? t)
+  (and (handledef? t) (handledef-linear? t)))
 
 (define (signature-type d)
   (if (and (sigdef-lib d) (lib-checked? (sigdef-lib d))) d 'i32))
@@ -2030,6 +2033,12 @@
        (format "(ref ~a)" (cond [(sigref? kind) (sigref-name kind)]
                                 [(type-def? kind) (type-label kind)]
                                 [else kind])))]
+    [(record-mode? t)
+     (let ([name (layout-def-name (cadr t))])
+       (case (car t)
+         [(own) (format "(own ~a)" name)]
+         [(read-loan) (format "(@ ~a)" name)]
+         [else (format "(mut (@ ~a))" name)]))]
     [(pair? t) (format "~a" (map type-label t))]
     [(place? t)
      (let ([of (place-of t)])
@@ -4633,13 +4642,17 @@
          (append (stmt-forms n 'frame-scope) (loop (cdr ls))))]
       [else (loop (cdr ls))])))
 
-;; A throwing restore on a jump could run twice. Only the checked
-;; runtime and the base library's with-frame introduce a restore.
+;; A throwing restore on a jump could run twice. A module-local
+;; restore is synthesized only by the checked pass, which records
+;; a no-throw, no-host constraint on the designated cleanup call.
 (define (frame-restore? id)
   (and (ident? id) (ident-expn id)
        (let ([lib (expn-lib (ident-expn id))] [d (lookup id)])
          (and lib (fn? d) (eq? (def-lib d) lib)
-              (or (and (named? id 'region-restore!)
+              (or (and (lib-checked? lib)
+                       (eq? (expn-macro (ident-expn id)) 'checked))
+                  (and (or (named? id 'region-restore!)
+                           (named? id 'owned-free!))
                        (eq? lib (hashtable-ref *libs*
                                               '(meta checked-runtime) #f)))
                   (and (named? id 'frame-back!) (not (lib-module? lib))
@@ -4650,8 +4663,17 @@
 
 (define (ex-frame-scope form vars hint protect?)
   (unless (and (pair? (cdr form)) (pair? (cddr form))
-               (list? (cadr form)) (= (length (cadr form)) 2)
-               (id? (cadadr form)) (frame-restore? (caadr form)))
+               (list? (cadr form)) (pair? (cadr form))
+               (frame-restore? (caadr form))
+               (if (and (named? (caadr form) 'owned-free!)
+                        (eq? (expn-lib (ident-expn (caadr form)))
+                             (hashtable-ref *libs* '(meta checked-runtime) #f)))
+                   (and (= (length (cadr form)) 3)
+                        (integer? (caddr (cadr form)))
+                        (let ([p (cadadr form)])
+                          (and (list? p) (= (length p) 2)
+                               (named? (car p) 'i32) (ident? (cadr p)))))
+                   (and (= (length (cadr form)) 2) (id? (cadadr form)))))
     (schwa-error "S6002: use with-frame for frame cleanup"))
   (let* ([restore (cadr form)]
          [l (make-label restore #f #f #f #f vars #f)]
@@ -4661,7 +4683,8 @@
                      (ex-body (cddr form) vars hint)))])
     (if (eq? (node-type body) 'never)
         body
-        (let ([after (stmt-forms (ex restore vars #f) 'frame-scope)])
+        (let ([body (materialize body hint)]
+              [after (stmt-forms (ex restore vars #f) 'frame-scope)])
           (make-node `(%seq ,@(seq-forms body) ,@after) (node-type body))))))
 
 (define (prelude-id? id)
@@ -7652,6 +7675,8 @@
 ;; a type; several, as (i32 i32); or never.
 (define (result-type x)
   (cond
+    [(and *lib* (lib-checked? *lib*) (owned-layout x))
+     => (lambda (l) (at-type l #f))]
     [(eq? x 'never) 'never]
     [(null? x) #f]
     ;; (ref x) is one type, and not two; and so is a place's, (@ x)
@@ -8313,10 +8338,13 @@
    (cdr form)))
 
 (define-definer (handle form)
-  (unless (and (= (length form) 3) (symbol? (cadr form))
-               (eq? (caddr form) 'i32))
-    (schwa-error "S5004: expected (handle name i32)"))
-  (def! (cadr form) (make-handledef (cadr form) *lib*)))
+  (let ([linear? (and *lib* (lib-checked? *lib*)
+                      (= (length form) 4)
+                      (equal? (cadddr form) '(linear)))])
+    (unless (and (or linear? (= (length form) 3)) (symbol? (cadr form))
+                 (eq? (caddr form) 'i32))
+      (schwa-error "S5004: expected (handle name i32)"))
+    (def! (cadr form) (make-handledef (cadr form) *lib* linear?))))
 
 (define-definer (alias form)
   (want-parts form 2 2 "(alias name type)")

@@ -8,7 +8,8 @@
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
   (export checked-definition! checked-body checked-expression checked-number
-          check-public! slice-form construction new-fields! init-field!))
+          check-public! slice-form resource-type
+          construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
@@ -33,6 +34,40 @@
         (observing (see-rule "S5003") (see-rejected (i32 site))
                    (see-row (field.layout f)))
         (oops "S5003: private tag field")))))
+
+;; Borrow modes live on the internal place type. Match unsealed
+;; records exactly. Raw @, mut and own never add Wasm parameters.
+(func (resource-type [x (@? form)]) -> i32
+  (unless (= (form-length x) 2) (return 0))
+  (let ([mode (cond [(at-head x w-own) 3]
+                    [(at-head x w-@) 1]
+                    [(and (at-head x w-mut) (at-head (second x) w-@)
+                          (= (form-length (second x)) 2))
+                     (set! x (second x)) 2]
+                    [else (return 0)])])
+    (when (form-id? (second x))
+      (when-is (l layout-def (definition (second x)))
+        (unless (or (!= (def.lib l) (base-lib)) (sealed-tag l)
+                    (layout-def.takes l) (not (layout-def.size l)))
+          (record-used! l)
+          (return (at-like (at-of (i32 l) 0 0 0 0) (+ 4 mode) 0)))))
+    0))
+
+(func (linear-fail [x (@? form)] [message (@ str)]) -> never
+  (observing (see-rule "S6005") (see-rejected (i32 x)))
+  (oops message))
+
+(func (linear-error [x (@? form)]) -> never
+  (linear-fail x "S6005: invalid linear use"))
+
+(func (unspent [x (@? form)]) -> never
+  (linear-fail x "S6005: exit leaves a linear value unconsumed"))
+
+(func (token [x (@? form)]) -> i32
+  (when (form-id? x)
+    (when-is (a alias-def (definition x))
+      (when (alias-def.linear a) (return (alias-def.type a)))))
+  0)
 
 ;; A checked function may carry an immutable record internally.
 ;; The host can neither supply nor receive these places.
@@ -72,7 +107,9 @@
 
 (func (checked-type? [kind i32] [t (@? form)]) -> i32
   (if (= kind w-host-func) (scalar? t)
-      (or (simple-type? t) (record-type? t))))
+      (or (and (simple-type? t) (or (= kind w-func) (not (token t))))
+          (record-type? t)
+          (and (= kind w-func) (= (resource-mode (resource-type t)) 3)))))
 
 (func (checked-definition! [form (@? form)] [line i32])
   ;; A declaration must mean the same thing to an ordinary call, a
@@ -84,6 +121,7 @@
         (let ([w (form-atom name)])
           (when (or (and (>= w w-checked) (<= w w-each-view))
                     (and (>= w w-with-frame) (<= w w-effects))
+                    (and (>= w w-new-owned) (<= w w-with-cleanup))
                     (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
             (refuse name line
                     (string-of "S4000: reserved checked operation "
@@ -104,6 +142,9 @@
        (while fields
          (let ([f (first fields)])
            (when (and (>= (form-length f) 2)
+                      (or (token (second f)) (at-head (second f) w-own)))
+             (fail-at c-path line "S6005: invalid linear use"))
+           (when (and (>= (form-length f) 2)
                       (or (slice-form (second f)) (owner-form? (second f))))
              (refuse f line "S4000: a view cannot be stored"))
            (when (and (= (form-length f) 3)
@@ -118,11 +159,15 @@
     [(w-const)
      (when (= (form-length form) 3)
        (let ([v (third form)])
+         (when (and (at-head v w-wrap) (rest v) (token (second v)))
+           (fail-at c-path line "S6005: invalid linear use"))
          (when (or (at-head v w-offset-of) (at-head v w-function)
                    (and (at-head v w-wrap) (= (form-length v) 3)
                         (= (form-kind (third v)) kind-int)))
            (return))))]
     [(w-buffer)
+     (when (and (after form) (token (third form)))
+       (fail-at c-path line "S6005: invalid linear use"))
      (unless (and (= (form-length form) 4)
                   (= (form-kind (third (rest form))) kind-int))
        (refuse form line "S4000: checked needs a literal buffer count"))
@@ -148,7 +193,8 @@
                           (or (checked-type? kind (second p))
                               (and (= kind w-func)
                                    (or (slice-form (second p))
-                                       (owner-form? (second p))))))
+                                       (owner-form? (second p))
+                                       (resource-type (second p))))))
                (refuse form line
                         "S4000: expected a checked value type")))
            (set! params (rest params)))
@@ -180,7 +226,8 @@
 ;; For owners the view slot holds the declaring region's identity.
 (layout snapshot [base i32] [count i32])
 (layout evidence
-  [record (@? layout-def)]              ; immutable scoped object
+  [record (@? layout-def)]              ; record layout, if any
+  [resource i32] [state i32]            ; linear type and availability
   [owner i32] [base (@ form)] [capacity i32] [rights i32]
   [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
@@ -207,13 +254,14 @@
 
 (layout local
   [name (@? form)] [proof (@? evidence)] [outer (@? local)]
-  [asserted i32] [writes (@? form)] [region i32])
+  [asserted i32] [writes (@? form)] [region i32] [fence i32])
 
 (func (remember [vars (@? local)] [name (@? form)] [proof (@? evidence)])
   -> (@ local)
   (let ([b (mem-new c-who local)])
     (set! (local.name b) name)
     (set! (local.region b) 0)
+    (set! (local.fence b) 0)
     (when-some (p proof)
       (when (= (evidence.rights p) 0) (set! (evidence.rights p) 1)))
     (set! (local.proof b) proof)
@@ -240,7 +288,8 @@
   (oops (string-of "S6001: " (str why))))
 
 (macro (owner? p) (= (evidence.rights p) 3))
-(macro (scoped? p) (or (evidence.record p) (owner? p)))
+(macro (scoped? p)
+  (or (evidence.resource p) (evidence.record p) (owner? p)))
 
 ;; Proof bindings are the loan stack. Check newer loans up to the
 ;; path being used. A child can use the parent it borrowed from, but
@@ -258,13 +307,166 @@
   (unless (scoped? p)
     (access-path! vars (evidence.owner p) (evidence.rights p) p x)))
 
+;; Values in transit have state 0. Each lexical binding receives its
+;; own identity. State 1 must be discharged before leaving the scope.
+;; The last two states represent temporary arguments, newest first.
+(consts 1 live spent shared exclusive held-read held-write)
+
+;; While evaluating a call the earlier owning arguments already moved,
+;; but the callee has not received them yet. Likewise a partly filled
+;; heap object. Neither can be abandoned by a later operand.
+(var pending i32 0)
+(var ended i32 0)
+
+(func (resource [t i32] [id (@ form)] [state i32]) -> (@ evidence)
+  (let ([p (root -1 id id -3 1)])
+    (set! (evidence.resource p) t)
+    (set! (evidence.state p) state)
+    (when (counts? t)
+      (set! (evidence.record p) ((@ layout-def) (nth-layout t))))
+    p))
+
+(func (result-of [t i32]) -> (@? evidence)
+  (if (resource-mode t) (resource t (sym w-_) 0) none))
+
+(func (outstanding? [vars (@? local)] [stop (@? local)]) -> i32
+  (while-some (b vars (local.outer b))
+    (when (= b stop) (return 0))
+    (when-some (v (local.proof b))
+      (when (= (evidence.state v) live) (return 1))))
+  0)
+
+(func (settled! [vars (@? local)] [x (@? form)])
+  (when (or pending (outstanding? vars none)) (unspent x)))
+
+;; Access the unique root through a binding, checking loans acquired
+;; by earlier operands. A control fence requires the same set of live
+;; outer owners on entry and exit, including every loop back edge.
+(func (use-resource! [p (@ evidence)] [vars (@? local)] [mode i32]
+                     [x (@? form)])
+  (let ([state (evidence.state p)])
+    (when (and (= mode 3) (> state live))
+      (linear-fail x "S6005: cannot consume a borrowed or scoped value"))
+    (when (or (= state spent) (and (> mode 1) (= state shared)))
+      (linear-error x))
+    (unless state (return))
+    (while-some (b vars (local.outer b))
+      (when (and (= mode 3) (local.fence b)) (linear-error x))
+      (when-some (a (local.proof b))
+        (when (= a p)
+          (when (= mode 3) (set! (evidence.state p) spent))
+          (return))
+        (when (and (>= (evidence.state a) held-read)
+                   (= (evidence.base p) (evidence.base a))
+                   (or (> mode 1) (= (evidence.state a) held-write)))
+          (linear-error x))))
+    (linear-error x)))
+
+(func (temporary [vars (@? local)] [p (@ evidence)] [mode i32]) -> (@ local)
+  (remember vars (private "loan")
+            (resource (evidence.resource p) (evidence.base p)
+                      (if (= mode 1) held-read held-write))))
+
+(func (take! [vars (@? local)] [p (@? evidence)] [t i32] [x (@? form)])
+  (unless (and p (evidence.resource (sure p))
+               (= (evidence.resource (sure p)) t))
+    (linear-error x))
+  (use-resource! (sure p) vars 3 x))
+
+(func (fence [vars (@? local)] [key i32]) -> (@ local)
+  (let ([b (remember vars (private "boundary") none)])
+    (set! (local.fence b) key)
+    b))
+
+;; Each arm starts at the same set of live obligations. Only
+;; fallthrough arms contribute to a join. No runtime flag is emitted.
+(layout saved [item (@ evidence)] [left i32] [next (@? saved)])
+
+(func (snapshot! [vars (@? local)]) -> (@? saved)
+  (let ([out (@? saved) none])
+    (while-some (b vars (local.outer b))
+      (when-some (p (local.proof b))
+        (when (= (evidence.state p) live)
+          (let ([s (mem-new c-who saved)])
+            (set! (saved.item s) p)
+            (set! (saved.next s) out)
+            (set! out s)))))
+    out))
+
+(func (arm [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (when (or (at-head x w-then) (at-head x w-else))
+    (let ([(code proof) (sequence (rest x) vars)])
+      (return (values (pair (first x) code) proof))))
+  (yield-value x vars))
+
+(func (choose [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (unless (one-of (form-length x) 3 4) (outside x))
+  (let ([test (scalar (second x) vars)] [before ended]
+        [both (rest (after x))] [saved (snapshot! vars)]
+        [(a pa) (begin (set! ended 0) (arm (third x) vars))] [left ended])
+    (let ([cursor saved])
+      (while-some (s cursor (saved.next s))
+        (set! (saved.left s) (evidence.state (saved.item s)))
+        (set! (evidence.state (saved.item s)) live)))
+    (set! ended 0)
+    (let ([b (@? form) none] [pb (@? evidence) none])
+      (when both (set! (values b pb) (arm (first both) vars)))
+      (while-some (s saved (saved.next s))
+        (unless left
+          (if ended
+              (set! (evidence.state (saved.item s)) (saved.left s))
+              (unless (= (evidence.state (saved.item s)) (saved.left s))
+                (linear-fail x "S6005: branches leave different owners")))))
+      (when (and (not left) (not ended)
+                 (!= (if pa (evidence.resource (sure pa)) 0)
+                     (if pb (evidence.resource (sure pb)) 0)))
+        (linear-error x))
+      (set! ended (or before (and left ended)))
+      (values (pair (first x) (pair test (pair a (if both (row b) none))))
+              (if left pb pa)))))
+
+;; Only the last expression in a sequence may pass on an obligation.
+(func (yield-value [x (@? form)] [vars (@? local)])
+  -> ((@? form) (@? evidence))
+  (let ([(code p) (value x vars)])
+    (when-some (v p)
+      (unless (evidence.resource v)
+        (when (scoped? v) (lifetime x))
+        (observing (see-rule "S4000") (see-rejected (i32 x)))
+        (oops "S4000: checked code needs a scalar value"))
+      (use-resource! v vars 3 x)
+      (set! p (result-of (evidence.resource v))))
+    (values code p)))
+
+(func (sequence [xs (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (unless xs (return (values none none)))
+  (let ([head (pair none none)] [last head])
+    (while (rest xs)
+      (let ([p (form-cons (sure c-forms) (scalar (first xs) vars) none
+                          (form-line xs))])
+        (form-set-cdr! last p)
+        (set! last p))
+      (set! xs (rest xs)))
+    (let ([(code proof) (yield-value (first xs) vars)])
+      (form-set-cdr! last (form-cons (sure c-forms) code none (form-line xs)))
+      (values (rest head) proof))))
+
+(func (exit! [vars (@? local)] [p (@? evidence)] [x (@? form)])
+  (let ([t (fn.result (sure cur-fn))])
+    (when (or p (and (not ended) (resource-mode t)))
+      (unless (and p (= t (evidence.resource (sure p)))) (linear-error x)))
+    (settled! vars x)))
+
 ;; Retain active global loans at call sites. All other storage is
 ;; private or passed explicitly. A host call requires no live loans.
 (func (loans! [e (@ invocation)] [vars (@? local)])
+  (when pending (lend! e -2 0))
   (while-some (b vars (local.outer b))
     (when (local.region b) (lend! e -1 0))
     (when-some (p (local.proof b))
-      (unless (evidence.record p)
+      (when (and (evidence.resource p) (!= (evidence.state p) spent))
+        (lend! e (if (= (evidence.state p) live) -2 -1) 0))
+      (unless (or (evidence.resource p) (evidence.record p))
         (lend! e (if (and (not (owner? p)) (>= (evidence.capacity p) 0))
                      (def.atom ((@ def) (evidence.owner p))) -1)
                (= (evidence.rights p) 2))))))
@@ -309,6 +511,7 @@
 (func (scalar [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([(code proof) (value x vars)])
     (when proof
+      (when (evidence.resource (sure proof)) (linear-error x))
       (when (scoped? (sure proof)) (lifetime x))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
       (oops "S4000: checked code needs a scalar value"))
@@ -533,9 +736,10 @@
 ;; Scalar locals still go through let-one and its borrowing rules.
 ;; Split their list only where a proof needs to run before the next
 ;; initializer. A copied proof introduces no Wasm local.
-(func (bindings [x (@? form)] [vars (@? local)]) -> (@ form)
+(func (bindings [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (rest x) (form-list? (second x))) (outside x))
-  (let ([bs (second x)] [steps (@? form) none] [last (@? form) none]
+  (let ([outer vars] [bs (second x)] [steps (@? form) none]
+        [last (@? form) none]
         [depth 0])
     (while bs
       (let ([b (first bs)] [len (form-length b)])
@@ -544,6 +748,11 @@
               [mode (if (= len 3) (slice-form a) 0)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
+            [(and (= len 3) (or (token a) (at-head a w-own)))
+             (set! (values init proof) (value (third b) vars))
+             (let ([t (if (token a) (token a) (resource-type a))])
+               (unless (and proof t (= (evidence.resource (sure proof)) t))
+                 (linear-error b)))]
             [(and (= len 3) (or (simple-type? a) (record-type? a)))
              (set! init (scalar (third b) vars))]
             [mode (set! proof (borrow (third b) vars mode))]
@@ -562,8 +771,22 @@
             [else (set! (values init proof) (value a vars))])
           ;; A new path, even for a plain alias. Preserve the view ID
           ;; for bounds, but give the loan its own lexical identity.
-          (when (and proof (not mode)) (set! proof (copy-proof (sure proof))))
-          (set! vars (remember vars name proof))
+          (cond
+            [(and proof (evidence.resource (sure proof)))
+             (let ([p (sure proof)] [tail (evidence.source p)]
+                   [id (if tail (evidence.base p) (private "linear"))]
+                   [bound (resource (evidence.resource p) id live)])
+               (use-resource! p vars 3 b)
+               (set! vars (remember vars name bound))
+               (if tail
+                   (then (form-set-cdr! (sure tail) none)
+                         (set! (evidence.steps bound) (row init))
+                         (set! proof bound))
+                   (else (set! name id) (set! proof none) (set! len 2))))]
+            [else
+             (when (and proof (not mode))
+               (set! proof (copy-proof (sure proof))))
+             (set! vars (remember vars name proof))])
           (if-some (v proof)
             (then
               (when-some (more (evidence.steps v))
@@ -582,7 +805,9 @@
                     (set! steps (pair (row (sym w-let) one) steps)))
                 (set! last one))))))
       (set! bs (rest bs)))
-    (pair (sym w-begin) (wrap steps (body (after x) vars 0)))))
+    (let ([(code p) (sequence (after x) vars)])
+      (when (outstanding? vars outer) (unspent x))
+      (values (pair (sym w-begin) (wrap steps code)) p))))
 
 ;; Walk in root-relative indices. The checks have already proved
 ;; offset + count <= root count < 2^29. Compute that end once before
@@ -608,7 +833,8 @@
     (set! (evidence.walk p) source)
     (set! (evidence.steps p) none)
     (let ([scope (remember vars none none)]
-          [vars (remember scope (first head) p)]
+          [before ended]
+          [vars (remember (fence scope -1) (first head) p)]
           ;; Use each's own prelude context. As in for, the expander
           ;; erases either target when no transfer names it.
           [e (form-expn (first x))]
@@ -624,6 +850,7 @@
                     looping)]
           [walk (row (sym w-block) stop code)]
           [start (row (sym w-if) count (row (sym w-then) walk))])
+      (set! ended before)
       (capture v (row (sym w-let) init start)))))
 
 (func (address [p (@ evidence)] [i (@? form)]) -> (@ form)
@@ -877,14 +1104,16 @@
 
 ;; The M5 row walker supplies the same checked fields, including
 ;; embedded records, and visits initializers once in source order.
-(layout construction [vars (@? local)] [last (@ form)])
+(layout construction [vars (@? local)] [last (@ form)] [heap i32])
 (hook (new-fields! [c (@ construction)] [l (@ layout-def)] [r (@ form)]
                    [obj (@ form)]))
 
 (func (init-field! [c (@ construction)] [slot (@ form)] [t i32] [x (@? form)])
   (let ([vars (construction.vars c)] [code (@? form) none])
+    (when (and (construction.heap c) (at-type? t)) (linear-error x))
     (if (at-type? t)
         (let ([(unused proof) (value x vars)])
+          (when (and proof (evidence.resource (sure proof))) (linear-error x))
           (unless (and proof (= (i32 (evidence.record (sure proof)))
                                 (nth-layout t)))
             (lifetime x))
@@ -907,6 +1136,7 @@
           [tail (row (row (row p cast)))]
           [c (mem-new c-who construction)]
           [v (root (i32 p) p n 0 1)])
+      (set! (construction.heap c) 0)
       (set! (construction.vars c) vars)
       (set! (construction.last c) tail)
       (new-fields! c l (pair (sym w-row) (rest (after x))) p)
@@ -914,6 +1144,91 @@
       (set! (evidence.steps v) (row (pair (sym w-let) tail)))
       v)))
 
+
+;; The allocation is never exposed before the last field is filled.
+;; Owned records have a fixed layout and no borrowed subobjects.
+(func (new-heap [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (unless (and (rest x) (form-id? (second x))) (linear-error x))
+  (let ([t (resource-type (row (sym w-own) (second x)))])
+    (unless t (linear-error x))
+    (let ([l ((@ layout-def) (nth-layout t))] [p (private "object")]
+          [a (allocation x vars "owned-alloc" (number (layout-def.size l)))]
+          [cast (row (row (sym w-@) (definition-id l)) a)]
+          [tail (row (row (row p cast)))]
+          [c (mem-new c-who construction)])
+      (set! (construction.vars c) vars)
+      (set! (construction.last c) tail)
+      (set! (construction.heap c) 1)
+      (inc! pending)
+      (new-fields! c l (pair (sym w-row) (after x)) p)
+      (dec! pending)
+      (form-set-cdr! (construction.last c) (row p))
+      ;; A direct binder reuses this let and its private pointer.
+      (let ([v (resource t p 0)])
+        (set! (evidence.source v) (construction.last c))
+        (values (pair (sym w-let) tail) v)))))
+
+(func (release [t i32] [id (@? form)]) -> (@ form)
+  (unless (= (resource-mode t) 3) (linear-error id))
+  (effect! fx-release -1 w-free!)
+  (effect! fx-write -1 w-free!)
+  (row (runtime "owned-free!") (row (private "i32") id)
+       (number (layout-def.size ((@ layout-def) (nth-layout t))))))
+
+(func (disposer [b (@? form)] [vars (@? local)] [id (@ form)] [t i32])
+  -> (@ form)
+  (unless (and (>= (resource-mode t) 3) (form-id? (third b)))
+    (linear-error b))
+  (when (= (form-atom (third b)) w-free!) (return (release t id)))
+  (when-is (f fn (definition (third b)))
+    (when (and (= (def.lib f) (base-lib)) (= (fn.params f) 1)
+               (= (^ ((@ i32) (fn.param-types f))) t) (not (fn.result f)))
+      (let ([e (invoke! f b)])
+        (loans! e vars)
+        (cleanup! e)
+        (return (row (definition-id f) id)))))
+  (linear-error b))
+
+;; Each successful acquisition protects the next one. A scoped
+;; binding is an exclusive borrow, so no transfer can cancel cleanup.
+(func (cleanup-scope [bindings (@? form)] [xs (@? form)] [vars (@? local)]
+                     [x (@? form)]) -> ((@? form) (@? evidence))
+  (unless bindings (return (sequence xs vars)))
+  (let ([b (first bindings)])
+    (unless (and (= (form-length b) 3) (form-id? (first b))) (linear-error b))
+    (let ([(init p) (value (second b) vars)])
+      (unless (and p (evidence.resource (sure p))) (linear-error b))
+      (let ([v (sure p)] [t (evidence.resource v)] [tail (evidence.source v)]
+            [id (if tail (evidence.base v) (private "owned"))])
+        (use-resource! v vars 3 b)
+        (let ([cleanup (disposer b vars id t)]
+              [scope (remember vars (first b) (resource t id exclusive))]
+              [before (risk)]
+              [(body result) (cleanup-scope (rest bindings) xs scope x)]
+              [op (if (= before (risk)) (private "frame-scope")
+                      (sym w-frame-scope))]
+              [guarded (pair op (pair cleanup body))])
+          (if tail (form-set-cdr! (sure tail) (row guarded))
+              (set! init (row (sym w-let) (row (row id init)) guarded)))
+          (values (row (cost vars x (sure init))) result))))))
+
+(func (store-field [f (@ field)] [x (@? form)] [vars (@? local)]) -> (@ form)
+  (let ([slot (second x)] [op (form-atom (first x))])
+    (unless (and (= (form-length slot) 2) (form-id? (second slot))
+                 (>= (field.store f) 0) (not (at-type? (field.type f))))
+      (linear-error x))
+    (let ([b (find vars (second slot))]
+          [p (if b (local.proof (sure b)) none)])
+      (unless (and p (evidence.resource (sure p))
+                   (= (i32 (evidence.record (sure p))) (field.layout f)))
+        (outside x))
+      (let ([v (sure p)])
+        (use-resource! v vars 2 slot)
+        (effect! fx-write -1 op)
+        (unless (= op w-set!) (effect! fx-read -1 op))
+        (pair (first x)
+              (pair (row (first slot) (evidence.base v))
+                    (body (after x) (temporary vars v 1) 0)))))))
 
 ;; A scoped record never becomes a scalar. A nested field or
 ;; required reference carries its source's lifetime into the next read.
@@ -935,6 +1250,10 @@
                    (konst.size k) (= (nth-layout (konst.type k)) l))
           (return (values (row head (definition-id k)) none)))))
     (let ([(unused proof) (value a vars)])
+      (when (and proof (evidence.resource (sure proof)))
+        (unless (and word (form-id? a) (evidence.state (sure proof)))
+          (linear-error x))
+        (use-resource! (sure proof) vars 1 x))
       (unless (and proof (= (i32 (evidence.record (sure proof))) l))
         (outside x))
       (let ([v (sure proof)] [code (row head (evidence.base v))])
@@ -953,20 +1272,36 @@
 (func (arguments [f (@ fn)] [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([e (invoke! f x)] [types ((@ i32) (fn.param-types f))]
         [args (rest x)] [list (pair none none)] [last list]
-        [at 0])
+        [at 0] [previous pending])
     ;; Ordinary calls keep the scalar checker's arity diagnostics.
     (while (and (< at (fn.params f)) (not (slice-mode (^ (+ types at))))
+                (not (resource-mode (^ (+ types at))))
                 (not (owner-param? (^ (+ types at)))))
       (inc! at))
     (when (= at (fn.params f))
-      (loans! e vars)
-      (return (body args vars 0)))
+      (let ([code (body args vars 0)])
+        (loans! e vars)
+        (return code)))
     (set! at 0)
     (while args
       (when (>= at (fn.params f)) (outside x))
       (let ([a (first args)] [mode (slice-mode (^ (+ types at)))]
             [code (@? form) none])
         (cond
+          [(resource-mode (^ (+ types at)))
+           (let ([t (^ (+ types at))] [access (resource-mode t)]
+                 [(arg p) (value a vars)])
+             (set! code arg)
+             (if (>= access 3)
+                 (then (take! vars p t a) (inc! pending))
+                 (else
+                   (unless (and p (evidence.resource (sure p))
+                                (evidence.state (sure p)) (form-id? a)
+                                (= (i32 (evidence.record (sure p)))
+                                   (nth-layout t)))
+                     (linear-error a))
+                   (use-resource! (sure p) vars access a)
+                   (set! vars (temporary vars (sure p) access)))))]
           [(owner-param? (^ (+ types at)))
            (let ([v (vector-operand a vars 2 1 x)]
                  [loan (root (i32 v) v v -3 2)])
@@ -987,6 +1322,7 @@
       (inc! at)
       (set! args (rest args)))
     (unless (= at (fn.params f)) (outside x))
+    (set! pending previous)
     (loans! e vars)
     (rest list)))
 
@@ -995,6 +1331,7 @@
   (unless (form-id? (first x)) (outside x))
   (let ([head (first x)] [op (form-atom head)] [args (rest x)])
     (case op
+      [(w-new-owned) (effect! fx-alloc 0 op) (effect! fx-write -1 op)]
       [(w-with-frame) (effect! fx-frame 0 op)]
       [(w-frame-zeroed w-new w-vec-of)
        (effect! fx-frame 0 op) (effect! fx-write -1 op)]
@@ -1002,6 +1339,28 @@
       [(w-throw w-rethrow) (effect! fx-throw 0 op)]
       [else (nop)])
     (case op
+      [(w-new-owned) (new-heap x vars)]
+      [(w-free!)
+       (unless (= (form-length x) 2) (linear-error x))
+       (let ([(code p) (yield-value (second x) vars)])
+         (unless p (linear-error x))
+         (values (cost vars x (release (evidence.resource (sure p)) code))
+                 none))]
+      [(w-with-cleanup)
+       (unless (and args (second x) (form-list? (second x)) (after x))
+         (linear-error x))
+       (when (> (form-length (second x)) 200)
+         (expansion-limit "cleanup depth" 200))
+       (let ([(code p) (cleanup-scope (second x) (after x) vars x)])
+         (values (first code) p))]
+      [(w-begin)
+       (let ([(code p) (sequence args vars)])
+         (values (pair head code) p))]
+      [(w-return)
+       (let ([(code p) (sequence args vars)])
+         (exit! vars p x)
+         (set! ended 1)
+         (values (pair head code) none))]
       [(w-offset-of w-function) (values x none)]
       [(w-with-frame) (values (region x vars) none)]
       [(w-frame-zeroed) (values none (zeroed x vars))]
@@ -1012,9 +1371,14 @@
       [(w-vec-count w-vec-reserve! w-vec-try-reserve! w-vec-append-one!
         w-vec-pop! w-vec-clear!)
        (values (vector-op x vars op) none)]
-      [(w-try) (values (pair head (body args vars 3)) none)]
+      [(w-try)
+       (let ([before ended] [code (body args (fence vars -1) 3)])
+         (set! ended before)
+         (values (pair head code) none))]
       [(w-break w-continue w-rethrow)
        (when args (outside x))
+       (settled! vars x)
+       (set! ended 1)
        (values x none)]
       [(w-block w-loop w-br w-throw w-return_call)
        (unless (and args (form-id? (first args))) (outside x))
@@ -1028,30 +1392,52 @@
            (let ([f (sure-is fn d)])
              (for (i 0 (fn.params f))
                (let ([t (^ (+ ((@ i32) (fn.param-types f)) i))])
+                 (when (resource-mode t) (linear-error x))
                  (when (or (slice-mode t) (owner-param? t))
-                   (lifetime x)))))))
-       (let ([scope (if (= op w-loop) (remember vars none none) vars)]
-             [code (pair head (pair (first args) (body (rest args) scope 0)))])
-         (cond
-           [(and (= op w-loop) (local.writes (sure scope)))
-            (values (note vars w-loop x code (local.writes (sure scope)) 0)
-                    none)]
-           [(= op w-return_call) (values (cost vars x code) none)]
-           [else (values code none)]))]
-      [(w-let) (values (bindings x vars) none)]
+                   (lifetime x))))
+             (when (or (resource-mode (fn.result f))
+                       (resource-mode (fn.result (sure cur-fn))))
+               (linear-error x)))))
+       (let ([before ended]
+             [scope (if (one-of op w-loop w-block)
+                        (fence vars (i32 (first args))) vars)])
+         (when (= op w-loop) (set! (local.name (sure scope)) none))
+         (let ([code (pair head (pair (first args)
+                                     (body (rest args) scope 0)))])
+           (cond
+             [(one-of op w-block w-loop) (set! ended before)]
+             [(= op w-br)
+              (when pending (linear-error x))
+              (set! ended 1)
+              (let ([b vars])
+                (while (and b (!= (local.fence (sure b)) (i32 (first args))))
+                  (set! b (local.outer (sure b))))
+                (when (outstanding? vars b) (linear-error x)))]
+             [else (settled! vars x) (set! ended 1)])
+           (cond
+             [(and (= op w-loop) (local.writes (sure scope)))
+              (values (note vars w-loop x code (local.writes (sure scope)) 0)
+                      none)]
+             [(= op w-return_call) (values (cost vars x code) none)]
+             [else (values code none)])))]
+      [(w-let) (bindings x vars)]
       [(w-no-checks)
        (let ([scope (remember vars (private "assertion") none)])
          (set! (local.asserted scope) 1)
          (values (pair (sym w-begin) (body args scope 0)) none))]
-      [(w-if)
-       (unless args (outside x))
-       (values (pair head (pair (scalar (first args) vars)
-                                (body (rest args) vars 1))) none)]
+      [(w-if) (choose x vars)]
       [(w-set! w-inc! w-dec! w-local.tee)
        (when (and (= op w-set!) (= (form-length x) 3)
                   (at-head (second x) w-^))
          (return (values (element x vars 1) none)))
+       (when (and args (= (form-kind (first args)) kind-pair)
+                  (form-id? (first (first args))) (!= op w-local.tee))
+         (when-is (f field (definition (first (first args))))
+           (return (values (store-field f x vars) none))))
        (let ([b (if args (find vars (first args)) none)])
+         (when (and b (local.proof (sure b))
+                    (evidence.resource (sure (local.proof (sure b)))))
+           (linear-error x))
          (when (and b (local.region (sure b))) (lifetime x))
          (unless (and b (not (local.proof (sure b))))
            (observing (see-rule "S4000") (see-rejected (i32 x)))
@@ -1062,16 +1448,26 @@
        (values none (subview x vars (= op w-slice-sub)))]
       [(w-slice-at w-slice-at?)
        (values none (lookup-at x vars (= op w-slice-at?)))]
-      [(w-if-some) (values (match-element x vars) none)]
+      [(w-if-some)
+       (let ([before ended] [code (match-element x (fence vars -1))])
+         (set! ended before)
+         (values code none))]
       [(w-case-is w-is? w-wrap w-unwrap)
        (unless args (outside x))
        (unless (= op w-case-is)
          (unless (and (= (form-length x) 3) (form-id? (first args)))
            (outside x))
-         (return (values (row head (first args) (scalar (third x) vars))
-                         none)))
-       (values (pair head (pair (scalar (first args) vars)
-                                (body (rest args) vars 2))) none)]
+         (let ([t (token (first args))])
+           (when (and t (= op w-unwrap))
+             (let ([(code p) (value (third x) vars)])
+               (take! vars p t x)
+               (return (values (row head (first args) code) none))))
+           (return (values (row head (first args) (scalar (third x) vars))
+                           (if (= op w-wrap) (result-of t) none)))))
+       (let ([key (scalar (first args) vars)] [before ended]
+             [arms (body (rest args) (fence vars -1) 2)])
+         (set! ended before)
+         (values (pair head (pair key arms)) none))]
       [(w-slice-len)
        (unless (= (form-length x) 2) (outside x))
        (let ([v (view (second x) vars)])
@@ -1104,14 +1500,19 @@
                      (and (or (is? fn d) (is? sig d))
                           (= (def.lib (sure d)) (base-lib))))
            (outside x))
-         (when-is (s sig d) (loans! (invoke! s x) vars))
+         (when (one-of op w-and w-or)
+           (let ([before ended] [code (body args (fence vars -1) 0)])
+             (set! ended before)
+             (return (values (pair head code) none))))
          (let ([code (pair head
                            (if-is (f fn d) (then (arguments f x vars))
                                   (else (body args vars 0))))])
+           (when-is (s sig d) (loans! (invoke! s x) vars))
            (values (if (or (is? fn d) (is? sig d))
                        (cost vars x code)
                        (comparison vars x op code))
-                   none)))])))
+                   (if-is (f fn d) (then (result-of (fn.result f)))
+                          (else none)))))])))
 
 (func (value [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (expression-work!)
@@ -1120,7 +1521,12 @@
     [(kind-symbol kind-ident)
      (when-some (b (find vars x))
        (when (local.region b) (lifetime x))
-       (when-some (p (local.proof b)) (access! vars p x))
+       (when-some (p (local.proof b))
+         (when (evidence.resource p)
+           (when (= (evidence.state p) spent)
+             (linear-fail x "S6005: linear value already consumed"))
+           (return (values (evidence.base p) p)))
+         (access! vars p x))
        (return (values x (local.proof b))))
      (let ([d (definition x)])
        (when (and (not d) (= (form-atom x) w-none))
@@ -1153,12 +1559,18 @@
 
 (func (checked-body [f (@ fn)] [forms (@? form)]) -> (@? form)
   (start-effects! f)
+  (set! ended 0)
+  (set! pending 0)
   (let ([vars (@? local) none] [i 0])
     (while (< i (fn.params f))
       (let ([names ((@ (@ form)) (fn.param-names f))]
             [name (^ (+ names i))]
             [t (^ (+ ((@ i32) (fn.param-types f)) i))] [mode (slice-mode t)])
         (cond
+          [(resource-mode t)
+           (let ([state (case (resource-mode t)
+                          [(1) shared] [(2) exclusive] [else live])])
+             (set! vars (remember vars name (resource t name state))))]
           [(owner-param? t)
            (let ([p (root (i32 name) name name 0 3)])
              (set! (evidence.view p) 0)
@@ -1170,8 +1582,12 @@
                                       -1 mode)))]
           [else (set! vars (remember vars name none))]))
       (inc! i))
-    (body forms vars 0)))
+    (let ([(code p) (sequence forms vars)])
+      (exit! vars p forms)
+      code)))
 
 (func (checked-expression [form (@? form)]) -> (@? form)
   (start-effects! (sure cur-fn))
+  (set! ended 0)
+  (set! pending 0)
   (scalar form none))

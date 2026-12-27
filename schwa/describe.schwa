@@ -31,6 +31,10 @@
                       none)]
             [t (^ (+ ((@ i32) types) i))])
         (parameter! name (type-name t))
+        (when (resource-mode t)
+          (attribute! "passing"
+            (case (resource-mode t)
+              [(1) "shared"] [(2) "exclusive"] [else "consume"])))
         (when (slice-mode t) (inc! i)))
       (inc! i))))
 
@@ -104,6 +108,7 @@
        (describe-result! (sig.result s))]
       [(t tagdef) (parameters! (tagdef.params t) 0 (tagdef.param-types t))]
       [(a alias-def)
+       (when (alias-def.linear a) (attribute! "linear" "true"))
        (if (= (alias-def.type a) (nominal-of a))
            (attribute! "representation" "i32")
            (attribute! "alias" (type-name (alias-def.type a))))]

@@ -1,0 +1,18 @@
+(module (examples linear) (checked))
+
+;; A voucher must be redeemed or returned exactly once. Moving it
+;; passes one integer. The account is a separate, scoped allocation.
+(handle voucher i32 (linear))
+(layout account [balance i32])
+
+(func (redeem! [a (mut (@ account))] [v voucher])
+  (let ([credit (unwrap voucher v)])
+    (set! (account.balance a) (+ (account.balance a) credit))))
+
+(func (deposit [balance i32] [amount i32]) -> i32
+  (with-owned ([a (new-owned account [balance balance])])
+    (let ([v (wrap voucher amount)])
+      (redeem! a v))
+    (account.balance a)))
+
+(expose "deposit" deposit)

@@ -199,12 +199,22 @@
       (when s
         (for-each
          (lambda (call)
-           (let ([loans (effect-call-loans call)]
-                 [name (effect-call-name call)])
-             (when (and (pair? loans)
+           (let* ([loans (effect-call-loans call)]
+                  [name (effect-call-name call)]
+                  [facts (and (pair? loans) (uses (target name) name))])
+             (when (and facts
+                        (or (member '(#f . pending) loans)
+                            (member '(#f . cleanup) loans))
+                        (exists (lambda (fact)
+                                  (memq (caar fact) '(host throw)))
+                                facts))
+               (fluid-let ([*cur-where* (fn-where f)])
+                 (schwa-error
+                  "S6005: linear transfer or cleanup may throw or call host")))
+             (when (and facts
                         (exists (lambda (fact)
                                   (interferes? (car fact) loans))
-                                (uses (target name) name)))
+                                facts))
                (fluid-let ([*cur-where* (fn-where f)])
                  (schwa-error
                   "S6001: call conflicts with a borrowed buffer")))))
@@ -289,6 +299,8 @@
   (define (called? g)
     (if (eq? (fn-lib g) runtime)
         (case (fn-name g)
+          [(owned-alloc) (and (admits? 'alloc) (admits? 'write))]
+          [(owned-free!) (and (admits? 'release) (admits? 'write))]
           [(region-words region-object vector-make)
            (and (admits? 'frame) (admits? 'write))]
           [(vector-reserve! vector-try-reserve!)
@@ -304,7 +316,12 @@
        (and (admits? 'frame) (eq? (gvar-lib (cadr w)) runtime))]
       [(throw) (admits? 'throw)]
       [(throw_ref)
-       (or (admits? 'throw) (and (admits? 'frame) (pair? edges)))]
+       (or (admits? 'throw)
+           (and (pair? edges)
+                (or (admits? 'frame) (admits? 'release)
+                    (exists (lambda (e)
+                              (member '(#f . cleanup) (effect-call-loans e)))
+                            (effects-calls *scanning*)))))]
       [(memory.grow memory.size memory.copy memory.fill atomic.fence) #f]
       [(i32.const i64.const f32.const f64.const %seq block loop if then
         else br br_if br_table return drop select local.get local.set

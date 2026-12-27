@@ -150,9 +150,12 @@
                                                   (form-car one)))))))
           (i32.store ((@ i32) (+ names (shl i 2))) (i32 (form-car one)))
           (let ([x (form-car (form-cdr one))]
-                [mode (if (lib.checked (sure c-lib)) (slice-form x) 0)])
+                [safe (lib.checked (sure c-lib))]
+                [mode (if safe (slice-form x) 0)]
+                [record (if safe (resource-type x) 0)])
             (i32.store ((@ i32) (+ types (shl i 2)))
                        (cond
+                         [record record]
                          [mode (inc! extra) (slice-base mode)]
                          [(and (lib.checked (sure c-lib)) (owner-form? x))
                           (set! (^ (+ ((@ (@ form)) names) i))
@@ -168,7 +171,8 @@
       (when (and rest (= (form-kind (form-car rest)) kind-symbol)
                  (= (form-atom (form-car rest)) w-->) (form-cdr rest))
         (let ([first (form-car (form-cdr rest))])
-          (set! result (result-named first line))
+          (when (lib.checked (sure c-lib)) (set! result (resource-type first)))
+          (unless result (set! result (result-named first line)))
           (set! rest (form-cdr (form-cdr rest)))
           (when (and rest (= (form-kind first) kind-symbol)
                      (= (form-kind (form-car rest)) kind-symbol)
@@ -1233,8 +1237,14 @@
 ;; A transparent alias copies a type. A handle names itself, so even
 ;; a re-export under another name keeps its original owner.
 (func (define-alias! [form (@? form)] [line i32])
-  (let ([handle? (= (form-atom (form-car form)) w-handle)])
-    (unless (and (= (form-length form) 3)
+  (let ([handle? (= (form-atom (form-car form)) w-handle)]
+        [linear (and handle? (lib.checked (sure c-lib))
+                     (= (form-length form) 4)
+                     (headed? (form-car (form-cdr (form-cdr (form-cdr form))))
+                              w-linear)
+                     (= (form-length
+                       (form-car (form-cdr (form-cdr (form-cdr form))))) 1))])
+    (unless (and (or linear (= (form-length form) 3))
                  (= (form-kind (form-car (form-cdr form))) kind-symbol)
                  (or (not handle?)
                      (= (form-car (form-cdr (form-cdr form)))
@@ -1247,6 +1257,9 @@
           [d (alias-new atom line 0)])
       (set! (alias-def.type d)
             (if handle? (nominal-of d) (type-named type line)))
+      (when (and (not handle?) (resource-mode (alias-def.type d)))
+        (fail-at c-path line "S6005: invalid linear use"))
+      (set! (alias-def.linear d) linear)
       (lib-define! atom d line))))
 
 ;; (string-file name "file") names a file's text as a string, the file
@@ -1589,6 +1602,8 @@
               [(or (= (field.store f) -2) (= (field.load f) op-v128.load))
                (row-error l pair line "unsupported field " name)]
               [(= (field.load f) -1)
+               (when (and c (construction.heap (sure c)))
+                 (row-error l pair line "unsupported field " name))
                (let ([inner ((@ layout-def) (nth-layout (field.gives f)))])
                  (when (layout-def.takes inner)
                    (row-error l pair line "unsupported field " name))
@@ -3349,14 +3364,16 @@
     (load-library! (list2 (form-symbol-named fs "meta")
                           (form-symbol-named fs part) 0) 0)))
 
-;; Only a frame can create storage. A macro can construct that name
+;; The checked frame and heap are private. A macro can name them
 ;; by joining words, so include the runtime for any checked macro.
 ;; Resolve before expanding functions, like an ordinary dependency.
 (func (needs-runtime? [x (@? form)]) -> i32
   (while (= (form-kind x) kind-pair)
     (when (needs-runtime? (form-car x)) (return 1))
     (set! x (form-cdr x)))
-  (and (form-id? x) (one-of (form-atom x) w-with-frame w-macro w-vec)))
+  (and (form-id? x)
+       (one-of (form-atom x) w-with-frame w-macro w-vec w-new-owned
+               w-free! w-with-cleanup w-own)))
 
 ;;; ---------------------------------------------------------------- mistakes
 ;;; A build that is asked to may go on after a mistake, and say more
