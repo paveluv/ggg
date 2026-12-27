@@ -9,9 +9,8 @@ libraries it relies on. **Both must hold for the same program.**
 
 1. **Zero overhead.** The programmer must be able to reproduce the
    chosen WAT implementation exactly.
-2. **Safe by construction.** The programmer must be able to combine
-   safe parts through checked interfaces and use the result as a safe
-   part at the next level.
+2. **Safe by construction.** Schwa aims for
+   **compositional type safety with abstraction and local reasoning**.
 
 These principles take precedence over convenience, compatibility and
 existing implementation choices. They describe the goal. Today the
@@ -61,11 +60,17 @@ a stronger contract, the two principles remain unmet for that case.
 
 ## 2. Safe by construction
 
-**A writer should be able to work at one level at a time.** A person
-or an AI agent composing a system should be able to use each part
-safely from its interface alone. Settle each safety question at the
-lowest level that has enough information to answer it. Leave the next
-writer free to make the decisions that belong at their level.
+**Safety is preserved under composition, and composition supports
+local reasoning.** A writer can build a component using only the
+interfaces of its parts. The compiler checks that their requirements
+are satisfied and their guarantees preserved. The resulting component
+can itself be used through its interface, recursively, at any level
+of abstraction.
+
+Each level should allow the programmer to forget the safety concerns
+already resolved at lower levels. Settle each question at the lowest
+level that has enough information to answer it. Leave the person or
+AI agent at the next level free to make the decisions that belong there.
 
 ### The rule of composition
 
@@ -109,10 +114,11 @@ Consider `(evaluate (if n literal pos))` in the
   [reveals incomplete matches](tests/sealed-session.mjs) in code that
   depends on knowing all the cases.
 
-The same idea works when the set of implementations is open. In the
-[stream example](examples/streams.schwa), an existential record keeps
-a concrete receiver and its operations together. A caller can turn or
-rewind a stream without knowing whether it holds a counter or a stepper.
+**Data abstraction** lets a caller use an interface while the concrete
+representation stays private. In the [stream example](examples/streams.schwa),
+an existential record keeps a receiver and its operations together.
+A caller can turn or rewind a stream without knowing whether it holds
+a counter or a stepper.
 The compiler checks that each operation accepts the hidden receiver.
 
 ### From a film to an operating system
@@ -175,6 +181,56 @@ resources. A specified trap can be a safe failure. Wasm traps bypass
 cleanup, so the host must discard the instance or follow a reviewed
 recovery procedure.
 
+### The type theory behind the rule
+
+These formulas state design obligations under Schwa’s host contract.
+A proof for the full language remains open.
+
+**Substitution.** If `M` provides `A` and `N` needs only the interface
+`A` to use `x`, binding `x` to the result of `M` preserves the result
+type `B` of `N`. We express this principle with a schematic `let` rule.
+
+```math
+\frac{\Gamma \vdash M : A \qquad \Delta, x : A \vdash N : B}
+     {\Gamma \uplus \Delta \vdash
+       \mathbf{let}\ x = M\ \mathbf{in}\ N : B}
+```
+
+`Γ` and `Δ` are the assumptions each part needs. The merge `Γ ⊎ Δ`
+requires them to be compatible. Shared facts can be reused. Two parts
+cannot both spend the same linear resource. The combined contract must
+account for both parts’ effects. The binding evaluates `M` once.
+
+In the sealed sum example, `M` is `(if n literal pos)` and `N` is
+`(evaluate x)`. The interface `A` is `(@ expr)`. The result type `B`
+is `i32`.
+
+**Type soundness.** Write `⊢ C : A` when a closed program’s execution
+state `C` is well typed under the overall contract `A`. The state includes
+memory and outstanding obligations. Write `C → C′` for one step.
+
+**Preservation** means that if a well-typed state takes a step,
+the new state is well typed under the same contract.
+
+```math
+\frac{\vdash C : A \qquad C \to C'}{\vdash C' : A}
+```
+
+**Progress** means a well-typed state has reached an allowed outcome
+or can take another step.
+
+```math
+\vdash C : A \quad\Longrightarrow\quad
+\operatorname{Final}_A(C) \lor \exists C'.\, C \to C'
+```
+
+An allowed outcome is a result or failure permitted by the contract.
+A state about to perform a forbidden operation must count as stuck,
+even when raw Wasm could execute it. Reading past one object into its
+neighbor is forbidden. Trapping before the read can be an allowed
+failure. Together, preservation and progress rule out getting stuck
+from a well-typed initial state.
+
 ## Applying both principles
 
 **A checked prefix sum.** Sum the first `n` words of a 4,096-word buffer
@@ -196,7 +252,11 @@ transfer. Copying a record must never duplicate a linear obligation.
 
 ## How to decide
 
-Start with a real program. For each proposal, ask four questions.
+**Start with a practical composition problem. Find the simplest
+established theoretical mechanism that solves it. Expose only as much
+of that mechanism as the programmer needs.**
+
+For each proposal, ask four questions.
 
 1. What can the writer at the next level now do without understanding
    the implementation? Show the code they would write.
