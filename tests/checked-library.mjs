@@ -36,14 +36,14 @@ function exercise(bytes) {
 
 function parity() {
   const inline = compile('examples/prefix-sum.schwa');
-  const source = readFileSync('kernels/words.schwa', 'utf8');
+  const source = readFileSync('examples/lib/words.schwa', 'utf8');
   const client = readFileSync('examples/prefix-sum.schwa', 'utf8');
   // Change only the implementation choice. Leave the actual example alone.
-  writeFileSync(dir + '/words.schwa', source.replace('(kernels words)',
+  writeFileSync(dir + '/words.schwa', source.replace('(examples lib words)',
     name('words')).replace('(func inline', '(func'));
   const main = dir + '/sample.schwa';
   writeFileSync(main, client.replace('(examples prefix-sum)', name('sample'))
-                            .replace('(kernels words)', name('words')));
+                            .replace('(examples lib words)', name('words')));
   const call = compile(main);
   const ref = dir + '/words-call.wasm';
   const r = run('scheme', ['-q'], `(load "meta/load.ss")
@@ -183,7 +183,7 @@ function boundaries() {
   const checked = library('checked', 'unit', '(func (unit) (nop))');
   build(main, bad, `(import ${checked})`);
   build(main, /internals|S4000/, imports(`(internals ${checked})`));
-  build('(expose "total" total)', bad, imports('(kernels words)'));
+  build('(expose "total" total)', bad, imports('(examples lib words)'));
   for (const [prefix, suffix] of [['slice-', 'len'], ['i32.', 'load']]) {
     const op = library('reserved', suffix, `(func (${suffix}) -> i32 0)`);
     build(main, bad, imports(`(prefix ${op} ${prefix})`));

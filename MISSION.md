@@ -238,7 +238,7 @@ from a well-typed initial state.
 and trap before the first read for an invalid length. One unsigned
 comparison at entry establishes the bound for the entire walk. Omitting
 it changes the contract. Repeating it for every element wastes work.
-The [client](examples/prefix-sum.schwa) and [library](kernels/words.schwa)
+The [client](examples/prefix-sum.schwa) and [library](examples/lib/words.schwa)
 produce the same 111 bytes as the [hand-written WAT](tests/reference-each.wat),
 including the 49-byte function body. Removing `inline` gives the exact
 137-byte [ordinary call](schwa-review/words-call.wat). The

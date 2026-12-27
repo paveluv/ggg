@@ -24,11 +24,11 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
 ## Checked prefix pilot
 
 The [client](../examples/prefix-sum.schwa) owns the buffer. It checks
-the length and lends a view to a [library](../kernels/words.schwa).
+the length and lends a view to a [library](../examples/lib/words.schwa).
 
 ```scheme
 (module (examples prefix-sum) (checked)
-  (import (kernels words)))
+  (import (examples lib words)))
 
 (buffer words i32 4096)
 
@@ -42,7 +42,7 @@ The library knows the length in elements. It cannot name the client's
 buffer or retain the view.
 
 ```scheme
-(library (kernels words) (checked)
+(library (examples lib words) (checked)
   (export total))
 
 (func inline (total [xs (slice i32)]) -> i32 (effects read)
@@ -121,7 +121,7 @@ It can import checked libraries and re-export their functions and types.
 Its layer defaults to zero.
 The usual [layer rules, filters and prefixes](#libraries-and-modules)
 apply. For example, change the client above to use
-`(import (prefix (only (kernels words) total) words:))` and call
+`(import (prefix (only (examples lib words) total) words:))` and call
 `(words:total (slice-prefix words n))`. The permission and effect
 checks follow the original declaration through aliases. The same name
 in a different library denotes a separate declaration.
@@ -163,13 +163,13 @@ inspect both the current implementation and the public contract.
 
 ### Opaque records
 
-The [points library](../kernels/points.schwa) exports `point`,
+The [points library](../examples/lib/points.schwa) exports `point`,
 `make-point`, `read-x` and `frame-x`. A client can use them without
 knowing the representation.
 
 ```scheme
 (module (examples point) (checked)
-  (import (kernels points)))
+  (import (examples lib points)))
 
 (func (heap-x [x i32] [y i32]) -> i32
   (with-owned ([p (make-point x y)])
@@ -213,9 +213,10 @@ uses this body with the very same `read-x` as the heap client.
     (read-x p)))
 ```
 
-The [client](../examples/point.schwa) can choose `(frame-x x y)` when
-it only needs the coordinate. The frame stays inside that operation.
-There is no general frame constructor that returns a loan.
+Here `(r)` binds a fresh region name. Only `new` needs the name in
+this example. The library lends `p` to `read-x` and returns the integer
+before the [client](../examples/point.schwa) resumes. The region name
+has no value type and cannot be passed to another function.
 
 ### Subviews and indexed reads
 
@@ -411,10 +412,13 @@ elements and `n` for 1 through 16,382. The last eight bytes of the
   `(new inner link [ptr p])` can refer to `p` in an outer region.
   The reverse would leave a dangling reference. The same rule holds
   inside embedded rows. No callback can capture a local environment.
-- A nested scope or call shares the same arena. Each allocation
-  advances the mark to the next eight-byte boundary. Reaching either
-  allocator costs a private 64 KiB buffer per instance. Neither
-  allocator is allowed in `no-checks`. An invalid region or use of
+- Nested scopes and calls share a 64 KiB [arena](../meta/checked-runtime.schwa)
+  per instance when frame allocation is used. It lives in linear memory,
+  separate from the Wasm call stack. A mutable global holds the number
+  of bytes used. An allocating scope saves that offset in a local.
+  Each allocation advances the offset to the next eight-byte boundary.
+  Restoring the saved offset reclaims the whole scope. Neither `new`
+  nor `frame-zeroed` is allowed in `no-checks`. An invalid region or use of
   a scoped record as a result or scalar argument gives `S6002`.
   Views and element places still cannot escape.
 

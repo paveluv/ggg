@@ -145,7 +145,7 @@ async function reload(want, s) {
 try {
   library('ops', initial);
   for (const open of [wasm, chezSession]) {
-    await test(open([...checked, '(import (prefix (kernels words) w:))']),
+    await test(open([...checked, '(import (prefix (examples lib words) w:))']),
                imports);
   }
   await test(wasm(checked), edits);

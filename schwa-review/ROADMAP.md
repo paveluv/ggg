@@ -196,11 +196,11 @@ graph before publishing an edit.
 
 ### Split a working program
 
-The [kernel](../kernels/words.schwa) and
+The [kernel](../examples/lib/words.schwa) and
 [client](../examples/prefix-sum.schwa) use ordinary Schwa headers.
 
 ```scheme
-(library (kernels words) (checked)
+(library (examples lib words) (checked)
   (export total))
 
 (func inline (total [xs (slice i32)]) -> i32 (effects read)
@@ -211,7 +211,7 @@ The [kernel](../kernels/words.schwa) and
 
 ```scheme
 (module (examples prefix-sum) (checked)
-  (import (kernels words)))
+  (import (examples lib words)))
 
 (buffer words i32 4096)
 
@@ -314,7 +314,7 @@ functions until their library and host boundaries are reviewed.
 
 ### Second pilot
 
-**Complete.** The [library](../kernels/points.schwa) exports
+**Complete.** The [library](../examples/lib/points.schwa) exports
 `point`, `make-point`, `read-x` and `frame-x`. The
 [client](../examples/point.schwa) uses the public operations.
 

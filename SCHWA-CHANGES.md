@@ -17,7 +17,7 @@ of linear handles and checked opaque records. See the
 
 ## Second checked library
 
-Against `52ca4ad`, the [point library](kernels/points.schwa) adds
+Against `52ca4ad`, the [point library](examples/lib/points.schwa) adds
 opaque layouts, direct functions with place parameters and owned
 results, and shared calls on frame records. See the
 [contract](schwa-manual/language.md#opaque-records) and
@@ -232,7 +232,7 @@ and 1.50% respectively over M0.
 
 ## First checked library
 
-The [kernel](kernels/words.schwa) now owns the walk. The
+The [kernel](examples/lib/words.schwa) now owns the walk. The
 [client](examples/prefix-sum.schwa) owns the buffer and checks the
 length once. The baseline is M6E3B at `cc80e1e`.
 

@@ -1,4 +1,4 @@
-(library (kernels points) (checked)
+(library (examples lib points) (checked)
   (export point make-point read-x frame-x))
 
 (layout point [x i32] [y i32])

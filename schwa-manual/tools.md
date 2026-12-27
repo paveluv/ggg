@@ -292,7 +292,7 @@ and `(sum -1)`. A session can load a module of the same mode only. The
 Chez session accepts checked statements with `--chez` and has no
 `:load` or `:in` commands. Both sessions accept imports at startup
 and as statements. For example, start with
-`node tools/repl.mjs '(checked)' '(import (kernels words))'`,
+`node tools/repl.mjs '(checked)' '(import (examples lib words))'`,
 then enter `(buffer words i32 4)` and `(total words)`.
 Add `'(profile render audio)'` after `'(checked)'` to check
 `render` as soon as it is defined. A complete file must define its

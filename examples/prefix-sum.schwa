@@ -1,5 +1,5 @@
 (module (examples prefix-sum) (checked)
-  (import (kernels words)))
+  (import (examples lib words)))
 
 (buffer words i32 4096)
 
