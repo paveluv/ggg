@@ -34,6 +34,9 @@ This repository holds two projects, with two names.
   macros are patterns and templates written in schwa, and the compiler
   works out constants itself.
 
+[Schwa’s mission](MISSION.md) explains how zero overhead and safety by
+construction guide language and compiler decisions.
+
 Schwa doesn't depend on ggg: you can write any WebAssembly module in
 it, with or without ggg's libraries, and one day it may move to a
 repository of its own. Today schwac, as a schwa program, is written
