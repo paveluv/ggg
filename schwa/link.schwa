@@ -118,11 +118,20 @@
         (set! (vec-i32 (sure reached) k) (vec-i32 (sure reached) (+ k 1))))
       (vec-shorten! (sure reached) (- n 1)))))
 
+;; A definition remembers the last link that visited it. Use a new
+;; number even after a failed link so that no marks need undoing.
+(var link-serial i32 0)
+
+(func (begin-link!)
+  (when (= link-serial -1) (fail "too many links"))
+  (inc! link-serial))
+
 (func (reach! [d (@ def)])
+  (when (= (def.mark d) link-serial) (return))
+  (set! (def.mark d) link-serial)
   (case-is d
     [(d fn)
-     (unless (or (and (fn.expanded d) (fn.alone d))
-                 (seen? (sure reached) d))
+     (unless (and (fn.expanded d) (fn.alone d))
        (vec-push-i32! (sure reached) (i32 d))
        (reach-types! (fn.param-types d) (fn.params d))
        (reach-type! (fn.result d))
@@ -153,48 +162,41 @@
                   (set! (fn.alone d) 1)
                   (unreach! d))))])))]
     [(d gvar)
-     (unless (seen? (sure reached-globals) d)
-       (vec-push-i32! (sure reached-globals) (i32 d))
-       (reach-type! (gvar.type d))
-       ;; and what its first value is made of
-       (reach-made! ((@? instr) (gvar.made d))))]
+     (vec-push-i32! (sure reached-globals) (i32 d))
+     (reach-type! (gvar.type d))
+     ;; and what its first value is made of
+     (reach-made! ((@? instr) (gvar.made d)))]
     ;; a shader's memory is the GPU's, and none of the module's
     [(d memdef)
-     (unless
-       (or (memdef.gpu d) (seen? (sure reached-memories) d))
+     (unless (memdef.gpu d)
        (vec-push-i32! (sure reached-memories) (i32 d)))]
     [(d asidedef)
-     (unless (seen? (sure reached-asides) d)
-       (vec-push-i32! (sure reached-asides) (i32 d)))]
+     (vec-push-i32! (sure reached-asides) (i32 d))]
     [(d tagdef)
-     (unless (seen? (sure reached-tags) d)
-       (vec-push-i32! (sure reached-tags) (i32 d))
-       (reach-types! (tagdef.param-types d)
-                     (tagdef.params d)))]
+     (vec-push-i32! (sure reached-tags) (i32 d))
+     (reach-types! (tagdef.param-types d)
+                   (tagdef.params d))]
     ;; a table, and the functions that are in it as the module starts
     [(d tabledef)
-     (unless (seen? (sure reached-tables) d)
-       (vec-push-i32! (sure reached-tables) (i32 d))
-       (reach-type! (tabledef.type d))
-       (for (i 0 (vec-count (tabledef.filled d)))
-         (let ([p (vec-at (tabledef.filled d) i)])
-           (for (k 0 (placed.count p))
-             (reach!
-              ((@ def) (i32.load ((@ i32) (+ (placed.fns p) (shl k 2))))))))))]
+     (vec-push-i32! (sure reached-tables) (i32 d))
+     (reach-type! (tabledef.type d))
+     (for (i 0 (vec-count (tabledef.filled d)))
+       (let ([p (vec-at (tabledef.filled d) i)])
+         (for (k 0 (placed.count p))
+           (reach!
+            ((@ def) (i32.load ((@ i32) (+ (placed.fns p) (shl k 2)))))))))]
     [(d elemdef)
-     (unless (seen? (sure reached-elems) d)
-       (vec-push-i32! (sure reached-elems) (i32 d))
-       (for (k 0 (elemdef.count d))
-         (reach!
-          ((@ def) (i32.load ((@ i32) (+ (elemdef.fns d)
-                                         (shl k 2))))))))]
+     (vec-push-i32! (sure reached-elems) (i32 d))
+     (for (k 0 (elemdef.count d))
+       (reach!
+        ((@ def) (i32.load ((@ i32) (+ (elemdef.fns d)
+                                       (shl k 2)))))))]
     ;; a type, and the types that it is made of
     [(_ structdef arraydef sigref)
-     (unless (seen? (sure reached-types) d)
-       (vec-push-i32! (sure reached-types) (i32 d))
-       (when (= (def.kind d) def-sigref)
-         (vec-push-i32! (sure sigrefs-reached) (i32 d)))
-       (for-each-type d (reach-type!)))]
+     (vec-push-i32! (sure reached-types) (i32 d))
+     (when (= (def.kind d) def-sigref)
+       (vec-push-i32! (sure sigrefs-reached) (i32 d)))
+     (for-each-type d (reach-type!))]
     [else (nop)]))
 
 ;; (for-each-type d (f operand ...)) does (f operand ... type) with each
@@ -605,56 +607,63 @@
 ;; library with one name.
 (var piece-defs (@? (vec i32)) none)
 
-;; Whether another of some definitions has a definition's name.
-(func (name-shared? [defs (@ (vec i32))] [d (@ def)]) -> i32
+;; Count each reached name up to two, once for the module.
+(func (count-names! [counts (@ u8)] [defs (@ (vec i32))])
   (for (i 0 (vec-count defs))
-    (let ([other ((@ def) (vec-i32 defs i))])
-      (when (and (!= other d) (= (def.atom other) (def.atom d)))
-        (return 1))))
-  0)
+    (let ([p (+ counts (def.atom ((@ def) (vec-i32 defs i))))])
+      (i32.store8 p (min 2 (+ 1 (i32.load8_u p)))))))
 
-;; Returns a function's name as the module's names say it: its own, or
-;; with its library's file ahead of it where two libraries have a
-;; function or a global each of the name, for their own use.
-(func (name-in-module [f (@ def)]) -> (@ str)
-  (let ([name (atom-str (sure c-atoms) (def.atom f))]
-        [path (lib.path (sure (def.lib f)))])
-    (if
-     (or (name-shared? (sure reached) f) (name-shared? (sure reached-globals) f)
-         (name-shared? (sure reached-tags) f)
-         (name-shared? (sure reached-tables) f)
-         (name-shared? (sure reached-elems) f)
-         (name-shared? (sure reached-memories) f)
-         (name-shared? (sure reached-asides) f)
-         (name-shared? (sure reached-types) f))
-        (let ([out (text-of c-who)]
-              [n (str-len path)])
-          ;; the file without its .schwa; of a library that has no
-          ;; file, a session's own, its name's first word
-          (if (and (> n 6) (str-is? ".schwa" (+ (str-bytes path) (- n 6)) 6))
-              (text-bytes! out (str-bytes path) (- n 6))
-              (text-str! out (form-name (sure c-forms)
-                                        (form-car
-                                         ((@? form)
-                                          (lib.name (sure (def.lib f))))))))
-          (text-byte! out #\:)
-          (text-str! out name)
-          ;; two of one library that have one name, which a session has
-          ;; of what was defined again: the first is the name, and each
-          ;; after it says which it is
-          (let ([before 0])
-            (when piece-defs
-              (for (i 0 (vec-count (sure piece-defs)))
-                (let ([d ((@ def) (vec-i32 (sure piece-defs) i))])
-                  (when (= d f) (break))
-                  (when (and (= (def.atom d) (def.atom f))
-                             (= (def.lib d) (def.lib f)))
-                    (inc! before)))))
-            (when before
-              (text-byte! out #\.)
-              (text-int! out (i64 (+ before 1)))))
-          (text->str c-who out))
-        name)))
+(func (module-counts) -> (@ u8)
+  (let ([size (atoms-count (sure c-atoms))]
+        [counts ((@ u8) (mem-alloc c-who size))])
+    (memory.fill counts 0 size)
+    (count-names! counts (sure reached))
+    (count-names! counts (sure reached-globals))
+    (count-names! counts (sure reached-tags))
+    (count-names! counts (sure reached-tables))
+    (count-names! counts (sure reached-elems))
+    (count-names! counts (sure reached-memories))
+    (count-names! counts (sure reached-asides))
+    (count-names! counts (sure reached-types))
+    counts))
+
+;; Qualify a shared name by its library. A small session piece
+;; already lists all its definitions in order. Look there for both
+;; sharing and redefinitions without allocating a byte per atom of
+;; the entire session for every piece.
+(func (name-in-module [f (@ def)] [counts (@? u8)]) -> (@ str)
+  (let ([atom (def.atom f)] [name (atom-str (sure c-atoms) atom)]
+        [before 0])
+    (if-some (counts counts)
+      (then (when (< (i32.load8_u (+ counts atom)) 2) (return name)))
+      (else
+       (let ([defs (sure piece-defs)] [past 0] [shared 0])
+         (for (i 0 (vec-count defs))
+           (let ([d ((@ def) (vec-i32 defs i))])
+             (cond
+               [(= d f) (set! past 1)]
+               [(= (def.atom d) atom)
+                (set! shared 1)
+                (when (and (not past) (= (def.lib d) (def.lib f)))
+                  (inc! before))])))
+         (unless shared (return name)))))
+    (let ([out (text-of c-who)]
+          [path (lib.path (sure (def.lib f)))]
+          [n (str-len path)])
+      ;; the file without its .schwa; of a library that has no
+      ;; file, a session's own, its name's first word
+      (if (and (> n 6) (str-is? ".schwa" (+ (str-bytes path) (- n 6)) 6))
+          (text-bytes! out (str-bytes path) (- n 6))
+          (text-str! out (form-name (sure c-forms)
+                                    (form-car
+                                     ((@? form)
+                                      (lib.name (sure (def.lib f))))))))
+      (text-byte! out #\:)
+      (text-str! out name)
+      (when before
+        (text-byte! out #\.)
+        (text-int! out (i64 (+ before 1))))
+      (text->str c-who out))))
 
 ;; Writes the names of a module's functions, which an error's trace is
 ;; read by, in a section of the module's own, called "name"; and those
@@ -665,13 +674,14 @@
 (func (put-names! [m (@ wasm-module)] [given i32] [filler i32])
   (let ([out (text-of c-who)]
         [part (text-of c-who)]
-        [n (vec-count (sure reached))])
+        [n (vec-count (sure reached))]
+        [counts (if piece-defs none (module-counts))])
     ;; the functions, by their numbers
     (put-uleb! part (i64-u (+ n (if filler 1 0))))
     (for (i 0 n)
       (let ([f ((@ fn) (vec-i32 (sure reached) i))])
         (put-uleb! part (i64-u (def.index f)))
-        (put-name! part (name-in-module f))))
+        (put-name! part (name-in-module f counts))))
     (when filler
       (put-uleb! part (i64-u n))
       (put-name! part "memory:fill"))
@@ -1162,6 +1172,8 @@
 
 ;; Returns the module of what the host is given and what that names.
 (func (link) -> (@ wasm-module)
+  (begin-link!)
+  (set! piece-defs none)
   (let ([memory-given own-memory-given]
         [declared 0]
         [declared-count 0]
@@ -1550,7 +1562,6 @@
 ;;; table: when it is defined again, the new one takes the place, and
 ;;; whoever calls it, in whatever piece, calls the new one from then on.
 
-(var piece-serial i32 0)                ; which piece is being made
 (var named (@? (vec i32)) none)         ; what it names, in the order it
                                         ; is come to
 (var segments-sent i32 0)               ; how many of the pieces of data
@@ -1805,8 +1816,8 @@
 ;; Notes that the piece names a definition, and with it the types that
 ;; the definition says, and the functions that elements hold.
 (func (note! [d (@ def)])
-  (when (= (def.mark d) piece-serial) (return))
-  (set! (def.mark d) piece-serial)
+  (when (= (def.mark d) link-serial) (return))
+  (set! (def.mark d) link-serial)
   (vec-push-i32! (sure named) (i32 d))
   (case-is d
     [(d fn)
@@ -1954,7 +1965,7 @@
         ;; one that puts data in a memory that threads share
         [start (@? fn) none]
         [fills 0])
-    (inc! piece-serial)
+    (begin-link!)
     (set! named (vec-of c-who i32))
     ;; the late functions of this piece have their places now, so that
     ;; whoever calls them finds them there

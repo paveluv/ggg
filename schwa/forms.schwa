@@ -41,7 +41,7 @@
           kind-nil kind-symbol kind-int kind-float kind-string kind-pair
           kind-ident kind-bound form-bound
           form form-whole form-flo form-text form-pair form-sym form-id
-          form-kind form-id?
+          form-kind form-id? headed?
           form-symbol form-symbol-named form-int form-float form-string
           form-char form-truth
           form-cons form-ident
@@ -234,6 +234,12 @@
 (func inline (form-expn [f (@? form)]) -> i32
   (form-is f kind-ident)
   (form-id.expn (sure-is form-id f)))
+
+;; Whether a form is (word ...).
+(func (headed? [form (@? form)] [word i32]) -> i32
+  (and (= (form-kind form) kind-pair)
+       (form-id? (form-car form))
+       (= (form-atom (form-car form)) word)))
 
 ;; Returns a name's name, as a string.
 (func (form-name [fs (@ forms)] [f (@? form)]) -> (@ str)

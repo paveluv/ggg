@@ -92,8 +92,8 @@
 ;; xs.count cannot change the address or length of a saved view.
 (func (lower-slices [params i32] [names (@ (@ form))] [types (@ i32)]
                     [extra i32]) -> (i32 i32 i32)
-  (let ([n (+ params extra)] [ids (mem-new c-who (@ form) n)]
-        [ts (mem-new c-who i32 n)] [at 0])
+  (let ([n (+ params extra)] [(ns tys) (fn-params n)]
+        [ids ((@ (@ form)) ns)] [ts ((@ i32) tys)] [at 0])
     (for (i 0 params)
       (let ([name (^ (+ names i))] [t (^ (+ types i))])
         (set! (^ (+ ts at)) t)
@@ -128,8 +128,7 @@
                (string-of (str (short-form form))
                           " has no (name [parameter type] ...)")))
     (let ([params (- (form-length head) 1)]
-          [names (mem-alloc c-who (max 4 (shl params 2)))]
-          [types (mem-alloc c-who (max 4 (shl params 2)))]
+          [(names types) (fn-params params)]
           [p (form-cdr head)]
           [extra 0]
           [result 0])
@@ -872,8 +871,8 @@
         ([p (form-cons (sure c-forms) (form-int (sure c-forms) 0) none line)])
         (if last (form-set-cdr! last p) (set! body p))))
     (let ([name (text->str c-who full)]
-          [atom (name-atom (text->str c-who full))]
-          [f (fn-new atom line 0 (mem-alloc c-who 4) (mem-alloc c-who 4)
+          [atom (name-atom name)]
+          [f (fn-new atom line 0 0 0
                      (if traps 0 t-i32)
                      (i32 (if traps (form-cdr (form-cdr form)) body)))]
           [e (vec-push! (sure c-exports))])

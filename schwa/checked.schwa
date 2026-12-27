@@ -15,13 +15,18 @@
 
 (macro (first x) (form-car x))
 (macro (rest x) (form-cdr x))
-(macro (second x) (first (rest x)))
-(macro (third x) (second (rest x)))
-(macro (after x) (rest (rest x)))
-(macro (sym x) (form-symbol (sure c-forms) x))
-(macro (at-head x w)
-  (and (= (form-kind x) kind-pair) (form-id? (first x))
-       (= (form-atom (first x)) w)))
+
+(func (second [x (@? form)]) -> (@? form)
+  (first (rest x)))
+
+(func (third [x (@? form)]) -> (@? form)
+  (second (rest x)))
+
+(func (after [x (@? form)]) -> (@? form)
+  (rest (rest x)))
+
+(func (sym [x i32]) -> (@ form-sym)
+  (form-symbol (sure c-forms) x))
 
 (func (scalar? [x (@? form)]) -> i32
   (and (form-id? x) (one-of (form-atom x) w-i32 w-i64 w-f32 w-f64)))
@@ -112,7 +117,7 @@
 ;; A checked function may carry an immutable record internally.
 ;; The host can neither supply nor receive these places.
 (func (record-type? [x (@? form)]) -> i32
-  (when (and (or (at-head x w-@) (at-head x w-@?))
+  (when (and (or (headed? x w-@) (headed? x w-@?))
              (= (form-length x) 2) (form-id? (second x)))
     (when-is (l layout-def (definition (second x)))
       (return (!= (sealed-tag l) none))))
@@ -127,11 +132,11 @@
 ;; Source types, valid only for direct parameters and lexical views.
 ;; A view cannot be returned, exposed or stored in a callback.
 (func (slice-form [x (@? form)]) -> i32
-  (let ([mut (at-head x w-mut)])
+  (let ([mut (headed? x w-mut)])
     (when mut
       (unless (= (form-length x) 2) (return 0))
       (set! x (second x)))
-    (if (and (at-head x w-slice) (= (form-length x) 2)
+    (if (and (headed? x w-slice) (= (form-length x) 2)
              (form-id? (second x)) (= (form-atom (second x)) w-i32))
         (+ 1 mut) 0)))
 
@@ -170,12 +175,12 @@
 
 (func (checked-definition! [form (@? form)] [line i32])
   ;; Libraries cannot reach client globals or reenter the host.
-  (unless (or (lib.module (sure c-lib)) (at-head form w-func)
-              (and (at-head form w-layout) (rest form) (after form)))
+  (unless (or (lib.module (sure c-lib)) (headed? form w-func)
+              (and (headed? form w-layout) (rest form) (after form)))
     (refuse form line
       "S4000: checked libraries define functions and scalar layouts only"))
   (when (rest form)
-    (let ([head (if (and (at-head form w-func) (= (second form) (sym w-inline))
+    (let ([head (if (and (headed? form w-func) (= (second form) (sym w-inline))
                          (after form)) (third form) (second form))]
           [name (if (= (form-kind head) kind-pair) (first head) head)])
       (when (form-id? name) (checked-name! (form-atom name) line))))
@@ -185,7 +190,7 @@
      (when (and (= (form-length form) 3) (simple-type? (third form)))
        (return))]
     [(w-sum-layout)
-     (when (and (>= (form-length form) 3) (at-head (third form) w-sealed))
+     (when (and (>= (form-length form) 3) (headed? (third form) w-sealed))
        (return))]
     [(w-layout)
      (unless (and (>= (form-length form) 2)
@@ -197,9 +202,9 @@
            ;; Private layouts have a fixed write + release bound.
            (unless (or (lib.module (sure c-lib))
                        (and (= (form-length f) 2) (scalar? (second f))
-                            (not (at-head f w-exists)) (not (at-head f w-sub))))
+                            (not (headed? f w-exists)) (not (headed? f w-sub))))
              (refuse f line "S4000: private layout needs scalar fields"))
-           (when (and (at-head f w-exists) (!= (form-length f) 2))
+           (when (and (headed? f w-exists) (!= (form-length f) 2))
              (bad-package f line))
            (when (>= (form-length f) 2)
              (let ([t (second f)])
@@ -221,10 +226,10 @@
     [(w-const)
      (when (= (form-length form) 3)
        (let ([v (third form)])
-         (when (and (at-head v w-wrap) (rest v) (token (second v)))
+         (when (and (headed? v w-wrap) (rest v) (token (second v)))
            (fail-at c-path line "S6005: invalid linear use"))
-         (when (or (at-head v w-offset-of) (at-head v w-function)
-                   (and (at-head v w-wrap) (= (form-length v) 3)
+         (when (or (headed? v w-offset-of) (headed? v w-function)
+                   (and (headed? v w-wrap) (= (form-length v) 3)
                         (= (form-kind (third v)) kind-int)))
            (return))))]
     [(w-buffer)
@@ -266,14 +271,14 @@
                (refuse form line
                         "S4000: expected a checked value type"))
              (set! tail (after tail)))
-           (when (and tail (at-head (first tail) w-effects))
+           (when (and tail (headed? (first tail) w-effects))
              (when (and (= kind w-impl) (form-id? (first (second form))))
                (fail-at c-path line
                  (string-of "S6003: invalid effects for "
                             (str (form-name (sure c-forms)
                                             (first (second form)))))))
              (set! tail (rest tail)))
-           (unless (and tail (at-head (first tail) w-any)) (return)))))]
+           (unless (and tail (headed? (first tail) w-any)) (return)))))]
     [(w-expose)
      (when (and (= (form-length form) 3) (form-id? (third form)))
        (let ([d (lib-ref c-lib (form-atom (third form)))])
@@ -476,7 +481,7 @@
     out))
 
 (func (arm [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
-  (when (or (at-head x w-then) (at-head x w-else))
+  (when (or (headed? x w-then) (headed? x w-else))
     (let ([(code proof) (sequence (rest x) vars)])
       (return (values (pair (first x) code) proof))))
   (yield-value x vars))
@@ -564,7 +569,28 @@
 
 (func (pair [a (@? form)] [b (@? form)]) -> (@ form-pair)
   (form-cons (sure c-forms) a b 0))
+
+(func (row1 [a (@? form)])
+  -> (@ form-pair)
+  (pair a none))
+
+(func (row2 [a (@? form)] [b (@? form)])
+  -> (@ form-pair)
+  (pair a (row1 b)))
+
+(func (row3 [a (@? form)] [b (@? form)] [c (@? form)])
+  -> (@ form-pair)
+  (pair a (row2 b c)))
+
+(func (row4 [a (@? form)] [b (@? form)] [c (@? form)] [d (@? form)])
+  -> (@ form-pair)
+  (pair a (row3 b c d)))
+
 (macro row
+  [(row a) (row1 a)]
+  [(row a b) (row2 a b)]
+  [(row a b c) (row3 a b c)]
+  [(row a b c d) (row4 a b c d)]
   [(row) none]
   [(row x xs ...) (pair x (row xs ...))])
 
@@ -785,7 +811,7 @@
       (let ([x (first forms)]
             [code
              (cond
-               [(and (= branch 3) (at-head x w-catch))
+               [(and (= branch 3) (headed? x w-catch))
                 (unless (and (rest x) (= (form-kind (second x)) kind-pair))
                   (outside x))
                 (let ([ps (rest (second x))] [scope vars])
@@ -795,19 +821,19 @@
                       (set! scope (remember scope (first ps) none)))
                     (set! ps (rest ps)))
                   (pair (first x) (pair (second x) (body (after x) scope 0))))]
-               [(and (= branch 3) (at-head x w-catch_all))
+               [(and (= branch 3) (headed? x w-catch_all))
                 (pair (first x) (body (rest x) vars 0))]
                [(= branch 2)
                 (unless (= (form-kind x) kind-pair) (outside x))
                 (let ([head (first x)] [scope vars])
-                  (unless (at-head x w-else)
+                  (unless (headed? x w-else)
                     (unless (and (= (form-kind head) kind-pair)
                                  (form-id? (first head)))
                       (outside x))
                     (unless (= (form-atom (first head)) w-_)
                       (set! scope (remember vars (first head) none))))
                   (pair head (body (rest x) scope 0)))]
-               [(and (= branch 1) (or (at-head x w-then) (at-head x w-else)))
+               [(and (= branch 1) (or (headed? x w-then) (headed? x w-else)))
                 (pair (first x) (body (rest x) vars 0))]
                [else (scalar x vars)])]
             [p (form-cons (sure c-forms) code none (form-line forms))])
@@ -831,7 +857,7 @@
               [mode (if (= len 3) (slice-form a) 0)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
-            [(and (= len 3) (or (token a) (at-head a w-@own)))
+            [(and (= len 3) (or (token a) (headed? a w-@own)))
              (set! (values init proof) (value (third b) vars))
              (let ([t (if (token a) (token a) (resource-type a))])
                (unless (and proof t (= (evidence.resource (sure proof)) t))
@@ -841,13 +867,13 @@
             [mode (set! proof (borrow (third b) vars mode))]
             [(= len 3)
              (unless (and (= (form-length a) 2)
-                          (or (at-head a w-@) (at-head a w-@?))
+                          (or (headed? a w-@) (headed? a w-@?))
                           (form-id? (second a))
                           (= (form-atom (second a)) w-i32))
                (outside b))
              (set! (values init proof) (value (third b) vars))
              (unless (and proof (evidence.index (sure proof))
-                          (= (at-head a w-@?)
+                          (= (headed? a w-@?)
                              (!= (evidence.hit (sure proof)) none)))
                (outside b))]
             [(and (scalar? a) (not (find vars a))) (set! init a)]
@@ -1038,8 +1064,8 @@
           [len (if forward (third x) (second x))])
       (when (and (form-id? id) (= (form-kind len) kind-pair)
                  (rest len) (form-id? (second len)))
-        (let ([v (cond [(at-head len w-slice-len) (view (second len) vars)]
-                       [(at-head len w-vec-count)
+        (let ([v (cond [(headed? len w-slice-len) (view (second len) vars)]
+                       [(headed? len w-vec-count)
                         (whole-view vars (vector-operand (second len) vars 1 0
                                                          len))]
                        [else none])])
@@ -1217,7 +1243,7 @@
 ;; Check the full nominal declaration at the point where the concrete
 ;; witness is known. The table still holds the original function.
 (func (slot-value [s (@ sig)] [l (@ layout-def)] [x (@? form)]) -> (@ form)
-  (unless (and (at-head x w-function) (= (form-length x) 3)
+  (unless (and (headed? x w-function) (= (form-length x) 3)
                (form-id? (second x)) (form-id? (third x))
                (= (slot-kind (definition (second x))) s))
     (invalid-package x))
@@ -1270,50 +1296,49 @@
       (form-set-cdr! (construction.last c) tail)
       (set! (construction.last c) tail))))
 
-(func (construct [x (@? form)] [vars (@? local)]) -> (@ evidence)
-  (unless (and (>= (form-length x) 3) (form-id? (third x))) (outside x))
-  (drop (require-region (second x) vars))
-  (let ([d (definition (third x))])
-    (unless (and (is? layout-def d) (= (def.lib (sure d)) (base-lib)))
-      (outside x))
-    (let ([l (sure-is layout-def d)] [p (private "object")]
+;; Both kinds of construction use a private pointer until the last
+;; field is filled. Only a heap record may own its children.
+(func (construct [x (@? form)] [vars (@? local)] [heap i32])
+  -> ((@? form) (@? evidence))
+  (let ([layout (@? layout-def) none] [t 0])
+    (if heap
+      (then
+        (unless (and (rest x) (form-id? (second x))) (linear-error x))
+        (set! t (local-owner (second x)))
+        (unless t (linear-error x))
+        (set! layout ((@ layout-def) (nth-layout t))))
+      (else
+        (unless (and (>= (form-length x) 3) (form-id? (third x))) (outside x))
+        (drop (require-region (second x) vars))
+        (let ([d (definition (third x))])
+          (unless (and (is? layout-def d) (= (def.lib (sure d)) (base-lib)))
+            (outside x))
+          (set! layout (sure-is layout-def d)))))
+    (let ([l (sure layout)] [p (private "object")]
           [n (number (layout-def.size l))]
-          [a (allocation x vars "region-object" n)]
+          [a (allocation x vars (if heap "owned-alloc" "region-object") n)]
           [cast (row (row (sym w-@) (definition-id l)) a)]
           [tail (row (row (row p cast)))]
           [c (mem-new c-who construction)]
-          [v (root (i32 p) p n 0 1)])
-      (set! (construction.heap c) 0)
+          [fields (if heap (after x) (rest (after x)))])
+      (set! (construction.heap c) heap)
       (set! (construction.vars c) vars)
       (set! (construction.last c) tail)
-      (new-fields! c l (pair (sym w-row) (rest (after x))) p)
-      (set! (evidence.record v) l)
-      (set! (evidence.steps v) (row (pair (sym w-let) tail)))
-      v)))
-
-
-;; The allocation is never exposed before the last field is filled.
-;; Heap records may own children but cannot contain borrowed places.
-(func (new-heap [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
-  (unless (and (rest x) (form-id? (second x))) (linear-error x))
-  (let ([t (local-owner (second x))])
-    (unless t (linear-error x))
-    (let ([l ((@ layout-def) (nth-layout t))] [p (private "object")]
-          [a (allocation x vars "owned-alloc" (number (layout-def.size l)))]
-          [cast (row (row (sym w-@) (definition-id l)) a)]
-          [tail (row (row (row p cast)))]
-          [c (mem-new c-who construction)])
-      (set! (construction.vars c) vars)
-      (set! (construction.last c) tail)
-      (set! (construction.heap c) 1)
-      (inc! pending)
-      (new-fields! c l (pair (sym w-row) (after x)) p)
-      (dec! pending)
-      (form-set-cdr! (construction.last c) (row p))
-      ;; A direct binder reuses this let and its private pointer.
-      (let ([v (resource t p 0)])
-        (set! (evidence.source v) (construction.last c))
-        (values (pair (sym w-let) tail) v)))))
+      (when heap (inc! pending))
+      (new-fields! c l (pair (sym w-row) fields) p)
+      (if heap
+        (then
+          (dec! pending)
+          (form-set-cdr! (construction.last c) (row p))
+          ;; A direct binder reuses this let and its private pointer.
+          (let ([v (resource t p 0)])
+            (set! (evidence.source v) (construction.last c))
+            (values (pair (sym w-let) tail) v)))
+        (else
+          (let ([v (root (i32 p) p n 0 1)])
+            (set! (evidence.record v) l)
+            (set! (evidence.steps v) (row (pair (sym w-let) tail)))
+            (values none v)))))))
 
 ;; Children are complete. Count edges, including repeated children,
 ;; saturating at four. A large release gets one private checked function
@@ -1330,13 +1355,10 @@
   (when (and (= (layout-def.weight l) 4) (<= (layout-def.depth l) 128))
     (let ([atom (name-atom (string-of "release'"
                             (str (atom-str (sure c-atoms) (def.atom l)))))]
-          [names (mem-new c-who (@ form))] [types (mem-new c-who i32)]
           [p (sym (name-atom "p"))] [body (row (row (sym w-free!) p))])
-      (set! (^ names) p)
-      (set! (^ types) (record-place l 7))
       (set! (layout-def.helper l) atom)
-      (lib-define! atom (fn-new atom line 1 (i32 names) (i32 types) 0
-                                (i32 body)) line))))
+      (lib-define! atom (fn-unary atom line p (record-place l 7) 0
+                                  (i32 body)) line))))
 
 (func (release-tree [l (@ layout-def)] [id (@? form)]) -> (@ form)
   (let ([atom (layout-def.helper l)])
@@ -1652,7 +1674,7 @@
       [(w-pack) (hide x vars)]
       [(w-unpack) (values (open-package x vars) none)]
       [(w-call) (values (dispatch x vars) none)]
-      [(w-new-owned) (new-heap x vars)]
+      [(w-new-owned) (construct x vars 1)]
       [(w-free!)
        (unless (= (form-length x) 2) (linear-error x))
        (let ([(code p) (yield-value (second x) vars)])
@@ -1677,7 +1699,7 @@
       [(w-offset-of w-function) (values x none)]
       [(w-with-frame) (values (region x vars) none)]
       [(w-frame-zeroed) (values none (zeroed x vars))]
-      [(w-new) (values none (construct x vars))]
+      [(w-new) (construct x vars 0)]
       [(w-vec-of) (values none (new-owner x vars))]
       [(w-with-view w-with-view!)
        (values (vector-view x vars (if (= op w-with-view!) 2 1)) none)]
@@ -1741,7 +1763,7 @@
       [(w-if) (choose x vars)]
       [(w-set! w-inc! w-dec! w-local.tee)
        (when (and (= op w-set!) (= (form-length x) 3)
-                  (at-head (second x) w-^))
+                  (headed? (second x) w-^))
          (return (values (element x vars 1) none)))
        (when (and args (= (form-kind (first args)) kind-pair)
                   (form-id? (first (first args))) (!= op w-local.tee))
@@ -1797,7 +1819,7 @@
            (macro-in! m)
            (let ([expanded (macro-expand m x)])
              (when (= op w-each)
-               (unless (and (at-head expanded w-each-view)
+               (unless (and (headed? expanded w-each-view)
                             (= (form-kind (first expanded)) kind-ident))
                  (outside x))
                (let ([code (walk expanded vars x)])

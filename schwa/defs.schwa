@@ -98,7 +98,7 @@
    def def-fn def-const def-field def-layout def-macro def-global def-sig
    def-tag def-alias def-table def-elems def-struct def-array def-sigref
    def-accessor def-aside def-memory
-   fn fn-new fn-local answers-for runs-on?
+   fn fn-new fn-params fn-unary fn-local answers-for runs-on?
    konst konst-new konst-ready konst-buffer konst-data konst-form
    konst-busy
    what-whole what-float what-string
@@ -160,7 +160,7 @@
 
 ;; Whether a type is a reference to a definition: a struct, an array, or
 ;; a signature's functions.
-(func inline (def-ref? [t i32]) -> i32
+(func (def-ref? [t i32]) -> i32
   (and (>u t #x1ff) (one-of (bit-and t 7) 1 2)))
 
 ;; A signature or handle carries the defining declaration and tag 7.
@@ -179,7 +179,7 @@
       (def-ref? t)))
 
 ;; Whether a reference type is one that can't be none.
-(func inline (nonnull? [t i32]) -> i32
+(func (nonnull? [t i32]) -> i32
   (if (>u t #x1ff)
       (= (bit-and t 7) 2)
       (>=u t #x100)))
@@ -199,7 +199,7 @@
 
 ;; Returns the definition that a type is a reference to, or 0; and the
 ;; type that is a reference to a definition, or none.
-(func inline (ref-def [t i32]) -> i32
+(func (ref-def [t i32]) -> i32
   (if (def-ref? t) (bit-and t -8) 0))
 
 (func (ref-to [d i32]) -> i32
@@ -209,12 +209,12 @@
 (func inline (lanes-type? [t i32]) -> i32
   (and (>= t t-i8x16) (<= t t-i32x3)))
 
-(func inline (float-lanes? [t i32]) -> i32
+(func (float-lanes? [t i32]) -> i32
   (one-of t t-f32x4 t-f64x2 t-f32x2 t-f32x3))
 
 ;; Returns the lanes whose instructions a type's are: its own, or those
 ;; of four for two and for three.
-(func inline (lanes-as [t i32]) -> i32
+(func (lanes-as [t i32]) -> i32
   (cond
     [(one-of t t-f32x2 t-f32x3) t-f32x4]
     [(one-of t t-i32x2 t-i32x3) t-i32x4]
@@ -245,7 +245,10 @@
   [var i32])                            ; the atom of a name that stands
                                         ; for a type not yet said; or 0
 
-(var c-nths (@? (vec i32)) none)        ; every such record, a vector
+;; Short lists indexed by the shapes most often distinguished.
+;; The key only picks a list. Identity still compares all eight words.
+(const nth-buckets 64)
+(var c-nths (@? (@? (vec i32))) none)
 
 ;; The record that a place's type is the address of, with its low bits
 ;; off.
@@ -303,25 +306,29 @@
 (func (counted-any [layout i32] [word i32] [size i32] [how i32] [of i32]
                    [memory i32] [args i32] [var i32])
   -> i32
-  (for (i 0 (vec-count (sure c-nths)))
-    (let ([n ((@ nth-what) (vec-i32 (sure c-nths) i))])
-      (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
-                 (= (nth-what.size n) size) (= (nth-what.how n) how)
-                 (= (nth-what.of n) of) (= (nth-what.memory n) memory)
-                 (= (nth-what.args n) args) (= (nth-what.var n) var))
-        (return (bit-or (i32 n) 4)))))
-  (let ([n (mem-new c-who nth-what)])
-    (when (bit-and (i32 n) 7) (unreachable))
-    (set! (nth-what.layout n) layout)
-    (set! (nth-what.word n) word)
-    (set! (nth-what.size n) size)
-    (set! (nth-what.how n) how)
-    (set! (nth-what.of n) of)
-    (set! (nth-what.memory n) memory)
-    (set! (nth-what.args n) args)
-    (set! (nth-what.var n) var)
-    (vec-push-i32! (sure c-nths) (i32 n))
-    (bit-or (i32 n) 4)))
+  (let ([key (+ (shr-u layout 3) word how (shr-u of 3) (shr-u args 3) var)]
+        [slot (+ (sure c-nths) (bit-and key (- nth-buckets 1)))])
+    (unless (^ slot) (set! (^ slot) (vec-of c-who i32)))
+    (let ([v (sure (^ slot))])
+      (for (i 0 (vec-count v))
+        (let ([n ((@ nth-what) (vec-i32 v i))])
+          (when (and (= (nth-what.layout n) layout) (= (nth-what.word n) word)
+                     (= (nth-what.size n) size) (= (nth-what.how n) how)
+                     (= (nth-what.of n) of) (= (nth-what.memory n) memory)
+                     (= (nth-what.args n) args) (= (nth-what.var n) var))
+            (return (bit-or (i32 n) 4)))))
+      (let ([n (mem-new c-who nth-what)])
+        (when (bit-and (i32 n) 7) (unreachable))
+        (set! (nth-what.layout n) layout)
+        (set! (nth-what.word n) word)
+        (set! (nth-what.size n) size)
+        (set! (nth-what.how n) how)
+        (set! (nth-what.of n) of)
+        (set! (nth-what.memory n) memory)
+        (set! (nth-what.args n) args)
+        (set! (nth-what.var n) var)
+        (vec-push-i32! v (i32 n))
+        (bit-or (i32 n) 4)))))
 
 (func (counted-of [layout i32] [word i32] [size i32] [how i32] [of i32]
                   [memory i32])
@@ -901,7 +908,8 @@
   (set! slots-free 0)
   (set! table-used 0)
   (set! c-severals (vec-of who i32))
-  (set! c-nths (vec-of who i32))
+  (set! c-nths (mem-new who (@? (vec i32)) nth-buckets))
+  (memory.fill (sure c-nths) 0 (* 4 nth-buckets))
   (set! c-rows (vec-of who i32))
   (set! any-names none)
   (set! any-env none)
@@ -1224,7 +1232,7 @@
     [home (@? str)]                     ; in a session, the library whose
                                         ; piece it is in, as its label,
                                         ; a string; else none
-    [mark i32]                          ; the last piece that named it
+    [mark i32]                          ; the last link that visited it
     ;; in a session: when it was built, or found to be as it was, and
     ;; when what others see of it last changed, each a number that
     ;; grows; the definitions that it looked up as it was built, a
@@ -1338,6 +1346,20 @@
                                         ; it, a string: it didn't build
                                         ; there, or it calls one that
                                         ; didn't; else 0
+
+;; One block holds two parallel arrays. A nullary signature has
+;; neither. A session sweep keeps the block from either address.
+(func (fn-params [n i32]) -> (i32 i32)
+  (unless n (return (values 0 0)))
+  (let ([names (mem-alloc c-who (shl n 3))])
+    (values names (+ names (shl n 2)))))
+
+(func (fn-unary [atom i32] [line i32] [name (@ form)] [type i32]
+                [result i32] [body i32]) -> (@ fn)
+  (let ([(names types) (fn-params 1)])
+    (set! (^ ((@ (@ form)) names)) name)
+    (set! (^ ((@ i32) types)) type)
+    (fn-new atom line 1 names types result body)))
 
 (func (fn-new [atom i32] [line i32] [params i32] [names i32] [types i32]
               [result i32] [body i32])
@@ -3506,7 +3528,11 @@
 ;; hold, are listed to be found: one that nothing else has is taken out.
 ;; That is said last of a sweep, when it is known what stays.
 (func (defs-lists!)
-  (forget-unkept! (sure c-nths))
+  ;; The bucket index and vectors stay. The types they list are weak.
+  (sweep-text! (i32 (sure c-nths)))
+  (for (i 0 nth-buckets)
+    (when-some (v (^ (+ (sure c-nths) i)))
+      (forget-unkept! v)))
   (forget-unkept! (sure c-rows))
   (forget-unkept! (sure c-severals))
   (forget-unkept! (sure c-sigrefs))
