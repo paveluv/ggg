@@ -1,10 +1,11 @@
 # M6E. Existential records and ownership
 
-**M6E1 implemented.** The [checked example](../examples/linear.schwa)
+**M6E1 and M6E2 implemented.** The [linear example](../examples/linear.schwa)
 uses linear handles, owned records and explicit scoped cleanup.
-Existential records, owned fields and dynamic destruction remain
-proposals. This document supersedes the stream-specific plan in
-section 6E of the Schwa review.
+[Streams](../examples/streams.schwa) and a
+[predicate](../examples/predicate.schwa) use existential records.
+Finalization and owned fields remain proposals. This document supersedes
+the stream-specific plan in section 6E of the Schwa review.
 
 **Hide the type of the record whose address we already have.** Schwa
 already lays out `(sub stream)` with the entire `stream` prefix at
@@ -173,10 +174,159 @@ exercise replacement, rollback and heap exhaustion.
 
 ## M6E2. Existential surface
 
-*Proposed.* A minimal stream with two operations and an optional
-owned lower layer. This example omits the network queues and other
-state. The [probe](#m6e4-representation-and-cost) uses the full network
-prefix to measure the existing ABI.
+The [checked stream](../examples/streams.schwa) has two operations
+and two concrete layouts. The 20-byte counter and 28-byte stepper
+share the same dispatchers. Here is the counter path.
+
+```scheme
+(layout stream
+  (exists S)
+  [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
+  [rewind (fn [s (mut (@ S))] (effects read write))]
+  [bytes allocation-size]
+  [who allocation-source])
+
+(layout counter (sub stream) [value i32])
+
+(func (tick [c (mut (@ counter))]) -> i32
+  (inc! (counter.value c))
+  (counter.value c))
+
+(func (reset-counter! [c (mut (@ counter))])
+  (set! (counter.value c) 0))
+
+(func (make-counter [n i32]) -> (own stream)
+  (let ([c (new-owned counter
+             [turn (function stream.turn tick)]
+             [rewind (function stream.rewind reset-counter!)]
+             [value n])])
+    (pack stream c)))
+
+(func (stream-turn! [s (mut (@ stream))]) -> i32
+  (unpack (p s) (call (stream.turn p) p)))
+
+(func (stream-rewind! [s (mut (@ stream))])
+  (unpack (p s) (call (stream.rewind p) p)))
+
+(func (run) -> i32
+  (with-owned ([s (make-counter 40)])
+    (let ([a (stream-turn! s)] [b (stream-turn! s)])
+      (+ a b))))
+```
+
+`run` returns 83. The same allocation holds 40, then 41, then 42.
+`rewind` is an ordinary operation. Cleanup returns the exact
+allocation to the private heap. It never calls `rewind`.
+
+### What is hidden
+
+`(exists S)` binds a type name in the fields of this layout.
+Its range is complete concrete layouts with this prefix. In
+`new-owned counter`, every occurrence of `S` means `counter`.
+The builder checks both callbacks at that type. A callback with the
+right Wasm ABI and the wrong concrete receiver is an error.
+
+The package type means, schematically,
+
+```text
+(own stream)  ≅  ∃S extending stream. own S
+```
+
+Here `S` already contains the two callback slots and the common
+fields. There is no separate pair of a header and a receiver.
+`(exists S)` contributes zero bytes. There is no source field `self`.
+
+- A field of type `fn` introduces a nominal signature named by its
+  qualified field, such as `stream.turn`. `function` checks the exact
+  argument types, result and M6D upper bound for that slot. The
+  initializer supplies the concrete type. Slots stay sealed in the
+  concrete layout, after packing and through all aliases. Different
+  slots remain distinct even with identical Wasm signatures.
+- `(pack stream c)` consumes one completely initialized concrete
+  owner. The compiler checks the prefix and hides the concrete type.
+  It writes no field. All initialization happened in `new-owned`.
+  No implicit widening of a writable slot or copying the prefix.
+- `(unpack (p s) body ...)` borrows the named package `s` once.
+  Bind a computed owner with `with-owned` or `let` first.
+  It gives `p` a fresh abstract type `K` with the stream prefix and
+  the permissions of the borrow. The result can be a scalar. No
+  value mentioning `K` or carrying the loan may leave this scope.
+  Unpacking does not test which concrete implementation is present.
+- `(call (stream.turn p) p)` extends `call` to a typed callback
+  expression. The signature comes from the field. Within this
+  opening the callback requires a mutable borrow of `K`, precisely
+  what `p` provides. Reading a slot does not keep a competing loan
+  of the entire receiver alive through the call. The callback is a
+  scoped index whose type retains this opening's identity.
+- `(@ T)` is a shared borrow here. `(mut (@ T))` is exclusive.
+  Passing an owner to a borrowing parameter reborrows it for the
+  call. Mutating a concrete payload is allowed under an exclusive
+  borrow. Writing the protected prefix, escaping the receiver and
+  consuming a borrowed owner are forbidden.
+
+Two simultaneous openings introduce
+distinct abstract types, even if both concrete records happen to be
+counters. This example assumes distinct owners `a` and `b`.
+
+```scheme
+(unpack (x a)
+  (unpack (y b)
+    (call (stream.turn x) y)))  ; error, expected x's receiver
+```
+
+`S6006` reports that the receiver must come from the same `unpack`
+as the callback. Use `x` here or select `(stream.turn y)`. The
+checker identifies the opening by the loan it created. A local
+`let` can snapshot the slot without losing that identity. `S6005`
+covers competing loans, and `S6003` covers false effect bounds.
+
+Both layout kinds allow numeric fields and non-linear handles. Each
+prefix requires at least one callback and exactly one size and source
+field. Those words are readable and sealed. Implementations must be
+direct sublayouts and heap allocated. Each callback takes one or more
+witness borrows, optionally interleaved with numeric parameters, and
+returns a number or no value. Only shared loans can be repeated in
+a call. All prefix fields stay immutable through either spelling.
+
+### Reuse outside streams
+
+The [predicate](../examples/predicate.schwa) captures a read-only limit.
+The receiver argument is explicit. Its position is ordinary
+signature information. There is no special method invocation rule.
+
+```scheme
+(layout predicate
+  (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
+  [bytes allocation-size]
+  [who allocation-source])
+
+(layout threshold (sub predicate) [limit i32])
+
+(func (above [x i32] [env (@ threshold)]) -> i32
+  (> x (threshold.limit env)))
+
+(func (make-above [n i32]) -> (own predicate)
+  (pack predicate
+    (new-owned threshold
+      [test (function predicate.test above)]
+      [limit n])))
+
+(func (accepts? [f (@ predicate)] [x i32]) -> i32
+  (unpack (p f)
+    (call (predicate.test p) x p)))
+```
+
+Streams, iterators and closures can share these rules. The first
+version admits one hidden concrete record type per prefix. It places
+the hidden type only behind borrows in callback signatures. Arbitrary
+by-value fields of unknown size and first-class type objects are
+outside M6E2. Ordinary layouts keep their existing rules.
+
+## M6E3. Composing owners and destroying packages
+
+*Proposed additions.* This extends the working stream above with
+a compiler-only finalizer and an optional owned layer.
 
 ```scheme
 (layout stream
@@ -215,108 +365,6 @@ prefix to measure the existing ABI.
           [b (stream-turn! s)])
       (+ a b))))
 ```
-
-`run` returns 83. The same allocation holds the value 40, then 41,
-then 42. The counter finalizer clears it as an observable test of
-dispatch for an instrumented allocator. A record with no cleanup
-obligation can omit `on-free` and the corresponding callback.
-
-### What is hidden
-
-`(exists S)` binds a type name in the fields of this layout.
-Its range is complete concrete layouts with this prefix. In
-`new-owned counter`, every occurrence of `S` means `counter`.
-The builder checks both callbacks at that type. A callback with the
-right Wasm ABI and the wrong concrete receiver is an error.
-
-The package type means, schematically,
-
-```text
-(own stream)  ≅  ∃S extending stream. own S
-```
-
-Here `S` already contains the two callback slots and the common
-fields. There is no separate pair of a header and a receiver.
-`(exists S)` contributes zero bytes. There is no source field `self`.
-
-- A field of type `fn` introduces a nominal signature named by its
-  qualified field, such as `stream.turn`. `function` checks the exact
-  argument types, result and M6D upper bound for that slot. The
-  initializer supplies the concrete type. Slots stay sealed in the
-  concrete layout, after packing and through all aliases. Different
-  slots remain distinct even with identical Wasm signatures.
-- `(pack stream c)` consumes one completely initialized concrete
-  owner. The compiler checks the prefix and hides the concrete type.
-  It writes no field. All initialization happened in `new-owned`.
-  No implicit widening of a writable slot or copying the prefix.
-- `(unpack (p s) body ...)` evaluates `s` once and borrows it.
-  It gives `p` a fresh abstract type `K` with the stream prefix and
-  the permissions of the borrow. The result can be a scalar. No
-  value mentioning `K` or carrying the loan may leave this scope.
-  Unpacking does not test which concrete implementation is present.
-- `(call (stream.turn p) p)` extends `call` to a typed callback
-  expression. The signature comes from the field. Within this
-  opening the callback requires a mutable borrow of `K`, precisely
-  what `p` provides. Reading a slot does not keep a competing loan
-  of the entire receiver alive through the call. The callback is a
-  scoped index whose type retains this opening's identity.
-- `(@ T)` is a shared borrow here. `(mut (@ T))` is exclusive.
-  Passing an owner to a borrowing parameter reborrows it for the
-  call. Mutating a concrete payload is allowed under an exclusive
-  borrow. Writing the protected prefix, escaping the receiver and
-  consuming a borrowed owner are forbidden.
-
-*Proposed negative example.* Two simultaneous openings introduce
-distinct abstract types, even if both concrete records happen to be
-counters. This example assumes distinct owners `a` and `b`.
-
-```scheme
-(unpack (x a)
-  (unpack (y b)
-    (call (stream.turn x) y)))  ; error, expected x's receiver
-```
-
-A useful diagnostic points at `y` and the opening that bound `x`.
-It should suggest passing `x` or selecting the callback from `y`.
-The compiler can implement the fresh type with a lexical binding
-identity. It needs neither global type inference nor a runtime tag.
-
-### Reuse outside streams
-
-*Proposed.* A closure with a read-only captured limit can use the same
-forms. The receiver argument is explicit. Its position is ordinary
-signature information. There is no special method invocation rule.
-
-```scheme
-(layout predicate
-  (exists E)
-  [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
-  [bytes allocation-size]
-  [who allocation-source])
-
-(layout threshold (sub predicate) [limit i32])
-
-(func (above [x i32] [env (@ threshold)]) -> i32
-  (> x (threshold.limit env)))
-
-(func (make-above [n i32]) -> (own predicate)
-  (pack predicate
-    (new-owned threshold
-      [test (function predicate.test above)]
-      [limit n])))
-
-(func (accepts? [f (@ predicate)] [x i32]) -> i32
-  (unpack (p f)
-    (call (predicate.test p) x p)))
-```
-
-Streams, iterators and closures can share these rules. The first
-version admits one hidden concrete record type per prefix. It places
-the hidden type only behind borrows in callback signatures. Arbitrary
-by-value fields of unknown size and first-class type objects are
-outside this proposal. Ordinary layouts keep their existing rules.
-
-## M6E3. Composing owners and destroying packages
 
 Four operations have distinct permissions.
 
@@ -454,7 +502,7 @@ load to `offset=4` and omit the result for the ending slot. Neither
 path loads a receiver pointer from the record. There is no thunk
 between the table and the concrete function.
 
-The [current emitter](../schwa/expand.schwa#L7930) evaluates the
+The [emitter](../schwa/expand.schwa) evaluates the
 callback expression first and saves a complex expression in a local
 until all arguments have run. This is correct for general calls.
 In the measured case, the only argument is an immutable local read
@@ -462,8 +510,8 @@ of the same live borrowed address. It cannot alter the slot, trap
 or cause an observable effect. Emit that read before loading the
 slot. Apply the same local rule in both compilers. Keep the usual
 snapshot when moving the load would change evaluation or trap order.
-A computed receiver still runs once. Reuse its value across the
-borrow even if its source variable is reassigned.
+In M6E2 the owner binding evaluates a computed receiver once.
+M6E4 will compare the resulting caller with independent WAT.
 
 The body has 12 bytes with the probe's small indices, including
 the empty local vector and `end`. No runtime instruction corresponds
@@ -501,38 +549,24 @@ difference in each dispatcher is a temporary local declaration,
 `local.set` and `local.get`. Both versions perform exactly one
 callback-index load and one indirect call per dispatch.
 
-### Prototype of the lowering rule
+### Implemented lowering rule
 
-The [experimental patch](m6e-lowering.patch) narrows the optimization
-to a load directly from a local with that same local as the sole
-argument. The two reads of the address can trade places without
-changing behavior. In an isolated copy, both patched compilers
-produced **the exact 420-byte module** above. Both dispatchers were
-12 bytes, including local declarations and `end`. The patch adds 132
-bytes to the 378,193-byte self-hosted compiler. It is a reproduction
-aid. The main compiler sources remain unchanged.
+Both emitters now delay an `i32.load` based directly on a local
+when every argument is a single `local.get`. Those reads cannot
+change memory or trap. This also handles a receiver in the second
+position. General calls keep the snapshot. The original driver
+requires the exact **420-byte** module and checks an argument that
+replaces the callback. The call must still return 41 even though the
+replacement would return 99. This replaces the experimental patch.
 
-To reproduce the experiment, in a disposable copy of this revision
-with an `out` directory, run
-
-```sh
-git apply schwa-review/m6e-lowering.patch
-scheme --script meta/build.ss schwa/schwac.schwa
-node schwa-review/check-m6e.mjs --require-match
-```
-
-The driver also runs a separate call whose argument replaces the
-callback. The first function must return 41 even though the new
-function would return 99. This protects the existing snapshot rule.
-The patched compiler reproduced itself and passed the positive nominal
-callback and effect suites. Compilation time for this prototype was
-not measured.
-
-The probe uses zeroed scratch storage and tests only the fields it
-touches. It does not allocate on a heap, run a real destructor or
-implement the new type rules. It establishes the representation and
-dispatch target. The future checked compiler must independently
-meet that target on actual existential records.
+The [checked tests](../tests/existential.mjs) independently assemble
+[stream](../tests/reference-existential.wat) and
+[predicate](../tests/reference-predicate.wat) targets. They compare
+all three dispatchers (12, 12 and 14 bytes) and five concrete callback
+bodies byte for byte. The two target modules preserve each example's
+type indices. The checked examples allocate, pack, call and release
+real heap records. Whole-caller parity including allocation and
+destruction remains a separate M6E4 gate.
 
 ## Implementation gates
 
@@ -540,11 +574,13 @@ meet that target on actual existential records.
    checked CPU subset. Keep the [ownership tests](../tests/linear.mjs),
    [session tests](../tests/linear-session.mjs) and
    [compiler cost report](../SCHWA-CHANGES.md) as the baseline.
-2. **Existential records.** Add the binder, sealed nominal slots,
-   `pack`, `unpack` and typed `call`. Test streams and predicates.
-   Reject unrelated receivers, swapped slots, false effect bounds,
-   witness escape, field substitution, a forged owner and an upcast
-   of a writable slot. Check every entry and recheck session edits.
+2. **Existential records.** Implemented in both compilers. The
+   [examples and rejection tests](../tests/existential.mjs) cover
+   nominal substitution, type escape, loans, effect bounds, forged
+   construction and sealed slots. The
+   [session suite](../tests/existential-session.mjs)
+   checks reordering, changed permissions, indirect effects and
+   rollback. See the [compiler cost report](../SCHWA-CHANGES.md).
 3. **Destruction and composition.** Add the restricted ending slot
    and owned lower layer. Instrument order, size and allocator
    identity. Reject recursive release, double free, throwing cleanup,

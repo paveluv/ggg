@@ -8,10 +8,177 @@ read-only slices and guard assertions (M4), followed by fixed static
 rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
-the M6 review changes (M6R), effects (M6D), linear resources
-and explicit cleanup (M6E1). See the
+the M6 review changes (M6R), effects (M6D), linear resources and
+explicit cleanup (M6E1), and existential records (M6E2). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6E2. Existential records
+
+Commit `ae35bd7` implements
+[gate 2](schwa-review/M6E.md#m6e2-existential-surface)
+in Schwa and Chez. The baseline is M6E1 at `93a89e9`. Try the
+[mutable streams](examples/streams.schwa) and
+[read-only predicate](examples/predicate.schwa). The
+[guide](schwa-manual/language.md#checked-existential-records) covers
+construction, access and borrowing.
+
+### Decisions
+
+- Give each prefix one hidden type. Each callback gets its own
+  nominal signature. Substitute the complete concrete layout at
+  construction and check parameter order, receiver permissions,
+  result and effects. A slot can have repeated shared receivers.
+  Its effect bound counts even when a call is indirect.
+- Use a fresh loan as the identity of each opening. A saved callback
+  still requires that opening's receiver after shadowing. `pack`
+  consumes a complete owner. `unpack` borrows a named package. Bind
+  computed owners first to keep the cleanup decision explicit.
+  No tag, second pointer, per-implementation wrapper or allocation
+  accompanies either operation.
+- Move size and source into this gate. Releasing an erased allocation
+  already requires its true extent. Fill the two named fields once
+  at their declared offsets. The sole private heap has source 1.
+  Freeing a packed owner adds `read` to `release write` and loads
+  its size. All prefix fields stay sealed even through concrete
+  aliases. Owned children and finalization remain M6E3 work.
+- Use the existing effect graph and table entries. Always recheck
+  prefix edits, including changes with no ABI difference. `S6006`
+  covers package errors and mixed openings. The inspection tool
+  reports the prefix, qualified slot and effect bound.
+- Retire the experimental lowering patch. Both compilers can now
+  schedule an index load from a local after plain local reads.
+  Other arguments keep their snapshot. The permanent
+  [ordinary probe](schwa-review/check-m6e.mjs) requires the entire
+  420-byte module and checks a call that replaces its own callback.
+
+### Generated code and verification
+
+- Both compilers agree on all 930 stream bytes and 601 predicate
+  bytes. The [tests](tests/existential.mjs) compare five concrete
+  callbacks and all three dispatchers to independent WAT, including
+  local declarations, type indices and `end`. Turn and rewind each
+  use 12 bytes. The predicate uses 14. Both stream implementations
+  share one pair of dispatchers. Each body has one index load and
+  one indirect call. Whole-caller comparisons with allocation,
+  nested destruction and inlining remain in M6E4.
+- Exercised both concrete sizes, the predicate, direct free and
+  cleanup after a throwing callback over 12,000 iterations. Checked shifted
+  metadata, mixed numeric types, saved indices and 128 openings.
+  Both compilers and the instrumented build rejected 100 invalid
+  programs. [Both REPLs](tests/existential-session.mjs) rechecked
+  changed targets, helper effects, receiver permissions, order and
+  rollback. The Schwa session also passed with a sweep after every
+  answer.
+- Ran `tests/compile.sh` in sections. The compilers agreed on 37
+  fixtures and 50 common programs, with 13 Schwa-only programs.
+  Chez, two self-builds and the high-memory build agreed. All 400
+  meta checks and all 154 units passed, the latter with and without
+  instrumentation. Diagnostics matched on 642 programs and 70
+  headers. The instrumented compiler matched 98 programs and 712
+  answers. All 240 malformed inputs completed, 222 refused. The
+  broader run used 99 package rejections. The final additions ran
+  separately, including the instrumented compiler.
+- With fixed M6E1 input, 109 of 119 CPU modules kept their bytes.
+  Ten shrank by 4–36 bytes, 108 bytes in total. In 54 builds with
+  shaders, 42 were identical and 12 had the same CPU reductions.
+  All sections outside code matched in the changed modules. On
+  updated inputs console grew 4,500 bytes and desktop core 4,192.
+  Tailwind replay covered 11 games and 6,178 shots. All 75 SPIR-V
+  shaders passed `spirv-val`. The full `./build test`, Tint, Metal
+  compiler and held-out agent trials were not run.
+
+### Compiler cost
+
+| Measure | M6E1 | M6E2 | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 384,685 | 388,844 | +1.08% |
+| REPL bytes | 334,503 | 338,685 | +1.25% |
+| Tool backend bytes | 395,948 | 400,285 | +1.10% |
+| Self-build requests | 1,296,051 | 1,308,895 | +0.99% |
+| Requested bytes | 40,425,327 | 40,821,165 | +0.98% |
+| Peak arena bytes | 41,923,240 | 42,299,848 | +0.90% |
+
+Net `meta/` and `schwa/` growth was 629 lines (+699, −70). Static
+bytes rose from 143,184 to 143,456. On fixed M6E1 inputs the
+[arena probe](tools/compiler-arena.mjs) counted five extra requests
+and 552 extra requested bytes with unchanged peak capacity.
+
+[Fresh Node processes](tools/compiler-growth.mjs) ran on a
+Threadripper PRO 9965WX with Node 26.14.0, warm files, 61 alternating
+pairs after three warmups, each compiler building its own tree.
+The first two runs overlapped the regression suite (+1.54%, +1.49%
+median self-build). Run 3 had a high p95 of 266 → 269 ms and a
+median of 175.27 → 184.22 ms (+5.11%). Runs 4 and 5 below had
+less contention, on CPUs 3 and 9 respectively.
+
+| Input | Run | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 4 | 153.27 → 154.84 | +1.02% | 157.82 → 162.26 |
+| Self | 5 | 148.17 → 149.76 | +1.08% | 151.72 → 153.77 |
+| Tailwind | 4 | 59.69 → 59.73 | +0.08% | 61.16 → 61.95 |
+| Tailwind | 5 | 58.79 → 58.86 | +0.12% | 60.37 → 61.06 |
+| Tiny | 4 | 22.69 → 22.94 | +1.11% | 24.10 → 24.29 |
+| Tiny | 5 | 20.46 → 20.17 | −1.45% | 21.69 → 21.42 |
+
+Nested and wide inline probes kept their bytes and changed +0.82%
+and +0.85% at the median over 31 pairs. Chez bootstrap medians
+changed +0.30% and −0.10% over two runs of 31 pairs on CPU 5.
+The second run had a wide tail (856 → 855 ms median, 1,828 → 1,766
+ms p95). On CPU 4 over 1,001 paired batches of 50 edits after 100
+warmups the last run gave 7.78 → 7.78 microseconds per ordinary
+edit and 7.52 → 7.51 for a checked frame edit.
+
+In-process phase probes on CPU 1 used Node `--no-liftoff` and
+61 alternating pairs after five warmups. Instrumented builds had
+to reproduce ordinary bytes. Median milliseconds include file I/O.
+Phases need not add up. This is the last of three runs. Median
+self-build deltas were +1.72%, +1.68% and +1.70%.
+
+| Phase | Own sources, old → new | Fixed M6E1, old → new |
+|---|---:|---:|
+| Setup, files, definitions | 6.66 → 6.65 | 6.74 → 6.87 |
+| Read forms | 8.58 → 8.83 | 8.66 → 8.69 |
+| Link and trim | 10.79 → 11.02 | 10.86 → 10.93 |
+| Expand and type | 29.81 → 30.36 | 29.85 → 30.27 |
+| Encode | 6.80 → 7.00 | 6.78 → 7.08 |
+| Remaining checks | 2.65 → 2.64 | 2.66 → 2.68 |
+| Total | 65.39 → 66.50 | 65.31 → 66.70 |
+
+The last 101-pair probe gave the following medians in microseconds.
+The last five rows use M6E2 alone. For the opening probes, start
+with one counter owner and repeat a straight-line addition of
+`(unpack (p s) (call (stream.turn p) p))` to an accumulator.
+
+| Checked input | Checked body | Total | Peak arena bytes |
+|---|---:|---:|---:|
+| Prefix | 5.1 → 5.3 | 148.5 → 150.4 | 98,304 |
+| Slices | 7.8 → 7.9 | 163.0 → 164.2 | 131,072 |
+| Tone | 6.3 → 6.3 | 152.1 → 154.3 | 98,304 |
+| Linear | 7.3 → 9.2 | 259.9 → 261.4 | 163,840 |
+| Streams | 15.5 | 284.6 | 196,608 |
+| Predicate | 8.5 | 228.4 | 163,840 |
+| 1 opening | 14.3 | 249.0 | 196,608 |
+| 128 openings | 70.3 | 530.2 | 491,520 |
+| 512 openings | 242.5 | 1,995.3 | 1,376,256 |
+
+**Size review.** Of 4,159 new bytes, 3,716 are code, 240 data,
+177 names and 26 type and function entries. The largest body changes
+are `read-slot` (483), `package-field!` (348), `slot-value` (333),
+`define-layout!` (+318) and `open-package` (302). The common
+`operation` dispatcher grew 57 bytes. Since M0 the compiler grew
+from 345,180 to 388,844 bytes (+43,664 or 12.65%). Of that growth,
+35,062 bytes are code, 5,219 data and 3,005 names. The last two
+61-pair runs against M0 rose 9.21% and 9.00% at the self-build
+median and 9.16% and 8.51% at p95.
+
+**Decision.** Keep the checks and shared lowering. The cumulative
+size crosses the 5% review threshold. Self-build growth is close
+to the 10% review threshold. Measure M6E3 against both baselines.
+Look for shared validation in layout declarations and initializers.
+In the 512-opening probe, body checking took 243 microseconds,
+expansion and typing 1,188. Profile the latter before optimizing
+the identity check.
 
 ## M6E1. Linear resources and explicit cleanup
 

@@ -170,6 +170,13 @@ Describing `voucher` gives `linear` set to true. An invalid transfer
 reports `S6005`. Inspect `with-owned` for heap cleanup and
 `with-cleanup` for a user-defined consumer.
 
+For [existential records](language.md#checked-existential-records),
+run `./schwa-tool describe examples/streams.schwa stream.turn --jsonl`.
+The result includes `slot`, `offsetBytes` and the slot's `checkedEffects`
+upper bound. Describing `stream` gives `existential` set to true.
+Inspect `pack`, `unpack` and `call` for executable examples. `S6006`
+covers invalid declarations, sealed fields and mixed openings.
+
 For [checked vectors](language.md#checked-vectors), try `describe`
 on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of
 `v`, use `explain` on a `slice-at` read or store. The root has

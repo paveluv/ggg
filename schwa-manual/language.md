@@ -492,6 +492,64 @@ writes an acknowledgement when the body exits.
   scope for risky work or do it before acquisition. Keep a manual
   binding for a choice such as commit or cancel.
 
+### Checked existential records
+
+A package can hide which concrete record it owns. The common prefix
+contains the callback indices, so the one address also serves as the
+receiver. See [two mutable streams](../examples/streams.schwa) and
+[a read-only predicate](../examples/predicate.schwa).
+
+```scheme
+(layout predicate
+  (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
+  [bytes allocation-size]
+  [who allocation-source])
+
+(layout threshold (sub predicate) [limit i32])
+
+(func (above [x i32] [env (@ threshold)]) -> i32
+  (> x (threshold.limit env)))
+
+(func (make-above [n i32]) -> (own predicate)
+  (pack predicate
+    (new-owned threshold
+      [test (function predicate.test above)]
+      [limit n])))
+
+(func (accepts? [f (@ predicate)] [x i32]) -> i32
+  (unpack (p f) (call (predicate.test p) x p)))
+
+(func (run [n i32] [x i32]) -> i32
+  (with-owned ([f (make-above n)]) (accepts? f x)))
+```
+
+- Declare one witness first. Each `fn` slot requires a borrow of
+  the witness, an explicit effect bound, and optionally numeric
+  arguments and a numeric result. Use `(@ E)` for reading or
+  `(mut (@ E))` for exclusive access. Argument order is significant.
+- Give each concrete implementation a direct `sub` prefix. Use
+  `new-owned` and initialize every user field. The checker substitutes
+  the concrete type in each slot, including unused ones. The slot name,
+  receiver permissions and other types must match exactly. The target's
+  effects must fit the bound. Ordinary fields can hold numbers or
+  non-linear handles. Prefix fields are immutable, even before packing.
+- Reserve one `allocation-size` and one `allocation-source` field.
+  The compiler stores the concrete byte size and private heap ID 1.
+  These are readable `i32` fields. Choose their names and order.
+  No frame, buffer, static row or embedded record can hold a package
+  or a concrete implementation.
+- `pack` consumes the concrete owner. `unpack` borrows a named
+  package once. Bind a computed owner with `with-owned` or `let`
+  first. Only the former schedules cleanup. The opening can yield
+  a scalar or finish without a value. Its receiver and slot values
+  stay inside that opening.
+- `call` evaluates the slot first, then the arguments left to right.
+  A slot can be saved in a local `let`. Every receiver argument must
+  come from that same opening, even if two openings borrow the very
+  same package. A mismatched receiver or slot reports `S6006`.
+  Loan conflicts still report `S6005` and effect mismatches `S6003`.
+
 ### Checked effects and audio profiles
 
 Place `(profile render audio)` after `(checked)` to constrain `render`
@@ -558,7 +616,8 @@ the function allows more.
   the other three. The compiler follows aliases and substitutes the
   actual argument at each call. Vectors stay in their frame.
   `new-owned` requires `alloc write` and `free!` requires
-  `release write`. Use the unqualified `release` for heap owners.
+  `release write` plus `read` for a packed owner's dynamic size.
+  Use the unqualified `release` for heap owners.
   Cleanup procedures contribute their own inferred effects.
 
 For example, a direct internal function may take a scoped, exclusive
