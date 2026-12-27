@@ -298,7 +298,7 @@
 
 ;; What a target says of a type that is none of a shader's.
 (func (not-a-type [t i32]) -> never
-  (oops (string-of (str (type-name t)) " is no type of a shader's")))
+  (oops (join-text (type-name t) " is no type of a shader's")))
 
 ;;; ---------------------------------------------------------------- values
 ;;; What the code has left and nothing has taken yet: each as its
@@ -487,17 +487,17 @@
   (vec-shorten! (sure names-set) count))
 
 (func (wrong-name [k i32] [why (@ str)]) -> never
-  (oops (string-of "a shader's code " (str why) " "
-                   (str (if (< k (fn.params (sure cur)))
-                            (form-name
-                             (sure c-forms)
-                             ((@? form)
-                              (i32.load
-                               ((@ i32) (+ (fn.param-names (sure cur))
-                                           (shl k 2))))))
-                            (fn-local.name
-                             (vec-at (fn.locals (sure cur))
-                                     (- k (fn.params (sure cur)))))))
+  (oops (join-text "a shader's code " why " "
+                   (if (< k (fn.params (sure cur)))
+                       (form-name
+                        (sure c-forms)
+                        ((@? form)
+                         (i32.load
+                          ((@ i32) (+ (fn.param-names (sure cur))
+                                      (shl k 2))))))
+                       (fn-local.name
+                        (vec-at (fn.locals (sure cur))
+                                (- k (fn.params (sure cur))))))
                    ", which the compiler took for a name of one value: "
                    "the compiler's own mistake")))
 
@@ -1324,18 +1324,18 @@
                    (str=? field "textureSampleCompareLevel")
                    (str=? field "textureGatherCompare"))
                (= (texture-look.compare look) 0))
-      (oops (string-of (str who) " compares a depth with a texture's, and "
-                       (str (atom-str (sure c-atoms) (def.atom m)))
+      (oops (join-text who " compares a depth with a texture's, and "
+                       (atom-str (sure c-atoms) (def.atom m))
                        " is not sampled so: (compare less) says it")))
     (when (and stores (= (texture-look.format look) none))
-      (oops (string-of (str who) " writes a texel of "
-                       (str (atom-str (sure c-atoms) (def.atom m)))
+      (oops (join-text who " writes a texel of "
+                       (atom-str (sure c-atoms) (def.atom m))
                        ", which is no texture that shaders write: "
                        "(storage format) says one")))
     (cond
       [stores
        (unless (= count 0)
-         (oops (string-of (str who) ": " (str field) " leaves no value")))
+         (oops (join-text who ": " field " leaves no value")))
        (drop (gives-6 (writer.texture (sure w)) (i32 f) args arg-types (i32 m) k
                       flags))]
       [(= count 1)
@@ -1344,7 +1344,7 @@
                 flags)
               (i32.load ((@ i32) types)) as-is 0)]
       [else
-       (oops (string-of (str who) ": " (str field) " leaves one value"))])))
+       (oops (join-text who ": " field " leaves one value"))])))
 
 ;; The memories that the shader being written goes to, each with
 ;; whether the shader writes it: a memory is bound by its place here.
@@ -1381,7 +1381,7 @@
         [k 0]
         [got 0])
     (when (< flags 0)
-      (oops (string-of "a GPU has no function " (str field)
+      (oops (join-text "a GPU has no function " field
                        " that this knows of")))
     (vec-push-i32! (sure uses) (fn-number! (sure cur)))
     (vec-push-i32! (sure uses) flags)
@@ -1389,15 +1389,15 @@
     (when-some (need (needs-of field)) (need! need))
     (when (and (!= (bit-and flags own-memory) 0)
                (or (= m none) (= (memdef.kept (sure m)) kept-texture)))
-      (oops (string-of (str who) " goes to a memory, which its first "
+      (oops (join-text who " goes to a memory, which its first "
                        "operand says, a place there or the memory's name: "
-                       (str field) " is the GPU's so")))
+                       field " is the GPU's so")))
     (when (and (!= (bit-and flags own-texture) 0)
                (or (= m none) (!= (memdef.kept (sure m)) kept-texture)))
-      (oops (string-of (str who) " goes to a texture, whose name is its "
-                       "first operand: " (str field) " is the GPU's so")))
+      (oops (join-text who " goes to a texture, whose name is its "
+                       "first operand: " field " is the GPU's so")))
     (when (and (= (bit-and flags (bit-or own-memory own-texture)) 0) m)
-      (oops (string-of (str who) " is given a memory, and " (str field)
+      (oops (join-text who " is given a memory, and " field
                        " goes to none")))
     (when (bit-and flags own-texture)
       (texture! f args arg-types (sure m) flags)
@@ -1406,9 +1406,9 @@
     (when (bit-and flags own-value)
       (unless (and (= (fn.params f) 0) (= count 1)
                    (= (i32.load ((@ i32) types)) want))
-        (oops (string-of (str field) " is a value that a stage is given: "
+        (oops (join-text field " is a value that a stage is given: "
                          "it is (shader-func (name) -> "
-                         (str (type-name want)) " \"" (str field) "\")")))
+                         (type-name want) " \"" field "\")")))
       (given-value! field want)
       (set! differs 1)
       (if (bit-and flags own-truth)
@@ -1431,7 +1431,7 @@
                       (i32.load ((@ i32) (+ arg-types (shl k 2))))))
             (set! result (i32.load ((@ i32) (+ arg-types (shl k 2)))))))
         (unless result
-          (oops (string-of (str who) " returns a vector of the lanes of "
+          (oops (join-text who " returns a vector of the lanes of "
                            "one that it is given, and is given none")))))
     ;; a memory of a size that is known is that many words
     (when-some (m m)
@@ -1443,11 +1443,11 @@
     (when-some (m m)
       (when (and (!= (bit-and flags own-atomic) 0)
                  (= (memdef.kept m) kept-own))
-        (oops (string-of (str who) ": words that a run has of its own are "
+        (oops (join-text who ": words that a run has of its own are "
                          "no other's to go to at once"))))
     (when (str=? field "workgroupUniformLoad")
       (unless (and m (= (memdef.kept (sure m)) kept-group))
-        (oops (string-of (str who) " reads a memory that a group shares: "
+        (oops (join-text who " reads a memory that a group shares: "
                          "(shader-memory name i32 n group)")))
       ;; and is the same for every cell of the group
       (waits-here! who)
@@ -1464,13 +1464,13 @@
       [(and (= count 1) (!= (bit-and flags own-truth) 0)) (nop)]
       [(bit-and flags own-statement)
        (unless (= count 0)
-         (oops (string-of (str who) ": " (str field) " leaves no value")))]
+         (oops (join-text who ": " field " leaves no value")))]
       [(bit-and flags own-parts)
        (unless (= count 2)
-         (oops (string-of (str who) ": " (str field) " leaves two values")))]
+         (oops (join-text who ": " field " leaves two values")))]
       [(= count 1) (nop)]
       [else
-       (oops (string-of (str who) ": " (str field) " leaves one value"))])
+       (oops (join-text who ": " field " leaves one value"))])
     (set! got
           (gives-7 (writer.own (sure w)) (i32 f) flags args arg-types (i32 m) k
                 result))
@@ -1507,7 +1507,7 @@
     (cond
       [(fn.module f)
        (unless (fn.gpu f)
-         (oops (string-of (str (atom-str (sure c-atoms) (fn.atom f)))
+         (oops (join-text (atom-str (sure c-atoms) (fn.atom f))
                           " is the host's, which the module's own code "
                           "calls, and no shader's")))
        (given! f args arg-types
@@ -1522,7 +1522,7 @@
          (when (waiting? f)
            (waiting! (sure cur))
            (when some
-             (oops (string-of (str (atom-str (sure c-atoms) (fn.atom f)))
+             (oops (join-text (atom-str (sure c-atoms) (fn.atom f))
                               " waits for the cells of its group, and is "
                               "called where only some of them come, by "
                               "what differs from cell to cell"))))
@@ -1611,7 +1611,7 @@
 (func (atomic! [m (@ memdef)])
   (unless (or (atomic? m) (= (memdef.kept m) kept-own))
     (when (= (memdef.kept m) kept-uniform)
-      (oops (string-of "a shader only reads a memory that is uniform, and "
+      (oops (join-text "a shader only reads a memory that is uniform, and "
                        "nothing of it is atomic")))
     (for (j 0 (vec-count (sure memories)))
       (when (= (gone-to.memory (vec-at (sure memories) j)) m) (set! late 1)))
@@ -1654,18 +1654,18 @@
   (set! waits 1)
   (waiting! (sure cur))
   (when some
-    (oops (string-of (str who) " waits for the cells of its group, which "
+    (oops (join-text who " waits for the cells of its group, which "
                      "every cell of the group is to come to; and only "
                      "some come here, by what differs from cell to "
                      "cell"))))
 
 (func (memory-number! [m (@? memdef)] [writes i32]) -> i32
   (unless (and m (memdef.gpu (sure m)))
-    (oops (string-of "a shader has no memory but a shader's: "
+    (oops (join-text "a shader has no memory but a shader's: "
                      "(shader-memory name type)")))
   (when (and writes (= (memdef.kept (sure m)) kept-uniform))
-    (oops (string-of "a shader only reads a memory that is uniform: "
-                     (str (atom-str (sure c-atoms) (def.atom (sure m)))))))
+    (oops (join-text "a shader only reads a memory that is uniform: "
+                     (atom-str (sure c-atoms) (def.atom (sure m))))))
   (let ([at -1])
     (for (k 0 (vec-count (sure memories)))
       (when (= (gone-to.memory (vec-at (sure memories) k)) m)
@@ -1763,7 +1763,7 @@
         [k 0])
     (when-some (m m)
       (when (and (memdef.gpu m) (= (memdef.kept m) kept-texture))
-        (oops (string-of (str (atom-str (sure c-atoms) (def.atom m)))
+        (oops (join-text (atom-str (sure c-atoms) (def.atom m))
                          " is a texture, which the GPU's own functions read "
                          "and write: no instruction goes to it"))))
     (when stores
@@ -1852,8 +1852,8 @@
     [(shader-lanes? of) of]
     [(shader-lanes? (instr.type i)) (instr.type i)]
     [else
-     (oops (string-of "nothing says the lanes of the vector that "
-                      (str (instr-name (instr.op i))) " leaves"))]))
+     (oops (join-text "nothing says the lanes of the vector that "
+                      (instr-name (instr.op i)) " leaves"))]))
 
 ;; The lanes of a vector that an instruction makes of others, which may
 ;; be more than theirs: what the expander knew it by, or failing that,
@@ -1863,8 +1863,8 @@
     [(shader-lanes? (instr.type i)) (instr.type i)]
     [(shader-lanes? of) of]
     [else
-     (oops (string-of "nothing says the lanes of the vector that "
-                      (str (instr-name (instr.op i))) " leaves"))]))
+     (oops (join-text "nothing says the lanes of the vector that "
+                      (instr-name (instr.op i)) " leaves"))]))
 
 ;; The type of as many numbers as t's, floats or whole.
 (func (lanes-like [t i32] [floats i32]) -> i32
@@ -1946,7 +1946,7 @@
                        (floats? (if (lanes-type? at) at bt)))]
         [bytes (mem-alloc c-who 16)])
     (unless (lanes-picked? i)
-      (oops (string-of "i8x16.shuffle is for a shader where it picks whole "
+      (oops (join-text "i8x16.shuffle is for a shader where it picks whole "
                        "lanes of four bytes")))
     (i64.store ((@ i64) bytes) (instr.a i))
     (i64.store offset=8 ((@ i64) bytes) (instr.b i))
@@ -2076,7 +2076,7 @@
     [else 0]))
 
 (func (not-for! [name (@ str)])
-  (oops (string-of (str name) " is not for a shader")))
+  (oops (join-text name " is not for a shader")))
 
 ;; Whether an instruction's name begins with a vector's lanes, or v128.
 (func (of-lanes? [name (@ str)] [whose i32]) -> i32
@@ -2397,7 +2397,7 @@
         [was-fn cur-fn]
         [number (fn-number! f)])
     (when (or (fn.module f) (fn.empty f))
-      (oops (string-of (str (atom-str (sure c-atoms) (fn.atom f)))
+      (oops (join-text (atom-str (sure c-atoms) (fn.atom f))
                        " has no body for a shader to have")))
     (memory.copy kept f (size-of fn))
     (try
@@ -2465,8 +2465,8 @@
   (case (i32.load ((@ i32) (+ state (shl k 2))))
     [(2) (nop)]
     [(1)
-     (oops (string-of "shader: "
-                      (str (atom-str (sure c-atoms) (fn.atom (fn-at k))))
+     (oops (join-text "shader: "
+                      (atom-str (sure c-atoms) (fn.atom (fn-at k)))
                       " is called by what it calls, which a GPU's "
                       "functions can't be"))]
     [else
@@ -2486,8 +2486,8 @@
 ;;; ---------------------------------------------------------------- stages
 
 (func (stage-oops [f (@ fn)] [why (@ str)])
-  (oops (string-of "shader: " (str (atom-str (sure c-atoms) (fn.atom f))) " "
-                   (str why))))
+  (oops (join-text "shader: " (atom-str (sure c-atoms) (fn.atom f)) " "
+                   why)))
 
 ;; How many ways the grid of a function that computes has, two or
 ;; three: it takes its cell, a whole number for each way, and four
@@ -2594,11 +2594,11 @@
                "no vertex function's"]
               [else none]))
       (when-some (why why)
-        (oops (string-of "shader: "
-                         (str ((@ str) (vec-i32 (sure uses) (+ (* u 3) 2))))
-                         " is " (str why) ": "
-                         (str (atom-str (sure c-atoms) (fn.atom (fn-at k))))
-                         " has it, in " (str (sure in-hand)))))))
+        (oops (join-text "shader: "
+                         ((@ str) (vec-i32 (sure uses) (+ (* u 3) 2)))
+                         " is " why ": "
+                         (atom-str (sure c-atoms) (fn.atom (fn-at k)))
+                         " has it, in " (sure in-hand))))))
   ;; a vertex function reads its memories, and writes none; and only a
   ;; shader that computes has cells in groups
   (when draws
@@ -2609,15 +2609,15 @@
             [e
              (vec-at (sure memories) (vec-i32 (sure touches) (+ (shl t 1) 1)))])
         (when (= (memdef.kept (gone-to.memory e)) kept-group)
-          (stage-oops f (string-of "goes to a memory that a group shares, "
+          (stage-oops f (join-text "goes to a memory that a group shares, "
                                    "and is of a shader that draws: one "
                                    "that computes has groups")))
         (when (and (gone-to.written e) (bit-and r 1)
                    (!= (memdef.kept (gone-to.memory e)) kept-own))
-          (stage-oops f (string-of "goes to "
-                                   (str (atom-str
-                                         (sure c-atoms)
-                                         (def.atom (gone-to.memory e))))
+          (stage-oops f (join-text "goes to "
+                                   (atom-str
+                                    (sure c-atoms)
+                                    (def.atom (gone-to.memory e)))
                                    ", a memory that its shader writes, and "
                                    "is the vertex function's: a GPU has a "
                                    "vertex function read, and not write")))))))
@@ -2674,14 +2674,14 @@
         [sample (says? options w-sample atom)])
     (when (and (or flat either (not (floats? type)))
                (or linear centroid sample))
-      (oops (string-of "shader: " (str (atom-str (sure c-atoms) atom))
+      (oops (join-text "shader: " (atom-str (sure c-atoms) atom)
                        " is a pixel's as a corner returned it, "
-                       (str (if (floats? type)
-                                "as its form says"
-                                "being whole numbers"))
+                       (if (floats? type)
+                           "as its form says"
+                           "being whole numbers")
                        ", and is not blended too")))
     (when (and centroid sample)
-      (oops (string-of "shader: " (str (atom-str (sure c-atoms) atom))
+      (oops (join-text "shader: " (atom-str (sure c-atoms) atom)
                        " is blended for one place in a pixel, and its "
                        "form says two")))
     (bit-or (if (or flat (not (floats? type))) blend-flat 0)
@@ -2760,23 +2760,23 @@
     (cond
       [(= second none)
        (unless (and ways (= carried 0))
-         (stage-oops first (string-of "computes: it takes its cell, across "
+         (stage-oops first (join-text "computes: it takes its cell, across "
                                       "and down, and deep if its grid has "
                                       "three ways, and four numbers if it "
                                       "likes, and returns nothing")))
        (when (and (= ways 2) (!= deep 1))
-         (stage-oops first (string-of "takes a cell of two ways, and its "
+         (stage-oops first (join-text "takes a cell of two ways, and its "
                                       "group is deep")))]
       [else
        (let ([(colors color-types) (results-of (sure second))])
          (unless (takes-a-corner? first)
-           (stage-oops first (string-of "takes the corner's number and the "
+           (stage-oops first (join-text "takes the corner's number and the "
                                         "number of what is drawn, two i32, "
                                         "and then numbers and vectors")))
          (unless (and (> carried 0) (= (i32.load ((@ i32) types)) t-f32x4))
            (stage-oops first "returns where the corner is first, an f32x4"))
          (unless (drawn-fits? colors color-types)
-           (stage-oops (sure second) (string-of "returns the pixel's color, an "
+           (stage-oops (sure second) (join-text "returns the pixel's color, an "
                                          "f32x4, or a color for each "
                                          "thing drawn on, and after "
                                          "those the pixel's depth, an "
@@ -2789,7 +2789,7 @@
            (for (k handed carried)
              (unless (and (>= handed 1)
                           (= (i32.load ((@ i32) (+ types (shl k 2)))) t-f32))
-               (stage-oops first (string-of "returns a float last for each "
+               (stage-oops first (join-text "returns a float last for each "
                                             "plane that its shader's form "
                                             "says, after the corner's "
                                             "place")))))
@@ -2804,14 +2804,14 @@
                                                         ((@ i32)
                                                          color-types))))))
              (stage-oops (sure second)
-                         (string-of "returns two colors, f32x4, for "
+                         (join-text "returns two colors, f32x4, for "
                              "the one thing that its shader "
                              "draws on with both"))))
          (unless (and (= (fn.params (sure second)) handed)
                       (same-types? ((@ i32) (fn.param-types (sure second)))
                                    ((@ i32) types) handed))
            (stage-oops (sure second)
-                       (string-of "takes what the vertex function "
+                       (join-text "takes what the vertex function "
                            "returns, each as it is")))
          ;; and what the form says of them names them
          (let ([o options])
@@ -2831,9 +2831,9 @@
                        (set! found 1)))
                    (unless found
                      (stage-oops (sure second)
-                                 (string-of "takes no "
-                                            (str (form-name (sure c-forms)
-                                                            (form-car n)))
+                                 (join-text "takes no "
+                                            (form-name (sure c-forms)
+                                                       (form-car n))
                                             " after the pixel's place, "
                                             "which the shader's form "
                                             "names"))))

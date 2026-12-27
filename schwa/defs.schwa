@@ -433,7 +433,7 @@
   0)
 
 (func (any-not-known [atom i32]) -> never
-  (oops (string-of (str (atom-str (sure c-atoms) atom))
+  (oops (join-text (atom-str (sure c-atoms) atom)
                    " is any type here, and "
                    "nothing is known of it: a function knows what it is "
                    "where it is written out (func inline)")))
@@ -795,8 +795,8 @@
        [(nominal? t)
         (let ([name (atom-str (sure c-atoms) (def.atom (nominal-def t)))])
           (if (!= (bit-and t 7) 7)
-              (string-of (str (if (= (bit-and t 7) 5) "(borrow " "(mut "))
-                         (str name) ")")
+              (join-text (if (= (bit-and t 7) 5) "(borrow " "(mut ")
+                         name ")")
               name))]
        ;; a struct or an array by its name; one that can't be none, and
        ;; a signature's functions, as they are written
@@ -815,9 +815,9 @@
              (text-byte! out #\))])
           (text->str c-who out))]
        [(>= (resource-mode t) 2)
-        (string-of (str (case (resource-mode t)
-                          [(2) "(@mut "] [(3) "(@own "] [else "(@own? "]))
-                   (str (thing-name t)) ")")]
+        (join-text (case (resource-mode t)
+                     [(2) "(@mut "] [(3) "(@own "] [else "(@own? "])
+                   (thing-name t) ")")]
        [(slice-mode t)
         (if (= (slice-mode t) 2) "(mut (slice i32))" "(slice i32)")]
        [(and c-runtime (counts? t) (nth-layout t)
@@ -3315,16 +3315,16 @@
   (let ([name (atom-str (sure c-atoms) atom)]
         [imports (lib.imports (sure c-lib))])
     (when (lib.owner (sure (def.lib old)))
-      (return (string-of (str name) " is "
-                         (str (lib-label (def.lib old)))
+      (return (join-text name " is "
+                         (lib-label (def.lib old))
                          "'s, loaded open:\n:in "
-                         (str (lib-label (def.lib old)))
+                         (lib-label (def.lib old))
                          " defines it again, or its file, loaded again")))
     (for (i 0 (vec-count imports) 2)
       (let ([spec ((@? form) (vec-i32 imports i))]
             [from ((@ lib) (vec-i32 imports (+ i 1)))]
-            [said (string-of (str name) " is imported from "
-                             (str (lib-label from))
+            [said (join-text name " is imported from "
+                             (lib-label from)
                              ", and can't be defined: ")]
             [kind (if (form-id? (form-car spec)) (form-atom (form-car spec))
                       0)])
@@ -3335,24 +3335,24 @@
                        (not (map-has? (lib.listed (sure c-lib)) atom))))
           (case kind
             [(w-only)
-             (return (string-of (str said) "(only " (str (lib-label from))
+             (return (join-text said "(only " (lib-label from)
                                 " ...) names it"))]
             [(w-except)
-             (return (string-of (str said) "name it in (except "
-                                (str (lib-label from)) " ...)"))]
+             (return (join-text said "name it in (except "
+                                (lib-label from) " ...)"))]
             [(w-internals) (nop)]
             [else
-             (return (string-of (str said) "import (except "
-                                (str (lib-label from)) " " (str name)
-                                "), or (only " (str (lib-label from))
+             (return (join-text said "import (except "
+                                (lib-label from) " " name
+                                "), or (only " (lib-label from)
                                 " name ...)"))]))))
-    (string-of (str name) " is imported from "
-               (str (lib-label (def.lib old))) ", and can't be defined")))
+    (join-text name " is imported from "
+               (lib-label (def.lib old)) ", and can't be defined")))
 
 ;; Says that a name can't be had by a session, since a session below it
 ;; has it already.
 (func (below-said [name (@ str)] [below (@ lib)]) -> (@ str)
-  (string-of (str name) " is " (str (lib-label below))
+  (join-text name " is " (lib-label below)
              "'s already, a session below this one:\na name means one "
              "thing in every session below the one that has it"))
 
@@ -3368,7 +3368,7 @@
         [name (atom-str (sure c-atoms) atom)])
     (when (schwas? atom)
       (fail-at c-path line
-               (string-of (str name) " is schwa's own, and can't be "
+               (join-text name " is schwa's own, and can't be "
                           "defined: schwa/words.schwa and "
                           "meta/prelude.schwa say its words")))
     ;; a function of a hook's name, which is not the hook said again:
@@ -3378,9 +3378,9 @@
                  (= (def.kind d) def-fn) (not implementing)
                  (not (fn.hook (sure-is fn d))))
         (fail-at c-path line
-                 (string-of (str name) " is a hook of "
-                            (str (lib-label (def.lib old)))
-                            ": (impl (" (str name) " ...) ...) gives it its "
+                 (join-text name " is a hook of "
+                            (lib-label (def.lib old))
+                            ": (impl (" name " ...) ...) gives it its "
                             "body"))))
     (when-some (old old)
       (when (!= (def.lib old) c-lib)
@@ -3390,7 +3390,7 @@
                        ;; does, but for a unit that is built again
                        (and (= c-rerun 0) (not implementing)
                             (made-now? (sure old)))))
-      (fail-at c-path line (string-of (str name) " is defined twice")))
+      (fail-at c-path line (join-text name " is defined twice")))
     ;; a name that a session defines has one meaning in all the
     ;; sessions below it, whichever of them has it first: the hook's,
     ;; which a body of a session's own leaves as it is
@@ -3400,8 +3400,8 @@
                     (and (lent? (sure c-lib) atom above)
                          (unlend! (sure c-lib) above)))
           (fail-at c-path line
-                   (string-of (str name) " is "
-                              (str (lib-label (def.lib above)))
+                   (join-text name " is "
+                              (lib-label (def.lib above))
                               "'s, a session above this one:\na name means"
                               " one thing in every session below the one"
                               " that has it"))))

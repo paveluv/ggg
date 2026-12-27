@@ -319,9 +319,9 @@
                   (set! (fn.unusable f)
                         (str-make c-who
                                   (str-span
-                                   (string-of "it calls "
-                                              (str (atom-str (sure c-atoms)
-                                                             (def.atom d)))))))
+                                   (join-text "it calls "
+                                              (atom-str (sure c-atoms)
+                                                        (def.atom d))))))
                   (set! more 1))))))))
     ;; what else of it runs, in the order it was defined in
     (let ([defs (lib.defs (sure l))]
@@ -424,9 +424,9 @@
   (for (k 0 (vec-count (fn.refs f)))
     (let ([d ((@ def) (vec-i32 (fn.refs f) k))])
       (when (and (= (def.kind d) def-fn) (fn.unusable (sure-is fn d)))
-        (fail (string-of (str (atom-str (sure c-atoms) (def.atom d)))
+        (fail (join-text (atom-str (sure c-atoms) (def.atom d))
                          " is not in this session: "
-                         (str (sure (fn.unusable (sure-is fn d))))))))))
+                         (sure (fn.unusable (sure-is fn d)))))))))
 
 ;; Whether a function that is defined again may have the place of the one
 ;; it replaces. It may not, if it is called otherwise and something took
@@ -980,7 +980,7 @@
   (case (fit-of f)
     [(fit-shader)
      (when (and (fn.hooked f) (!= (fn.lib f) session))
-       (let ([said (unfit f (string-of " is a hook that the module's own "
+       (let ([said (unfit f (join-text " is a hook that the module's own "
                                        "code calls, and would be "
                                        "shader-only: it "))])
          (fit-says! said f 1 "; ")
@@ -1827,11 +1827,11 @@
           (unless (fn.unusable f)
             (when-some (d (lacks f))
               (let ([l (sure (fn.body-lib f))]
-                    [said (string-of "it calls "
-                                     (str (atom-str (sure c-atoms)
-                                                    (def.atom d)))
+                    [said (join-text "it calls "
+                                     (atom-str (sure c-atoms)
+                                               (def.atom d))
                                      ", which is not in a session: "
-                                     (str (sure (fn.unusable d))))])
+                                     (sure (fn.unusable d)))])
                 (when (or (called-late? l) (had? f))
                   (no-longer! (text-of c-who) f l said))
                 (set! (fn.unusable f) (str-make c-who (str-span said)))
@@ -2143,7 +2143,7 @@
   (if-some (s (lib.owner l))
     (then (if (= s session)
               (lib-label l)
-              (string-of (str (lib-label l)) " of " (str (lib-label s)))))
+              (join-text (lib-label l) " of " (lib-label s))))
     (else (lib-label l))))
 
 ;; What was done, said of a library: "defined " and the names of the
@@ -2151,8 +2151,8 @@
 ;; one that it loaded open. `alone` comes after the word with no library.
 (func (said-in [done (@ str)] [alone (@ str)] [l (@ lib)]) -> (@ str)
   (if (= l session)
-      (string-of (str done) (str alone))
-      (string-of (str done) " in " (str (lib-said l)) ": ")))
+      (join-text done alone)
+      (join-text done " in " (lib-said l) ": ")))
 
 ;; Says names that a statement defined in a session, `lib`, each once:
 ;; those of its notes from one to another, and then the hooks that it
@@ -2335,7 +2335,7 @@
     (for (i 0 n)
       (when
         (str=? (type-word (i32.load ((@ i32) (+ types (shl i 2))))) "vector")
-        (fail (string-of "a vector can't be handed to the host: take a "
+        (fail (join-text "a vector can't be handed to the host: take a "
                          "lane of it, or keep it in memory"))))
     (expand-fn! f)
     ;; This temporary caller can have loans or take a callback value.
@@ -2477,7 +2477,7 @@
 ;; it are taken, and has room for one more statement.
 (func (room-to-build!)
   (when (> (memory.size) 31000)
-    (fail (string-of "the session has built so much that its compiler has "
+    (fail (join-text "the session has built so much that its compiler has "
                      "no more memory: begin it again"))))
 
 ;; Gives back what the compiler made and has no more use of, once enough
@@ -3346,7 +3346,7 @@
   (try
     (let ([forms (forms-of text)])
       (unless (and forms (= (form-cdr forms) none))
-        (fail (string-of "a load names a file as a library is named, as "
+        (fail (join-text "a load names a file as a library is named, as "
                          "(games tailwind)")))
       (laid-over! 0)
       (try
@@ -3386,7 +3386,7 @@
         (set! file (lib.path l))
         (set! forms (form-cdr forms))
         (unless forms
-          (fail (string-of "after " (str (lib-label l))
+          (fail (join-text "after " (lib-label l)
                            " is what to define or to run in it")))
         (while forms
           (expansion-reset!)
@@ -3520,8 +3520,8 @@
     (when-some (theirs ((@? def) (map-get (lib.exports u) (def.atom d) 0)))
       (when (same-name-of? theirs d)
         (fail-at (lib.path u) 1
-                 (string-of (str (lib-label u)) " exports "
-                            (str (atom-str (sure c-atoms) (def.atom d)))
+                 (join-text (lib-label u) " exports "
+                            (atom-str (sure c-atoms) (def.atom d))
                             ", which it neither defines nor imports"))))
     (when (vec-count lost) (users-again! u d from))))
 
@@ -3808,7 +3808,7 @@
   (for (i 0 (vec-count going))
     (when (same-name? ((@? form) (vec-i32 going i)) name)
       (fail-at from line
-               (string-of (str (form-said name))
+               (join-text (form-said name)
                           " is imported while it loads: the imports go "
                           "in a circle"))))
   (let ([(path source) (library-file name line)]
@@ -3822,18 +3822,18 @@
                  (one-of (form-atom (form-car header)) w-library w-module)
                  (= (form-kind (form-cdr header)) kind-pair))
       (fail-at path at
-               (string-of "the file doesn't begin (library name ...), nor "
+               (join-text "the file doesn't begin (library name ...), nor "
                           "(module name ...)")))
     (let ([module (= (form-atom (form-car header)) w-module)]
           [named (form-car (form-cdr header))]
           [clauses (form-cdr (form-cdr header))])
       (unless (same-name? named name)
         (fail-at path at
-                 (string-of "the file's header names " (str (form-said named))
+                 (join-text "the file's header names " (form-said named)
                             ", which is not where the file is")))
       (when (and module (not (same-name? name top)))
         (fail-at from line
-                 (string-of (str (form-said name))
+                 (join-text (form-said name)
                             " is a module's top file, which nothing imports")))
       (unless (= (lib.checked (sure session))
                  (checked-header? clauses module at))
@@ -3863,16 +3863,16 @@
                                     (open-of (lib.above (sure session))
                                              path 1)))
                 (fail-at from line
-                         (string-of (str (form-said name))
+                         (join-text (form-said name)
                                     " is loaded open by "
-                                    (str (lib-label (sure (lib.owner above))))
+                                    (lib-label (sure (lib.owner above)))
                                     ",\na session above this one")))
               (cond
                 [(sealed-of path)
                  (let ([l (sure (sealed-of path))])
                    (unless (vec-has? (sure c-loaded) (i32 l))
                      (fail-at from line
-                              (string-of (str (form-said name))
+                              (join-text (form-said name)
                                          " is schwa's own, and is not "
                                          "loaded again")))
                    (set! (loading.lib e) l))]
@@ -4003,7 +4003,7 @@
                 [(and (not (lib.checked l)) (headed? form w-interruptible))
                  (unless interruptible
                    (fail-at path (form-line form)
-                            (string-of "(interruptible) is so of a session "
+                            (join-text "(interruptible) is so of a session "
                                        "as it begins, and this one isn't")))]
                 [(and (not (lib.checked l)) (headed? form w-shared-memory))
                  (unless (and (= (form-length form) 2)
@@ -4012,7 +4012,7 @@
                               (<= (form-int-value (form-car (form-cdr form)))
                                   (i64 shared-pages)))
                    (fail-at path (form-line form)
-                            (string-of (str (short-form form))
+                            (join-text (short-form form)
                                        " is so of a session as it begins, "
                                        "and this one isn't")))]
                 [else (define-units! form units)]))

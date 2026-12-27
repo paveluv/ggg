@@ -170,8 +170,8 @@
             (one-of w w-call w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
     (let ([id (sym w)])
       (refuse id line
-              (string-of "S4000: reserved checked operation "
-                         (str (form-name (sure c-forms) id)))))))
+              (join-text "S4000: reserved checked operation "
+                         (form-name (sure c-forms) id))))))
 
 (func (checked-definition! [form (@? form)] [line i32])
   ;; Libraries cannot reach client globals or reenter the host.
@@ -274,9 +274,9 @@
            (when (and tail (headed? (first tail) w-effects))
              (when (and (= kind w-impl) (form-id? (first (second form))))
                (fail-at c-path line
-                 (string-of "S6003: invalid effects for "
-                            (str (form-name (sure c-forms)
-                                            (first (second form)))))))
+                 (join-text "S6003: invalid effects for "
+                            (form-name (sure c-forms)
+                                       (first (second form))))))
              (set! tail (rest tail)))
            (unless (and tail (headed? (first tail) w-any)) (return)))))]
     [(w-expose)
@@ -354,7 +354,7 @@
 
 (func (conflict [x (@? form)] [why (@ str)]) -> never
   (observing (see-rule "S6001") (see-rejected (i32 x)))
-  (oops (string-of "S6001: " (str why))))
+  (oops (join-text "S6001: " why)))
 
 (macro (owner? p) (= (evidence.rights p) 3))
 (macro (scoped? p)
@@ -1353,8 +1353,8 @@
       (set! (layout-def.weight l)
             (min 4 (+ (layout-def.weight l) 1 (layout-def.weight child))))))
   (when (and (= (layout-def.weight l) 4) (<= (layout-def.depth l) 128))
-    (let ([atom (name-atom (string-of "release'"
-                            (str (atom-str (sure c-atoms) (def.atom l)))))]
+    (let ([atom (name-atom (join-text "release'"
+                            (atom-str (sure c-atoms) (def.atom l))))]
           [p (sym (name-atom "p"))] [body (row (row (sym w-free!) p))])
       (set! (layout-def.helper l) atom)
       (lib-define! atom (fn-unary atom line p (record-place l 7) 0

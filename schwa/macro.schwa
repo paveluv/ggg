@@ -122,10 +122,10 @@
 (func (not-taken! [id (@? form)])
   (unless (form-id.joined (sure-is form-id id))
     (let ([name (form-name (sure c-forms) id)])
-      (oops (string-of "the macro " (str (macro-name (expn-of id)))
-                       " wrote " (str name)
+      (oops (join-text "the macro " (macro-name (expn-of id))
+                       " wrote " name
                        ", which is no word of its own: if it means its "
-                       "user's, its template begins (user " (str name) ")")))))
+                       "user's, its template begins (user " name ")")))))
 
 ;; Whether a template says that a word is its user's.
 (func (user-word? [e (@ expn)] [word (@? form)]) -> i32
@@ -305,8 +305,8 @@
 (var joining (@? (vec u8)) none)
 
 (func (took-many [e (@ expn)] [name (@? form)]) -> never
-  (oops (string-of "the macro " (str (macro-name e)) ": "
-                   (str (form-name (sure c-forms) name))
+  (oops (join-text "the macro " (macro-name e) ": "
+                   (form-name (sure c-forms) name)
                    " took many, and wants ... after it")))
 
 ;; Returns the variable that is named between a < at `i` of a text and
@@ -338,8 +338,8 @@
       [(kind-string) (text-str! (sure joining) (form-str x))]
       [(kind-int) (text-int! (sure joining) (form-int-value x))]
       [else
-       (oops (string-of "the macro " (str (macro-name e)) ": what "
-                        (str (form-name (sure c-forms) (bound.name b)))
+       (oops (join-text "the macro " (macro-name e) ": what "
+                        (form-name (sure c-forms) (bound.name b))
                         " took is no part of a name"))])))
 
 ;; Only names containing an opening angle can refer to parts.
@@ -501,12 +501,12 @@
     (let ([count (vec-count vars)]
           [own binds])
       (when (= count 0)
-        (oops (string-of "the macro " (str (macro-name e))
+        (oops (join-text "the macro " (macro-name e)
                          ": nothing before a ... took many")))
       (let ([n (took.count (bound.took (bound-at vars 0)))])
         (for (k 1 count)
           (unless (= (took.count (bound.took (bound-at vars k))) n)
-            (oops (string-of "the macro " (str (macro-name e))
+            (oops (join-text "the macro " (macro-name e)
                              ": the parts before a ... took different "
                              "numbers"))))
         ;; each variable again, as what it takes one at a time; the
@@ -569,7 +569,7 @@
                 (set! (expn.user e) words)
                 (while words
                   (unless (= (form-kind (form-car words)) kind-symbol)
-                    (oops (string-of "the macro " (str (macro-name e))
+                    (oops (join-text "the macro " (macro-name e)
                                      ": (user word ...) names words")))
                   (set! words (form-cdr words))))
               (set! template (form-cdr template)))
@@ -583,5 +583,5 @@
                               (form-symbol (sure c-forms) w-begin) forms
                               (form-line form))))))))
       (set! rules (form-cdr rules)))
-    (oops (string-of "the macro " (str (macro-name e))
+    (oops (join-text "the macro " (macro-name e)
                      " has no pattern that this fits"))))

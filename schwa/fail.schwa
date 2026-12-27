@@ -11,7 +11,32 @@
 (library (schwa fail)
   (layer 20)
   (import (ggg base))
-  (export mistake fail fail-at mistake-text))
+  (export mistake fail fail-at mistake-text join-text))
+
+;; Most compiler messages consist of just a few strings. Evaluate them
+;; as arguments and share the frame writer. Keep string-of itself for
+;; mixed strings and numbers, and leave client code unchanged.
+(macro (writer name part ...)
+  (func (name [part (@ str)] ...) -> (@ str)
+    (string-of (str part) ...)))
+
+(writer join2 a b)
+(writer join3 a b c)
+(writer join4 a b c d)
+(writer join5 a b c d e)
+(writer join6 a b c d e f)
+(writer join7 a b c d e f g)
+(writer join8 a b c d e f g h)
+
+(macro join-text
+  [(join-text a b) (join2 a b)]
+  [(join-text a b c) (join3 a b c)]
+  [(join-text a b c d) (join4 a b c d)]
+  [(join-text a b c d e) (join5 a b c d e)]
+  [(join-text a b c d e f) (join6 a b c d e f)]
+  [(join-text a b c d e f g) (join7 a b c d e f g)]
+  [(join-text a b c d e f g h) (join8 a b c d e f g h)]
+  [(join-text part ...) (string-of (str part) ...)])
 
 ;; What is wrong, as a string; and the file and the line it is in, or
 ;; none and 0 where it is in no file.

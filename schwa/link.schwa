@@ -137,7 +137,7 @@
        (reach-type! (fn.result d))
        (when (fn.empty d)
          (fail
-          (string-of "the hook " (str (atom-str (sure c-atoms) (def.atom d)))
+          (join-text "the hook " (atom-str (sure c-atoms) (def.atom d))
                      " is not filled")))
        ;; what the host gives has no code to expand
        (unless (fn.module d)
@@ -1914,7 +1914,7 @@
       [(def.home d)
        (values (sure (def.home d)) (atom-str (sure c-atoms) (def.atom d)))]
       [else
-       (fail (string-of (str (atom-str (sure c-atoms) (def.atom d)))
+       (fail (join-text (atom-str (sure c-atoms) (def.atom d))
                         " is in no piece that this one can take it from"))])))
 
 ;; Adds to a module what it takes of the host or of another piece, and

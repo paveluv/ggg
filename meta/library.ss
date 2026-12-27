@@ -242,7 +242,8 @@
         ;; whether it is a file's, with no prefix: what the file has goes
         ;; before it
         (define by-file?
-          (and (not prefix) (hashtable-ref *own-names* lib #f) #t))
+          (and (not prefix) (not (lib-checked? lib))
+               (hashtable-ref *own-names* lib #f) #t))
         (define (wanted? n)
           (case kind
             [(only) (memq n listed)]

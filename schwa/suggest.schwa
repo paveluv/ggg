@@ -399,7 +399,7 @@
   -> (@ str)
   (for (k 0 count 2)
     (when (str=? (^ (+ words k)) name)
-      (return (string-of ": schwa has " (str (^ (+ words (+ k 1))))))))
+      (return (join-text ": schwa has " (^ (+ words (+ k 1)))))))
   "")
 
 ;; What is in a string from a byte of it on, up to another.
@@ -460,7 +460,7 @@
           ""))))
 
 (func (saying [before (@ str)] [name i32] [after (@ str)]) -> (@ str)
-  (string-of (str before) (str (atom-str (sure c-atoms) name)) (str after)))
+  (join-text before (atom-str (sure c-atoms) name) after))
 
 ;; What an import, as it was said, brings of a name, or 0.
 (func (brought [spec (@ form)] [from (@ lib)] [atom i32]) -> i32
@@ -553,7 +553,7 @@
     (when (one-of found 1 2)
       (set! near (saying ": the nearest name is " first ""))
       (when (= found 2)
-        (set! near (string-of (str near) (str (saying " or " other ""))))))
+        (set! near (join-text near (saying " or " other "")))))
     (when (and known (bit-and wanted wants-word) (str=? name "str")
                (= (str-len near) 0))
       (return (string-of ": (str x) is a part of a string-of, and a string "

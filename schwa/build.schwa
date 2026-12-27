@@ -101,11 +101,11 @@
           (set! (^ (+ ids at)) (form-ident (sure c-forms) (form-atom name) 0))
           (inc! at)
           (set! (^ (+ ts at)) t-i32)
-          (let ([s (string-of (str (form-name (sure c-forms) name)) ".count")]
+          (let ([s (join-text (form-name (sure c-forms) name) ".count")]
                 [id (name-atom s)] [j 0])
             (while (< j params)
               (if (= (form-atom (^ (+ names j))) id)
-                  (begin (set! s (string-of (str s) "_"))
+                  (begin (set! s (join-text s "_"))
                          (set! id (name-atom s))
                          (set! j 0))
                   (inc! j)))
@@ -125,7 +125,7 @@
     (unless (and (= (form-kind head) kind-pair) (form-list? head)
                  (= (form-kind (form-car head)) kind-symbol))
       (fail-at c-path line
-               (string-of (str (short-form form))
+               (join-text (short-form form)
                           " has no (name [parameter type] ...)")))
     (let ([params (- (form-length head) 1)]
           [(names types) (fn-params params)]
@@ -137,16 +137,16 @@
           (unless (and (= (form-kind one) kind-pair) (= (form-length one) 2)
                        (= (form-kind (form-car one)) kind-symbol))
             (fail-at c-path line
-                     (string-of "a parameter is [name type], not "
-                                (str (short-form one)))))
+                     (join-text "a parameter is [name type], not "
+                                (short-form one))))
           ;; a name is one parameter's: of two, which would it be
           (for (k 0 i)
             (when (= (i32.load ((@ i32) (+ names (shl k 2))))
                      (i32 (form-car one)))
               (fail-at c-path line
-                       (string-of "two parameters are named "
-                                  (str (form-name (sure c-forms)
-                                                  (form-car one)))))))
+                       (join-text "two parameters are named "
+                                  (form-name (sure c-forms)
+                                             (form-car one))))))
           (i32.store ((@ i32) (+ names (shl i 2))) (i32 (form-car one)))
           (let ([x (form-car (form-cdr one))]
                 [safe (lib.checked (sure c-lib))]
@@ -215,8 +215,8 @@
                 (set! in 1)))
             (unless in
               (fail-at c-path line
-                       (string-of (str (form-name (sure c-forms) name)) ": "
-                                  (str (atom-str (sure c-atoms) a))
+                       (join-text (form-name (sure c-forms) name) ": "
+                                  (atom-str (sure c-atoms) a)
                                   " is in no parameter's type, and so "
                                   "nothing that the function is given "
                                   "says what it is")))))
@@ -246,22 +246,22 @@
             [p (form-cdr first)])
         (unless (and (form-list? first) (> count 0))
           (fail-at c-path line
-                   (string-of "it is (any T ...), first in a function's "
+                   (join-text "it is (any T ...), first in a function's "
                               "body: the types that it is written for any "
                               "of")))
         (set! (any-row.count ((@ any-row) names)) count)
         (for (i 0 count)
           (unless (= (form-kind (form-car p)) kind-symbol)
             (fail-at c-path line
-                     (string-of "it is (any T ...), first in a function's "
+                     (join-text "it is (any T ...), first in a function's "
                                 "body: the types that it is written for "
                                 "any of")))
           (for (k 0 i)
             (when (= (i32.load ((@ i32) (+ names 4 (shl k 2))))
                      (form-atom (form-car p)))
               (fail-at c-path line
-                       (string-of "any names "
-                                  (str (form-name (sure c-forms) (form-car p)))
+                       (join-text "any names "
+                                  (form-name (sure c-forms) (form-car p))
                                   " twice"))))
           (i32.store ((@ i32) (+ names 4 (shl i 2))) (form-atom (form-car p)))
           (set! p (form-cdr p)))
@@ -281,26 +281,26 @@
       (and (is? fn old) (fn.hooked (sure-is fn old)))
       (let ([help (meant name wants-hook none)])
         (fail-at c-path line
-                 (string-of (str (form-name (sure c-forms) name))
+                 (join-text (form-name (sure c-forms) name)
                             " is not a hook"
-                            (str (if (or old (str-len help)) help
-                                     ": nothing declares it"))))))
+                            (if (or old (str-len help)) help
+                                ": nothing declares it")))))
     (unless (and (= params (fn.params (sure-is fn old)))
                  (same-types? ((@ i32) types)
                               ((@ i32) (fn.param-types (sure-is fn old)))
                               params)
                  (= result (fn.result (sure-is fn old))))
       (fail-at c-path line
-               (string-of (str (form-name (sure c-forms) name))
+               (join-text (form-name (sure c-forms) name)
                           " doesn't have its hook's signature")))
     (when (and (lib.uninterruptible (sure (fn.lib (sure-is fn old))))
                (not (lib.uninterruptible (sure c-lib))))
       (fail-at c-path line
-               (string-of (str (form-name (sure c-forms) name))
+               (join-text (form-name (sure c-forms) name)
                           " is a hook of "
-                          (str (lib-label (fn.lib (sure-is fn old))))
+                          (lib-label (fn.lib (sure-is fn old)))
                           ", which is uninterruptible, and "
-                          (str (lib-label c-lib)) " isn't")))
+                          (lib-label c-lib) " isn't")))
     (use! (i32 old))
     ;; Check the default too, even if impl replaces it before any
     ;; call. An earlier session transaction already checked its body.
@@ -331,10 +331,10 @@
        (when (and (= (fn.hook (sure-is fn old)) 0)
                   (= (lib-session (fn.body-lib (sure-is fn old))) none))
          (fail-at c-path line
-                  (string-of "the hook " (str (form-name (sure c-forms) name))
+                  (join-text "the hook " (form-name (sure c-forms) name)
                              " has its body already, from "
-                             (str (lib-label
-                                   (fn.body-lib (sure-is fn old)))))))
+                             (lib-label
+                              (fn.body-lib (sure-is fn old))))))
        (let ([f (fn-new atom line params names types result (i32 rest))])
          (set! (fn.hooked f) 1)
          (set! (fn.slot f) (fn-slot! (sure-is fn old)))
@@ -345,9 +345,9 @@
          (implementing! 0))]
       [(= (fn.hook (sure-is fn old)) 0)
        (fail-at c-path line
-                (string-of "the hook " (str (form-name (sure c-forms) name))
+                (join-text "the hook " (form-name (sure c-forms) name)
                            " has its body already, from "
-                           (str (lib-label (fn.body-lib (sure-is fn old))))))]
+                           (lib-label (fn.body-lib (sure-is fn old)))))]
       [else
        (set! (fn.param-names (sure-is fn old)) names)
        (set! (fn.body (sure-is fn old)) (i32 rest))
@@ -427,7 +427,7 @@
                 (and (= (form-cdr rest) none)
                      (= (form-kind (form-car rest)) kind-string)))
       (fail-at c-path line
-               (string-of "a shader-func has no body: after what it "
+               (join-text "a shader-func has no body: after what it "
                           "returns is the GPU's name for it, or nothing")))
     (let ([f (fn-new (form-atom name) line params names types result 0)])
       (set! (fn.gpu f) 1)
@@ -487,7 +487,7 @@
       (when rest (fail-at c-path line shape))
       (when (and (!= kept kept-bound) (= count -1))
         (fail-at c-path line
-                 (string-of "a memory that is kept so says how many it "
+                 (join-text "a memory that is kept so says how many it "
                             "holds: (shader-memory eight i32 8 own)")))
       (let ([atom (form-atom (form-car (form-cdr form)))]
             [m (memory-new (form-atom (form-car (form-cdr form))) line 0 1 1)])
@@ -511,7 +511,7 @@
                      "a memory that is kept so is 1 to 16384 words"))
           (when (and named (!= kept kept-uniform))
             (fail-at c-path line
-                     (string-of "a memory that no host binds has no name "
+                     (join-text "a memory that no host binds has no name "
                                 "of a host's"))))
         (set! (memdef.kept m) kept)
         (set! (memdef.words m) (if (= kept kept-bound) 0 words))
@@ -702,7 +702,7 @@
             [(w-group)
              (unless (and (= count 2) (one-of (form-length one) 3 4))
                (fail-at c-path line
-                        (string-of "(group across down) is of a shader that "
+                        (join-text "(group across down) is of a shader that "
                                    "computes")))
              (set! across (i32 (whole-now (form-car (form-cdr one))
                                           "a group's cells across" line)))
@@ -724,7 +724,7 @@
                           (>= (form-int-value (form-car (form-cdr one))) 1)
                           (<= (form-int-value (form-car (form-cdr one))) 8))
                (fail-at c-path line
-                        (string-of "it is (clips n), of a shader that "
+                        (join-text "it is (clips n), of a shader that "
                                    "draws, n from 1 to 8")))]
             [(w-dual)
              (unless (and (= count 3) (= (form-length one) 1))
@@ -733,8 +733,8 @@
             [(w-flat w-either w-linear w-centroid w-sample)
              (unless (= count 3)
                (fail-at c-path line
-                        (string-of
-                         "(" (str (form-name (sure c-forms) (form-car one)))
+                        (join-text
+                         "(" (form-name (sure c-forms) (form-car one))
                                    " name ...) is of a shader that draws")))
              (let ([n (form-cdr one)])
                (while n
@@ -747,8 +747,8 @@
             [else
              (unless (= count 3)
                (fail-at c-path line
-                        (string-of
-                         "(" (str (form-name (sure c-forms) (form-car one)))
+                        (join-text
+                         "(" (form-name (sure c-forms) (form-car one))
                                    " ...) is of a shader that draws")))
              (let ([n (form-cdr one)])
                (while n
@@ -798,9 +798,9 @@
         (when (shader-seen? k)
           (unless (and (is? fn f)
                        (or (= second 0) (is? fn g)))
-            (fail (string-of "shader " (str (atom-str (sure c-atoms) name))
+            (fail (join-text "shader " (atom-str (sure c-atoms) name)
                              ": what it names are to be functions of "
-                             (str (lib-label lib)))))
+                             (lib-label lib))))
           (let ([(options across down deep) (shader-more k)])
             (shade-into! (sure target) (i32 all) k
                          (atom-str (sure c-atoms) name)
@@ -832,7 +832,7 @@
       (and (is? fn d) (= (fn.params (sure-is fn d)) 0)
            (= (fn.result (sure-is fn d)) 0))
       (fail-at c-path line
-               (string-of "a start is a function that takes nothing and "
+               (join-text "a start is a function that takes nothing and "
                           "returns nothing")))
     (when start-fn
       (fail-at c-path line "the module has a start already"))
@@ -1043,7 +1043,7 @@
         (lib-define! atom (aside-new atom line bytes size) line))
       (catch (later)
         (fail-at c-path line
-                 (string-of "data kept aside is in no memory, and can't "
+                 (join-text "data kept aside is in no memory, and can't "
                             "hold an address in it"))))))
 
 ;; Reads what a memory says after its name, `rest`: i64 if its addresses
@@ -1283,8 +1283,8 @@
           [k (konst-new atom line konst-ready)])
       (when (= text none)
         (fail-at c-path line
-                 (string-of "there is no file "
-                            (str (text->str c-who path)))))
+                 (join-text "there is no file "
+                            (text->str c-who path))))
       (set! (konst.what k) what-string)
       (set! (konst.value k) (i64 (i32 text)))
       (lib-define! atom k line))))
@@ -1386,7 +1386,7 @@
       [(and (ref-type? type) (= init none))
        (when (nonnull? type)
          (fail-at c-path line
-                  (string-of (str (atom-str (sure c-atoms) atom))
+                  (join-text (atom-str (sure c-atoms) atom)
                              " is a global, which begins as none unless "
                              "it says its first value, and its type can't "
                              "be none")))]
@@ -1394,7 +1394,7 @@
        (set! (gvar.made g) (i32 (made-init (form-car init) type)))
        (unless (gvar.made g)
          (fail-at c-path line
-                  (string-of (str (atom-str (sure c-atoms) atom))
+                  (join-text (atom-str (sure c-atoms) atom)
                              " is a reference: it begins as none, or as "
                              "what ref.func, struct.new, array.new or "
                              "ref.i31 makes of constants")))]
@@ -1406,7 +1406,7 @@
                                (atom-str (sure c-atoms) atom))))
        (unless (gvar.made g)
          (fail-at c-path line
-                  (string-of (str (atom-str (sure c-atoms) atom))
+                  (join-text (atom-str (sure c-atoms) atom)
                              " is a vector, whose first value is written "
                              "out")))]
       ;; a number that is known as the module is built, or failing that
@@ -1448,7 +1448,7 @@
     (return (const-whole form who))
     (catch (later)
       (fail-at c-path line
-               (string-of (str who)
+               (join-text who
                           " can't wait for memory to be placed")))))
 
 ;; (consts from name ...) names whole numbers in a row, from `from` up.
@@ -1479,7 +1479,7 @@
       (set! n (const-node (form-car (form-cdr form))))
       (catch (later)
         (fail-at c-path line
-                 (string-of "what static-assert tests can't wait for "
+                 (join-text "what static-assert tests can't wait for "
                             "memory to be placed"))))
     (when (and (lit? (sure n)) (if (node.whole (sure n))
                                    (= (node.value (sure n)) 0)
@@ -1495,7 +1495,7 @@
 (func (extent [what (@ str)] [each i32] [n i64] [line i32]) -> i32
   (when (<= each 0)
     (fail-at c-path line
-             (string-of (str what) " needs a positive element size")))
+             (join-text what " needs a positive element size")))
   (when (>u n (i64 (/u #x7fffffff each)))
     (let ([why (text-of c-who)])
       (text-str! why what)
@@ -1532,8 +1532,8 @@
                  [why (@ str)] [name (@? str)]) -> never
   (observing (see-rule "S5001") (see-rejected (i32 site)) (see-row (i32 l)))
   (fail-at c-path line
-           (string-of "S5001: " (str (atom-str (sure c-atoms) (def.atom l)))
-                      ": " (str why) (str (some-or name "")))))
+           (join-text "S5001: " (atom-str (sure c-atoms) (def.atom l))
+                      ": " why (some-or name ""))))
 
 ;; A static reference names a nonempty allocation of the exact type.
 (func (plan-value! [p (@ initializer)] [f (@ field)] [x (@? form)]) -> i32
@@ -1791,7 +1791,7 @@
       (set! p (form-cdr p)))
     (unless fine
       (fail-at c-path line
-               (string-of "a layout's head is its name, or (name T ...) of "
+               (join-text "a layout's head is its name, or (name T ...) of "
                           "one that takes types")))
     (set! (any-row.count ((@ any-row) names)) count)
     (set! p (form-cdr head))
@@ -1800,8 +1800,8 @@
         (when (= (i32.load ((@ i32) (+ names 4 (shl k 2))))
                  (form-atom (form-car p)))
           (fail-at c-path line
-                   (string-of "a layout's head names "
-                              (str (form-name (sure c-forms) (form-car p)))
+                   (join-text "a layout's head names "
+                              (form-name (sure c-forms) (form-car p))
                               " twice"))))
       (i32.store ((@ i32) (+ names 4 (shl i 2))) (form-atom (form-car p)))
       (set! p (form-cdr p)))
@@ -1995,7 +1995,7 @@
                      (not (layout-promised? (sure-is layout-def b)))
                      (= (layout-def.takes (sure-is layout-def b)) 0))
           (fail-at c-path line
-                   (string-of (str (short-form says))
+                   (join-text (short-form says)
                               " is not (sub layout)")))
         (when (packaged? (sure-is layout-def b))
           (when (or promised
@@ -2018,10 +2018,10 @@
                    (not (kind-again? (sure-is layout-def b)
                                      (form-atom name))))
           (fail-at c-path line
-                   (string-of
-                    (str (atom-str (sure c-atoms) (def.atom (sure b))))
+                   (join-text
+                    (atom-str (sure c-atoms) (def.atom (sure b)))
                               " is one of the layouts that its sum-layout "
-                              "says, and " (str (form-name (sure c-forms) name))
+                              "says, and " (form-name (sure c-forms) name)
                               " is none of them")))
         (use! (i32 b))
         (set! (layout-def.needs (sure l))
@@ -2111,10 +2111,10 @@
                       (layout-promised?
                        (sure ((@? layout-def) (nth-layout t)))))
                  (fail-at c-path line
-                          (string-of (str (atom-str (sure c-atoms)
-                                                    (def.atom
-                                                     (sure ((@? layout-def)
-                                                            (nth-layout t))))))
+                          (join-text (atom-str (sure c-atoms)
+                                               (def.atom
+                                                (sure ((@? layout-def)
+                                                       (nth-layout t)))))
                                      " is not defined yet, and a field of "
                                      "several needs its size")))
                (set! at (* to (/u (+ at (- to 1)) to)))
@@ -2176,10 +2176,10 @@
              (when (and (= (form-kind type) kind-symbol)
                         (any-named? (form-atom type)))
                (fail-at c-path line
-                        (string-of (str (form-name (sure c-forms) type))
+                        (join-text (form-name (sure c-forms) type)
                                    " is a type of the layout's head, and a "
                                    "field holds a place of one: (@ "
-                                   (str (form-name (sure c-forms) type)) ")")))
+                                   (form-name (sure c-forms) type) ")")))
              (let ([t (if (lib.checked (sure c-lib)) (type-of-name type) 0)]
                    [(end size) (word-field! (sure l) who type t at line)])
                (set! at end)
@@ -2188,9 +2188,9 @@
           ;; record in a record is then at an offset that a load says
           (when (>u at #x7fffffff)
             (fail-at c-path line
-                     (string-of "a record is no bigger than memory has "
+                     (join-text "a record is no bigger than memory has "
                                 "room for, and this one is bigger at "
-                                (str (atom-str (sure c-atoms) who)))))))
+                                (atom-str (sure c-atoms) who))))))
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
     (any-names! none)
@@ -2316,12 +2316,12 @@
             (while-some (at sub (layout-def.next-sub at))
               (when (and (still? at) (!= (layout-def.family at) family))
                 (fail-at c-path (layout-def.line at)
-                         (string-of
-                          (str (atom-str (sure c-atoms)
-                                         (layout-def.atom family)))
+                         (join-text
+                          (atom-str (sure c-atoms)
+                                    (layout-def.atom family))
                           " is one of the layouts that its sum-layout says, "
                           "and "
-                          (str (atom-str (sure c-atoms) (layout-def.atom at)))
+                          (atom-str (sure c-atoms) (layout-def.atom at))
                           " is none of them")))))))
       (set! i (map-next defs (+ i 1))))))
 
@@ -2396,7 +2396,7 @@
         (set! k (form-cdr k))))
     (unless shaped
       (fail-at c-path line
-               (string-of "it is (sum-layout (family name) expression "
+               (join-text "it is (sum-layout (family name) expression "
                           "[number kind] ...)")))
     (let ([says (form-car head)]
           [said (form-name (sure c-forms) (form-car head))]
@@ -2409,26 +2409,26 @@
       (unless (and (is? layout-def family)
                    (not (layout-promised? (sure-is layout-def family)))
                    (= (layout-def.takes (sure-is layout-def family)) 0))
-        (fail-at c-path line (string-of (str said) " is not a layout")))
+        (fail-at c-path line (join-text said " is not a layout")))
       (unless (= (def.lib (sure family)) (sure c-lib))
         (fail-at c-path line
-                 (string-of (str said) " is a layout of "
-                            (str (lib-label (def.lib (sure family))))
+                 (join-text said " is a layout of "
+                            (lib-label (def.lib (sure family)))
                             ", and what it is one of is said there")))
       (when c-session-defs
         (use! (i32 family))
         (set! was (sum-parted! (sure-is layout-def family))))
       (when (layout-def.sum (sure-is layout-def family))
         (fail-at c-path line
-                 (string-of (str said) " has a sum-layout already")))
+                 (join-text said " has a sum-layout already")))
       (when (layout-def.family (sure-is layout-def family))
         (fail-at c-path line
-                 (string-of (str said) " is one of "
-                            (str (atom-str (sure c-atoms)
-                                           (def.atom
-                                            (sure
-                                             (layout-def.family
-                                              (sure-is layout-def family))))))
+                 (join-text said " is one of "
+                            (atom-str (sure c-atoms)
+                                      (def.atom
+                                       (sure
+                                        (layout-def.family
+                                         (sure-is layout-def family)))))
                             "'s layouts, and no family of its own")))
       (seal! s (sure-is layout-def family) (form-car rest) line)
       (let ([k (form-cdr rest)])
@@ -2447,25 +2447,25 @@
                          (not (layout-promised? (sure-is layout-def kind)))
                          (= (layout-def.takes (sure-is layout-def kind)) 0))
               (fail-at c-path line
-                       (string-of (str named) " is not a layout")))
+                       (join-text named " is not a layout")))
             (use! (i32 kind))
             (when (= kind family)
               (fail-at c-path line
-                       (string-of (str said) " is the family, and none of "
+                       (join-text said " is the family, and none of "
                                   "its own kinds")))
             (when (layout-def.family (sure-is layout-def kind))
               (fail-at c-path line
-                       (string-of (str named) " is one of "
-                                  (str (atom-str
-                                        (sure c-atoms)
-                                        (def.atom
-                                         (sure (layout-def.family
-                                                (sure-is layout-def kind))))))
+                       (join-text named " is one of "
+                                  (atom-str
+                                   (sure c-atoms)
+                                   (def.atom
+                                    (sure (layout-def.family
+                                           (sure-is layout-def kind)))))
                                   "'s layouts already: a layout is of one "
                                   "sum-layout")))
             (when (layout-def.sum (sure-is layout-def kind))
               (fail-at c-path line
-                       (string-of (str named) " is a family, and no kind "
+                       (join-text named " is a family, and no kind "
                                   "of another")))
             (when-some (tag (sum-def.tag s))
               (check-kind! (sure-is layout-def kind) (sure family)
@@ -2491,11 +2491,11 @@
             (when (= (sum-kind.kind (vec-at kinds i))
                      (sum-kind.kind (vec-at kinds j)))
               (fail-at c-path line
-                       (string-of "sum-layout: "
-                                  (str (atom-str
-                                        (sure c-atoms)
-                                        (def.atom
-                                         (sum-kind.kind (vec-at kinds i)))))
+                       (join-text "sum-layout: "
+                                  (atom-str
+                                   (sure c-atoms)
+                                   (def.atom
+                                    (sum-kind.kind (vec-at kinds i))))
                                   " is there twice")))))
         (for (i 0 (vec-count all))
           (for (j (+ i 1) (vec-count all))
@@ -2523,16 +2523,16 @@
               (unless (or found (not (still? at))) (set! lacks sub))))
           (when-some (lacks lacks)
             (fail-at c-path line
-                     (string-of
-                      (str (atom-str (sure c-atoms) (def.atom lacks)))
-                                " begins as " (str said)
+                     (join-text
+                      (atom-str (sure c-atoms) (def.atom lacks))
+                                " begins as " said
                                 " does, and is none of the kinds said"))))
         (unless (sum-def.tag s)
           ;; the function that tells: the expression, of a place of the
           ;; family, written out wherever it is asked:
           ;;   (func inline (family:kind [name (@ family)]) -> i32
           ;;     expression)
-          (let ([teller (name-atom (string-of (str said) ":kind"))]
+          (let ([teller (name-atom (join-text said ":kind"))]
                 [of (form-cons (sure c-forms) (form-symbol (sure c-forms) w-@)
                                (form-cons (sure c-forms) says none line) line)]
                 [param (form-cons (sure c-forms) (form-car (form-cdr head))
@@ -2574,7 +2574,7 @@
         ;; Its private name cannot occur in source. The value tracks the
         ;; same interface version that invalidates dependent matches.
         (when (and c-session-defs (sum-def.tag s))
-          (let ([id (name-atom (string-of "(sealed " (str said) ")"))]
+          (let ([id (name-atom (join-text "(sealed " said ")"))]
                 [k (konst-new id line konst-ready)])
             (set! (konst.value k) (i64 (def.changed (sure family))))
             (lib-define! id k line)))))))
@@ -2655,23 +2655,23 @@
       (let ([given (form-car (form-cdr (form-cdr form)))]
             [help (meant given wants-given none)])
         (fail-at c-path line
-                 (string-of "the export \"" (str name) "\" names "
-                            (str (atom-str (sure c-atoms) (form-atom given)))
+                 (join-text "the export \"" name "\" names "
+                            (atom-str (sure c-atoms) (form-atom given))
                             ", which is not defined here"
-                            (str (if (str-len help) help
-                                     (str+ ": is the library that defines "
-                                           "it imported?")))))))
+                            (if (str-len help) help
+                                (str+ ": is the library that defines "
+                                      "it imported?"))))))
     (unless
       (one-of (def.kind (sure d)) def-fn def-global def-tag def-table
               def-memory)
       (fail-at c-path line
-               (string-of "the export \"" (str name) "\" names nothing "
+               (join-text "the export \"" name "\" names nothing "
                           "that the host can be given: a function, a "
                           "global, a table, a memory or a tag")))
     (when (and (= (def.kind (sure d)) def-fn) (fn.anys (sure-is fn d)))
       (fail-at c-path line
-               (string-of
-                (str (atom-str (sure c-atoms) (fn.atom (sure-is fn d))))
+               (join-text
+                (atom-str (sure c-atoms) (fn.atom (sure-is fn d)))
                           " is written for any type, and the host is not "
                           "given it: a function of one type calls it")))
     ;; a session's pieces give the host all that they have
@@ -2687,12 +2687,12 @@
 (func (exposed-once! [name (@ str)] [line i32])
   (when (str=? name "memory")
     (fail-at c-path line
-             (string-of "\"memory\" is the module's own memory, and "
+             (join-text "\"memory\" is the module's own memory, and "
                         "nothing else is exposed by that name")))
   (for (i 0 (vec-count (sure c-exports)))
     (when (str=? (export-entry.name (vec-at (sure c-exports) i)) name)
       (fail-at c-path line
-               (string-of "\"" (str name) "\" is exposed twice")))))
+               (join-text "\"" name "\" is exposed twice")))))
 
 ;; (macro (name part ...) template ...) defines a macro of one rule,
 ;; and (macro name [(name part ...) template ...] ...) one of several,
@@ -2727,7 +2727,7 @@
 (func (define-rules! [atom i32] [rules (@? form)] [line i32])
   (when (defining-word? atom)
     (fail-at c-path line
-             (string-of (str (atom-str (sure c-atoms) atom))
+             (join-text (atom-str (sure c-atoms) atom)
                         " is a word that defines, and no macro can have "
                         "its name")))
   ;; a name is one part of a pattern: of two, which would a template
@@ -2740,9 +2740,9 @@
           (for (k 0 i)
             (when (= (vec-i32 vars k) (vec-i32 vars i))
               (fail-at c-path line
-                       (string-of "a macro's pattern names "
-                                  (str (form-name (sure c-forms)
-                                                  ((@? form) (vec-i32 vars i))))
+                       (join-text "a macro's pattern names "
+                                  (form-name (sure c-forms)
+                                             ((@? form) (vec-i32 vars i)))
                                   " twice"))))))
       (set! r (form-cdr r))))
   (lib-define! atom (macro-new atom line rules) line))
@@ -2806,7 +2806,7 @@
     [(w-host-func) (define-host-func! form line)]
     [(w-inline)
      (fail-at c-path line
-              (string-of "a function is defined inline with (func inline "
+              (join-text "a function is defined inline with (func inline "
                          "(name ...) ...)"))]
     [(w-impl) (define-impl! form line)]
     [(w-tag) (define-tag! form line)]
@@ -2848,8 +2848,8 @@
            (oops (string-of (str (short-form form)) " is not a definition"
                             (str (outside-said)))))
          (fail-at c-path line
-             (string-of (str (short-form form)) " is not a definition"
-                        (str (meant (form-car form) wants-definition none)))))
+             (join-text (short-form form) " is not a definition"
+                        (meant (form-car form) wants-definition none))))
        (macro-in! (sure m))
        (let ([depth (form-in! (i32 form))]
              [was written-by-macro]
@@ -3049,15 +3049,15 @@
                   "a module's top file has no layer: it is above them all"))
        (when exports
          (fail-at c-path line
-                  (string-of "a module's top file exports nothing: no "
+                  (join-text "a module's top file exports nothing: no "
                              "library imports it, and what the host is "
                              "given, expose gives")))]
       [(and (lib.checked l) (= said 0)) (set! (lib.layer l) 0)]
       [(= said 0)
        (fail-at c-path line
-                (string-of "a library says its layer, (layer n): what has "
+                (join-text "a library says its layer, (layer n): what has "
                            "none is a module's top file, (module "
-                           (str (lib-label l)) " ...)"))])))
+                           (lib-label l) " ...)"))])))
 
 ;; Adds to a vector the names that a listed name stands for among the
 ;; definitions in a table. Only unchecked layouts include fields.
@@ -3071,8 +3071,8 @@
       (when (and (form-id? name) (refused? (form-atom name)))
         (return))
       (fail-at c-path line
-               (string-of (str (lib-label from)) " doesn't export "
-                          (str (form-said name)))))
+               (join-text (lib-label from) " doesn't export "
+                          (form-said name))))
     (vec-push-i32! listed (form-atom name))
     (when (lib.checked (sure from)) (return))
     (when (one-of (def.kind (sure d)) def-layout def-struct)
@@ -3179,10 +3179,10 @@
       [(and old (!= old d) (not (and (lent? (sure l) atom (sure old))
                                      (unlend! (sure l) (sure old)))))
        (fail-at c-path line
-                (string-of (str (atom-str (sure c-atoms) atom))
+                (join-text (atom-str (sure c-atoms) atom)
                            " comes from both "
-                           (str (lib-label (def.lib (sure old)))) " and "
-                           (str (lib-label (def.lib (sure d))))))]
+                           (lib-label (def.lib (sure old))) " and "
+                           (lib-label (def.lib (sure d)))))]
       [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
 
 ;; The name that an import gives a library's name: with the import's
@@ -3191,7 +3191,7 @@
   (if-some (p prefix)
     (then
      (let ([mark (frame-mark)]
-           [s (string-of (str p) (str (atom-str (sure c-atoms) atom)))]
+           [s (join-text p (atom-str (sure c-atoms) atom))]
            [named (atom! (sure c-atoms) (str-span s))])
        (frame-back! mark)
        named))
@@ -3342,10 +3342,10 @@
         (set! names (form-cdr names)))
       (unless (layer-may-import? (lib.layer l) (lib.layer from))
         (fail-at c-path line
-                 (string-of (str (lib-label l)) ", of "
-                            (str (layer-label (lib.layer l)))
-                            ", may not import " (str (lib-label from))
-                            ", of " (str (layer-label (lib.layer from))))))
+                 (join-text (lib-label l) ", of "
+                            (layer-label (lib.layer l))
+                            ", may not import " (lib-label from)
+                            ", of " (layer-label (lib.layer from)))))
       (when (and (= kind w-internals)
                  (not (str=? (form-name (sure c-forms)
                                         (form-car ((@? form) (lib.name l))))
@@ -3396,10 +3396,10 @@
       (when (and (form-id? name) (refused? (form-atom name)))
         (return))
       (fail-at c-path line
-               (string-of (str (lib-label l)) " exports "
-                          (str (form-said name))
+               (join-text (lib-label l) " exports "
+                          (form-said name)
                           ", which it neither defines nor imports"
-                          (str (meant name wants-any none)))))
+                          (meant name wants-any none))))
     (when (lib.checked l)
       (unless (and (or (is? fn d) (is? layout-def d))
                    (lib.checked (sure (def.lib (sure d)))))
@@ -3465,7 +3465,7 @@
                  (one-of (form-atom (form-car header)) w-library w-module)
                  (= (form-kind (form-cdr header)) kind-pair))
       (fail-at path line
-               (string-of "the file doesn't begin (library name ...), nor "
+               (join-text "the file doesn't begin (library name ...), nor "
                           "(module name ...)")))
     (let ([name (form-car (form-cdr header))]
           [clauses (form-cdr (form-cdr header))]
@@ -3556,13 +3556,13 @@
   (let ([named (library-path name)])
     (unless named
       (fail-at c-path line
-               (string-of (str (form-said name)) " names no library")))
+               (join-text (form-said name) " names no library")))
     (for (k -1 (folder-count))
       (let ([path (in-folder k (sure named))])
         (when-some (l (open-of (lib-session c-lib) path 1))
           (unless (lib.ready l)
             (fail-at c-path line
-                     (string-of (str (form-said name))
+                     (join-text (form-said name)
                                 " is imported while it loads: the imports "
                                 "go in a circle")))
           (return l))
@@ -3571,7 +3571,7 @@
             (when (and (str=? (lib.path l) path) (= (lib.owner l) none))
               (unless (lib.ready l)
                 (fail-at c-path line
-                         (string-of (str (form-said name))
+                         (join-text (form-said name)
                                     " is imported while "
                                     "it loads: the imports go in a circle")))
               (return l))))
@@ -3587,7 +3587,7 @@
   (let ([named (library-path name)])
     (unless named
       (fail-at c-path line
-               (string-of (str (form-said name)) " names no library")))
+               (join-text (form-said name) " names no library")))
     (for (k -1 (folder-count))
       (let ([path (in-folder k (sure named))])
         (when-some (source (file-string c-who path))
@@ -3820,7 +3820,7 @@
 (func (file-loaded! [who (@? arena)] [path (@ str)]) -> (@ lib)
   (let ([source (file-string who path)])
     (when (= source none)
-      (fail (string-of (str path) " can't be read")))
+      (fail (join-text path " can't be read")))
     (compiler-begin! who)
     (load-source! path (sure source))))
 
@@ -3976,8 +3976,8 @@
             [(and (or (headed? form w-interruptible)
                       (headed? form w-shared-memory))
                   above)
-             (fail (string-of "a session below another is as the first is: "
-                              (str (short-form form))
+             (fail (join-text "a session below another is as the first is: "
+                              (short-form form)
                               " is said of the first"))]
             [(headed? form w-interruptible) (define-interruptible! form 0)]
             [(headed? form w-shared-memory) (define-shared-memory! form 0)]

@@ -1945,7 +1945,7 @@
                     (if (str=? field "frexp") (ints (count-of at)) (ty at)))
          (g1 of-floats (list-type 0 2 of) a))]
       [(= how 0)
-       (oops (string-of "the writer of SPIR-V has no " (str field)
+       (oops (join-text "the writer of SPIR-V has no " field
                         " yet"))]
       [else
        (set! which (cond
@@ -2028,7 +2028,7 @@
        [(str=? s "r16uint") 38]
        [(str=? s "r8uint") 39]
        [else
-        (oops (string-of "SPIR-V has no texture of " (str s)
+        (oops (join-text "SPIR-V has no texture of " s
                          " that shaders write"))])]))
 
 ;; The type of one of a texel's numbers; how many numbers a place on
@@ -2278,7 +2278,7 @@
           (set! got (texture-op sp-dref-gather texel 3 sampled at
                                 (i32.load ((@ i32) (+ args (shl next 2))))))]
          [else
-          (oops (string-of "the writer of SPIR-V has no " (str field)
+          (oops (join-text "the writer of SPIR-V has no " field
                            " yet"))])
        ;; a depth is one number, where a color is four
        (if (lanes-type? (i32.load ((@ i32) types)))
@@ -2291,7 +2291,7 @@
   (when (< at n)
     (let ([id (i32.load ((@ i32) (+ args (shl at 2))))])
       (unless (or (number? id) (vector? id))
-        (oops (string-of "how many texels aside a texture is sampled is "
+        (oops (join-text "how many texels aside a texture is sampled is "
                          "written out, whole numbers")))
       (also! 8 id))))
 

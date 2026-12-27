@@ -42,14 +42,14 @@
                    (= (first (second tail))
                       (form-symbol (sure c-forms) w-effects))))
       (fail-at c-path line
-               (string-of "S6003: invalid effects for "
-                          (str (form-name (sure c-forms) name)))))
+               (join-text "S6003: invalid effects for "
+                          (form-name (sure c-forms) name))))
     (return (values (first tail) (rest tail))))
   (when need
     (observing (see-rule "S6003") (see-rejected (i32 name)))
     (fail-at c-path line
-             (string-of "S6003: missing effects for "
-                        (str (form-name (sure c-forms) name)))))
+             (join-text "S6003: missing effects for "
+                        (form-name (sure c-forms) name))))
   (values none tail))
 
 (consts 0 fx-host fx-wait fx-lock fx-alloc fx-frame fx-throw
@@ -171,7 +171,7 @@
 (func (invalid [d (@ def)]) -> never
   (observing (see-rule "S6003"))
   (fail-at (def-path d) (def.line d)
-           (string-of "S6003: invalid effects for " (str (word (def.atom d))))))
+           (join-text "S6003: invalid effects for " (word (def.atom d)))))
 
 (func (claims [d (@ def)]) -> (@? cause)
   (let ([bound (declared d)])
@@ -330,8 +330,8 @@
           (set! limit k))))
     (when bad
       (let ([out (text-of c-who)] [name (word (def.atom f))])
-        (text-str! out (string-of "S6003: " (str name) " exceeds " (str what)
-                                 ": " (str name)))
+        (text-str! out (join-text "S6003: " name " exceeds " what
+                                 ": " name))
         (while-some (p bad (cause.why p))
           (when (cause.via p)
             (text-str! out " -> ") (text-str! out (word (cause.via p)))))
@@ -345,7 +345,7 @@
       (unless (and (is? sig s) (is? fn f))
         (fail "S6003: unknown callback effects"))
       (exceeds (sure-is fn f) (visible l f) (claims s)
-               (string-of "effects of " (str (word (def.atom s)))) 0))))
+               (join-text "effects of " (word (def.atom s))) 0))))
 
 (func (verify-loans! [l (@ lib)] [f (@ fn)])
   (while-some (e (flow.out (graph f)) (invocation.next e))
@@ -404,8 +404,8 @@
                       "the audio profile" 1)]
             [(or d (not incremental))
              (fail-at (lib.path l) 1
-                      (string-of "S6003: unknown profile entry "
-                                 (str (form-name (sure c-forms) name))))]))
+                      (join-text "S6003: unknown profile entry "
+                                 (form-name (sure c-forms) name)))]))
         (set! profiles (rest profiles))))
     (for (j 0 (vec-count fs))
       (verify-loans! l ((@ fn) (vec-i32 fs j))))))
@@ -478,8 +478,8 @@
                        (and (>= op op-i32.trunc_sat_f32_s)
                             (<= op op-i64.trunc_sat_f64_u)))])])
         (unless ok
-          (oops (string-of "S6003: unaccounted instruction "
-                           (str (instr-name op)))))
+          (oops (join-text "S6003: unaccounted instruction "
+                           (instr-name op))))
         (case (instr-shape op)
           [(shape-block shape-try) (audit! (instr.body i))]
           [(shape-if)
