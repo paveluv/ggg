@@ -6,14 +6,14 @@ import {
 } from './checked-build.mjs';
 
 const base = `(layout point [x i32])
-(layout pair [tag i32] [a (own point)] [b (own? point)])
-(layout box [item (own pair)])
-(func (make [x i32]) -> (own point) (new-owned point [x x]))
-(func (both [x i32]) -> (own pair)
+(layout pair [tag i32] [a (@own point)] [b (@own? point)])
+(layout box [item (@own pair)])
+(func (make [x i32]) -> (@own point) (new-owned point [x x]))
+(func (both [x i32]) -> (@own pair)
   (let ([p (make x)] [q (make 2)])
     (new-owned pair [b q] [a p] [tag 7])))
 (func (read [p (@ point)]) -> i32 (point.x p))
-(func (shift! [p (mut (@ point))] [d i32]) (inc! (point.x p) d))
+(func (shift! [p (@mut point)] [d i32]) (inc! (point.x p) d))
 (func (first [p (@ pair)]) -> i32 (point.x (pair.a p)))
 `;
 const entry = body => `
@@ -51,9 +51,9 @@ function example() {
 
 function projections() {
   const bytes = build(base + `
-(func (wrap-pair [x i32]) -> (own box)
+(func (wrap-pair [x i32]) -> (@own box)
   (let ([p (both x)]) (new-owned box [item p])))
-(func (bump! [p (mut (@ pair))])
+(func (bump! [p (@mut pair)])
   (let ([q (pair.a p)]) (shift! q 1))
   (if-some (p (pair.b p)) (shift! p 2)))
 (func (sum [p (@ pair)]) -> i32 (effects read)
@@ -100,7 +100,7 @@ function cleanupPaths() {
   // on fallthrough, return, exception and failure of a later acquisition.
   const e = instantiate(build(base + `
 (tag (lost [code i32]))
-(func (later [n i32]) -> (own pair)
+(func (later [n i32]) -> (@own pair)
   (when (= n 3) (throw lost n))
   (both 5))
 (func (run [n i32]) -> i32
@@ -139,17 +139,17 @@ function packages() {
   const e = instantiate(build(prefix + `
 (layout wrapper (exists W)
   [get (fn [w (@ W)] -> i32 (effects read))]
-  [left (own reader)] [right (own? cell)]
+  [left (@own reader)] [right (@own? cell)]
   [bytes allocation-size] [who allocation-source])
 (layout outer (sub wrapper) [delta i32])
-(func (new-cell [n i32]) -> (own cell)
+(func (new-cell [n i32]) -> (@own cell)
   (new-owned cell [get (function reader.get read-cell)] [value n]))
 (func (read-outer [o (@ outer)]) -> i32
   (let ([l (outer.left o)])
     (+ (unpack (p l) (call (reader.get p) p))
        (if-some (r (outer.right o)) (read-cell r) 0)
        (outer.delta o))))
-(func (make [n i32]) -> (own wrapper)
+(func (make [n i32]) -> (@own wrapper)
   (let ([l (pack reader (new-cell n))] [r (new-cell 2)])
     (pack wrapper
       (new-owned outer [get (function wrapper.get read-outer)]
@@ -170,32 +170,32 @@ function diagnostics() {
 (layout other [x i32])
 (tag (lost))
 (func (risk) -> i32 (throw lost))
-(func (take [p (own point)]) (free! p))
-(func (consume [p (own pair)]) -> i32 (free! p) 0)
-(func (two [p (mut (@ point))] [q (@ point)])
+(func (take [p (@own point)]) (free! p))
+(func (consume [p (@own pair)]) -> i32 (free! p) 0)
+(func (two [p (@mut point)] [q (@ point)])
   (shift! p (read q)))
 `;
   build(context + entry('n'));
   for (const field of [
-    '(own)', '(own? point point)', '(own i32)', '(own? i32)',
-    '(own? missing)', '(own point) 2', '(own? point) 2',
-    '(own? node)', '(own node)',
+    '(@own)', '(@own? point point)', '(@own i32)', '(@own? i32)',
+    '(@own? missing)', '(@own point) 2', '(@own? point) 2',
+    '(@own? node)', '(@own node)',
   ]) reject(base + `(layout node [child ${field}])`);
   for (const decl of [
-    '(layout node [child (own? next)]) (layout next [x i32])',
-    '(layout zero) (layout node [child (own zero)])',
+    '(layout node [child (@own? next)]) (layout next [x i32])',
+    '(layout zero) (layout node [child (@own zero)])',
     '(layout copy [item pair])', '(layout copy [item pair 2])',
     '(layout ptr [item (@ pair)])', '(layout ptr [item (@? pair)])',
     '(layout ext (sub pair) [x i32])',
-    '(layout ext (sub point) [child (own point)])',
-    '(layout mix [child (own point)] [alias (@ point)])',
-    '(layout mix [child (own point)] [more point])',
+    '(layout ext (sub point) [child (@own point)])',
+    '(layout mix [child (@own point)] [alias (@ point)])',
+    '(layout mix [child (@own point)] [more point])',
     '(buffer saved pair 2)', '(data fake pair (row [tag 1] [a 1] [b none]))',
-    '(layout maybe [q (own? point)]) (buffer saved maybe 2)',
-    '(layout maybe [q (own? point)]) (data fake maybe (row [q none]))',
+    '(layout maybe [q (@own? point)]) (buffer saved maybe 2)',
+    '(layout maybe [q (@own? point)]) (data fake maybe (row [q none]))',
     '(func (bad) (with-frame (f) (drop (new f pair [tag 0] [a 0] [b none]))))',
   ]) reject(base + decl);
-  reject(prefix + '(layout extra (sub reader) [hidden (own cell)])', /S6006/);
+  reject(prefix + '(layout extra (sub reader) [hidden (@own cell)])', /S6006/);
 
   // Each field consumes one exact, available local in source order.
   const init = (a, b, tag = '7') =>
@@ -208,18 +208,18 @@ function diagnostics() {
     `(let ([b a]) ${init('a', 'b')})`,
     `(let ([p ${init('a', 'none')}]) (free! a) p)`,
     `(let ([p ${init('a', 'none')}]) (free! p) ${init('a', 'none')})`,
-  ]) reject(context + `(func (bad [a (own point)]) -> (own pair) ${expr})`);
+  ]) reject(context + `(func (bad [a (@own point)]) -> (@own pair) ${expr})`);
   for (const a of ['none', '0', '(make 1)'])
-    reject(context + `(func (bad) -> (own pair) ${init(a, 'none')})`);
-  for (const t of ['(@ point)', '(mut (@ point))', '(own other)'])
+    reject(context + `(func (bad) -> (@own pair) ${init(a, 'none')})`);
+  for (const t of ['(@ point)', '(@mut point)', '(@own other)'])
     reject(context + `
-(func (bad [a ${t}]) -> (own pair) ${init('a', 'none')})`);
-  reject(context + `(func (bad) -> (own pair)
+(func (bad [a ${t}]) -> (@own pair) ${init('a', 'none')})`);
+  reject(context + `(func (bad) -> (@own pair)
     (with-owned ([a (make 1)]) ${init('a', 'none')}))`);
   for (const row of [
     '[tag 0] [a a]', '[tag 0] [b none]', '[tag 0] [a a] [a a] [b none]',
   ]) reject(context + `
-(func (bad [a (own point)]) -> (own pair) (new-owned pair ${row}))`, /S5001/);
+(func (bad [a (@own point)]) -> (@own pair) (new-owned pair ${row}))`, /S5001/);
 
   // No replacement, extraction, escape, or upgrade of a shared loan.
   for (const body of [
@@ -237,17 +237,17 @@ function diagnostics() {
     '(shift! (pair.a p) (first p))',
     '(two (pair.a p) (pair.a p))',
     '(let ([a (pair.a p)]) (free! (new-owned pair [a a] [b none] [tag 1])))',
-  ]) reject(context + `(func (bad [p (mut (@ pair))]) ${body})`);
+  ]) reject(context + `(func (bad [p (@mut pair)]) ${body})`);
   for (const body of [
     '(shift! (pair.a p) 1)',
     '(let ([q (pair.a p)]) (shift! q 1))',
     '(if-some (q (pair.b p)) (shift! q 1))',
   ]) reject(context + `(func (bad [p (@ pair)]) ${body})`);
   for (const decl of [
-    '(func (bad [p (@ pair)]) -> (own point) (pair.a p))',
-    '(func (bad [p (@ pair)]) -> (own point) (let ([q (pair.a p)]) q))',
+    '(func (bad [p (@ pair)]) -> (@own point) (pair.a p))',
+    '(func (bad [p (@ pair)]) -> (@own point) (let ([q (pair.a p)]) q))',
     '(func (bad [p (@ pair)]) -> i32 (effects) (first p))',
-    '(func (bad [p (own pair)]) (effects write release) (free! p))',
+    '(func (bad [p (@own pair)]) (effects write release) (free! p))',
   ]) reject(context + decl, decl.includes('(effects') ? /S6003/ : /S6005/);
 
   // A child blocks moving or freeing every ancestor, including during
@@ -257,12 +257,12 @@ function diagnostics() {
     '(let ([q (pair.a p)]) (let ([b p]) (free! b) (read q)))',
     '(shift! (pair.a p) (consume p)) 0',
     '(if-some (q (pair.b p)) (then (free! p) (read q)) (consume p))',
-  ]) reject(context + `(func (bad [p (own pair)]) -> i32 ${body})`);
-  reject(context + `(func (bad [b (own box)]) -> i32
+  ]) reject(context + `(func (bad [p (@own pair)]) -> i32 ${body})`);
+  reject(context + `(func (bad [b (@own box)]) -> i32
     (let ([q (pair.a (box.item b))]) (free! b) (read q)))`);
   reject(context + `(func (bad [b (@ box)])
     (shift! (pair.a (box.item b)) 1))`);
-  reject(context + `(func (bad [p (own pair)])
+  reject(context + `(func (bad [p (@own pair)])
     (set! (point.x (pair.a p)) (consume p)))`);
   for (const body of [
     '(set! (point.x (pair.a p)) 1)',
@@ -270,7 +270,7 @@ function diagnostics() {
     '(if-some (q (pair.a p)) (drop (read q)))',
     '(let ([q (pair.b p)]) (drop (read q)))',
   ]) reject(context + `(func (bad [p (@ pair)]) ${body})`);
-  reject(context + `(func (bad [a (own point)]) -> (own pair)
+  reject(context + `(func (bad [a (@own point)]) -> (@own pair)
     (let ([none 0]) ${init('a', 'none')}))`);
   console.log(refused, 'invalid composite fields, moves and loans refused');
 }

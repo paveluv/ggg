@@ -47,20 +47,28 @@
               (eq? (layout-def-lib l) (base-lib))
               (begin (before-seal! l) l)))))
 
-(define (owned-layout x) (record-layout x 'own))
+(define (owned-layout x) (record-layout x '@own))
 
-;; The source declaration preserves the permission across session edits.
-;; The machine sees an ordinary record place under a private name.
-(define (record-mode t)
+(define (handle-loan t)
+  (and (list? t) (= (length t) 2)
+       (or (named? (car t) 'borrow) (named? (car t) 'mut))
+       (token-type (cadr t))))
+
+;; A permission belongs to the source declaration, including when
+;; a session edit leaves the ABI unchanged. A loan passes the same
+;; one word as an owner, either a typed place or a nominal handle.
+(define (resource-param t)
   (cond
+    [(token-type t) => (lambda (h) (list 'own h))]
     [(owned-layout t) => (lambda (l) (list 'own l))]
     [(record-layout t '@) => (lambda (l) (list 'read-loan l))]
-    [(and (list? t) (= (length t) 2) (named? (car t) 'mut)
-          (record-layout (cadr t) '@))
-     => (lambda (l) (list 'write-loan l))]
+    [(record-layout t '@mut) => (lambda (l) (list 'write-loan l))]
+    [(handle-loan t)
+     => (lambda (h)
+          (list (if (named? (car t) 'mut) 'write-loan 'read-loan) h))]
     [else #f]))
 
-(define (record-mode? t)
+(define (resource-param? t)
   (and (pair? t) (memq (car t) '(own read-loan write-loan))))
 
 (define (linear-result f)
@@ -76,20 +84,20 @@
 ;; Pass one stable header in the private runtime's address type.
 (define (view-mode t)
   (if (equal? t '(mut (vec i32))) 'owner
-      (or (slice-mode t) (record-mode t))))
+      (or (slice-mode t) (resource-param t))))
 
 (define (slice-param? p)
   (or (memq (cdr p) '(shared exclusive owner))
-      (record-mode? (cdr p)) (linear-handle? (cdr p))))
+      (resource-param? (cdr p))))
 
 (define (slice-abi params)
   (let expand ([ps params])
     (cond
       [(null? ps) '()]
-      [(or (record-mode? (cdar ps)) (linear-handle? (cdar ps)))
-       (let ([t (cdar ps)])
+      [(resource-param? (cdar ps))
+       (let ([t (caddar ps)])
          (cons (cons (gensym (symbol->string (caar ps)))
-                     (if (linear-handle? t) t (at-type (cadr t) #f)))
+                     (if (linear-handle? t) t (at-type t #f)))
                (expand (cdr ps))))]
       [(eq? (cdar ps) 'owner)
        (let* ([lib (hashtable-ref *libs* '(meta checked-runtime) #f)]
@@ -169,7 +177,7 @@
            (bad-package))
          (let* ([t (cadr p)]
                 [mode (cond [(equal? t `(@ ,witness)) 'read-loan]
-                            [(equal? t `(mut (@ ,witness))) 'write-loan]
+                            [(equal? t `(@mut ,witness)) 'write-loan]
                             [(numeric? t) #f]
                             [else (bad-package)])])
            (walk (cdr xs)
@@ -177,17 +185,20 @@
                  (cons mode modes))))])))
 
 ;; A composite is heap-only. Every stored place in one is an owning
-;; link. Retain that distinction after lowering own and own? to @ and @?.
+;; link. Retain that distinction when lowering @own and @own? to @ and @?.
 ;; A marker during field validation becomes the plan once offsets
 ;; are known. Only complete layouts may be children.
 (define-record-type release-plan (fields links cost depth helper))
 (define *composites* (make-weak-eq-hashtable))
 (define (composite? l) (hashtable-ref *composites* l #f))
 (define (release-helper plan) (and plan (release-plan-helper plan)))
-(define (child-field? t) (or (clause? t 'own) (clause? t 'own?)))
+(define (child-field? t) (or (clause? t '@own) (clause? t '@own?)))
+(define (loan-field? t)
+  (or (clause? t '@mut) (clause? t 'borrow) (handle-loan t)))
 (define (check-storage! t)
   (cond
     [(and (place-form? t) (pair? (cdr t))) (check-storage! (cadr t))]
+    [(loan-field? t) (bad-linear)]
     [(package-of (layout-named t)) (bad-package)]
     [(or (child-field? t) (composite? (layout-named t))) (bad-linear)]))
 
@@ -223,7 +234,7 @@
                       (record-layout t (car t))
                       (older? (layout-named (cadr t)) 1))
            (bad-linear))
-         (list (car f) (list (if (eq? (car t) 'own) '@ '@?) (cadr t)))]
+         (list (car f) (list (if (eq? (car t) '@own) '@ '@?) (cadr t)))]
         [(and (= (length f) 2) (not (eq? (car f) 'exists))
               (or (memq t '(i32 i64 f32 f64))
                   (and (handledef? d) (not (linear-handle? d))))) f]
@@ -325,7 +336,8 @@
   (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                      slice-at slice-at? each each-view ^ if-some is?
                      case-is wrap unwrap effects with-frame frame-zeroed new
-                     new-owned with-cleanup free! pack unpack call own?
+                     new-owned with-cleanup free! pack unpack call
+                     @mut @own @own? borrow
                      exists fn allocation-size allocation-source
                      vec-of with-view with-view! vec-count vec-reserve!
                      vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
@@ -366,7 +378,8 @@
                          (bad-package)))
                      (when (and (pair? field) (pair? (cdr field))
                                 (not (clause? field 'exists))
-                                (token-type (cadr field)))
+                                (or (token-type (cadr field))
+                                    (loan-field? (cadr field))))
                        (bad-linear))
                      (when (and (pair? field) (pair? (cdr field))
                                 (or (slice-mode (cadr field))
@@ -1046,13 +1059,11 @@
          (set! pending outer-pending)
          (effect-call! f mapping (loan-stack vars))
          '()]
-        [(or (linear-handle? (cdar ps))
-             (and (record-mode? (cdar ps)) (eq? (cadar ps) 'own)))
-         (let* ([t (cdar ps)] [kind (if (pair? t) (cadr t) t)]
-                [arg (take-as! (value (car args) vars) vars kind)])
+        [(and (resource-param? (cdar ps)) (eq? (cadar ps) 'own))
+         (let ([arg (take-as! (value (car args) vars) vars (caddar ps))])
            (set! pending #t)
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]
-        [(record-mode? (cdar ps))
+        [(resource-param? (cdar ps))
          (let* ([a (car args)] [t (cdar ps)]
                 [v (if (id? a) (resource-id a vars)
                        (let ([p (value a vars)]) (and (projected? p) p)))])
@@ -1457,10 +1468,8 @@
     (let* ([f (and (id? name) (lookup name))]
            [ps (and (fn? f) (eq? (fn-lib f) home) (fn-views f))]
            [t (and (pair? ps) (null? (cdr ps)) (cdar ps))])
-      (unless (and t (not (fn-result f))
-                   (or (and (linear-handle? t) (eq? (resource-type p) t))
-                       (and (record-mode? t) (eq? (car t) 'own)
-                            (eq? (resource-type p) (cadr t)))))
+      (unless (and (resource-param? t) (eq? (car t) 'own)
+                   (eq? (resource-type p) (cadr t)) (not (fn-result f)))
         (bad-linear))
       (effect-call! f '() (cons '(#f . cleanup) (loan-stack vars)))
       (list (private (fn-name f)) (resource-code p))))
@@ -1649,9 +1658,7 @@
             (let ([f (lookup (cadr x))])
               (unless (checked-fn? f) (outside))
               (when (or result (linear-result f)
-                        (exists (lambda (p)
-                                  (or (linear-handle? (cdr p))
-                                      (record-mode? (cdr p))))
+                        (exists (lambda (p) (resource-param? (cdr p)))
                                 (or (fn-views f) '())))
                 (bad-linear))
               (when (or (fn-views f) (loaned? vars)) (lifetime))
@@ -1793,11 +1800,8 @@
   (define (bindings-of ps abi i)
     (cond
       [(null? ps) '()]
-      [(or (record-mode? (cdar ps)) (linear-handle? (cdar ps)))
-       (let* ([t (cdar ps)]
-              [v (if (linear-handle? t)
-                     (bind t (caar abi) 'own)
-                     (bind (cadr t) (caar abi) (car t)))])
+      [(resource-param? (cdar ps))
+       (let ([v (bind (caddar ps) (caar abi) (cadar ps))])
          (cons (cons (caar ps) v) (bindings-of (cdr ps) (cdr abi) (+ i 1))))]
       [(eq? (cdar ps) 'owner)
        (let ([v (make-proof (caar abi) #f 0 #f #f #f '() #f 'vector)])

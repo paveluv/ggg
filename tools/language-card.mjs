@@ -239,7 +239,8 @@ const owners = {
 };
 add('new-owned', ['layout', ['fields ...', 'body']],
   'Allocate a record and fill its fields once in source order.',
-  `(let ([p (new-owned point [x 42])])
+  `(let ([p (new-owned point [x 40])])
+  (shift! p 2)
   (with-owned ([s (new-owned segment [start p] [end none])])
     (if-some (q (segment.end s))
       (point.x q)
@@ -247,9 +248,10 @@ add('new-owned', ['layout', ['fields ...', 'body']],
   42, {
     ...owners, mutations: 'Allocate and write. Exhausting 64 KiB traps.',
     exampleContext: `(layout point [x i32])
-(layout segment [start (own point)] [end (own? point)])`,
+(layout segment [start (@own point)] [end (@own? point)])
+(func (shift! [p (@mut point)] [by i32]) (inc! (point.x p) by))`,
     invalidation: 'Owned fields consume named owners. Projections borrow.',
-    returns: '(own layout)',
+    returns: '(@own layout)',
   });
 add('free!', [['owner', 'consume']],
   'Release owned children in reverse field order, then the record.',
@@ -266,9 +268,15 @@ add('with-owned', [binding, body],
   });
 add('with-cleanup', [binding, body],
   'Acquire left to right. Consume in reverse order on exit.',
-  '(with-cleanup ([t (wrap ticket 7) finish!]) 42)', 42, {
+  `(with-cleanup ([t (wrap ticket 7) finish!])
+  (record! t 42)
+  (score t))`, 42, {
     ...owners, signature: '(with-cleanup ([name init dispose] ...) body ...)',
     exampleContext: `(handle ticket i32 (linear))
+(buffer points i32 1)
+(func (score [t (borrow ticket)]) -> i32 (^ (slice-at points 0)))
+(func (record! [t (mut ticket)] [n i32])
+  (let ([w (mut (slice i32)) points]) (set! (^ (slice-at w 0)) n)))
 (func (finish! [t ticket]) (drop (unwrap ticket t)))`,
     constraints: 'Each cleanup must consume one value, return no result ' +
       'and have neither throw nor host effects.',
@@ -282,9 +290,9 @@ const packages = {
   [bytes allocation-size] [who allocation-source])
 (layout cell (sub box) [value i32])
 (func (read-cell [p (@ cell)]) -> i32 (cell.value p))
-(func (cell-42) -> (own cell)
+(func (cell-42) -> (@own cell)
   (new-owned cell [get (function box.get read-cell)] [value 42]))
-(func (box-42) -> (own box) (pack box (cell-42)))`,
+(func (box-42) -> (@own box) (pack box (cell-42)))`,
   constraints: 'Use an initialized owner and sealed slots. Each unpack ' +
     'introduces a fresh receiver type.',
   failure: 'S6006 for a mismatched package or opening. S6005 for loan misuse.',

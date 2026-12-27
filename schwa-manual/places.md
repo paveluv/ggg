@@ -5,6 +5,19 @@ file has the forms that make, read and move places, and the rules that
 both compilers check. Where the memory comes from is in
 [memory.md](memory.md).
 
+## Checked record places
+
+For checked record parameters, `(@ T)` lends read access, `(@mut T)`
+lends exclusive access and `(@own T)` transfers ownership. Use
+`(@own? T)` for an optional owned child field. These permissions add
+no runtime data. A borrowed handle instead uses `(borrow T)` or
+`(mut T)` and passes the handle value directly. See
+[linear values and cleanup](language.md#linear-values-and-cleanup).
+
+The following general place operations include low-level operations
+that checked code cannot use, such as manufacturing a place from a
+number.
+
 ## The forms
 
 An address may say what is there. `(@ shot)` is the type of a place of a

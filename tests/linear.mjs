@@ -45,14 +45,14 @@ function capabilities() {
 
 function records() {
   const e = instantiate(build(point + `
-(func (make [n i32]) -> (own point) ${fresh})
-(func (move [p (own point)]) -> (own point) p)
+(func (make [n i32]) -> (@own point) ${fresh})
+(func (move [p (@own point)]) -> (@own point) p)
 (func (read [p (@ point)]) -> i32 (point.x p))
 (func (sum [a (@ point)] [b (@ point)]) -> i32
   (+ (read a) (read b)))
-(func (advance! [p (mut (@ point))] [delta i32])
+(func (advance! [p (@mut point)] [delta i32])
   (set! (point.x p) (+ (point.x p) delta)))
-(func (take [p (own point)]) -> i32
+(func (take [p (@own point)]) -> i32
   (let ([n (read p)]) (free! p) n))
 (func (run [n i32]) -> i32
   (let ([a (make n)] [b a] [c (move b)])
@@ -113,9 +113,9 @@ function alternatives() {
   // The selected owner can itself be the result. Cleanup may surround
   // a return of an independent obligation, including a linear token.
   const e = instantiate(build(point + ticket + `
-(func (make [n i32]) -> (own point)
+(func (make [n i32]) -> (@own point)
   (if n ${fresh} (new-owned point [x 20] [y 0])))
-(func (choose [n i32] [s (own point)]) -> (own point)
+(func (choose [n i32] [s (@own point)]) -> (@own point)
   (if n s (else (free! s) (make 0))))
 (func (issue [n i32]) -> ticket
   (with-owned ([p (choose n (make n))]) (wrap ticket (point.x p))))
@@ -215,7 +215,7 @@ function cleanupPaths() {
   (let ([xs (mut (slice i32)) history])
     (set! (^ (slice-at xs 0)) (+ (* 100 (^ (slice-at xs 0))) x))))
 (func (finish! [t ticket]) (record! (unwrap ticket t)))
-(func (dispose! [p (own point)]) (record! (point.x p)) (free! p))
+(func (dispose! [p (@own point)]) (record! (point.x p)) (free! p))
 (func (report) -> i32 (^ (slice-at history 0)))
 (expose "report" report)
 `;
@@ -223,7 +223,7 @@ function cleanupPaths() {
   const input = custom => point + (custom ? cleaners : '') + `
 (tag (lost [n i32]))
 (func (risk [n i32]) -> i32 (throw lost n))
-(func (make [how i32]) -> (own point)
+(func (make [how i32]) -> (@own point)
   (when (= how 5) (throw lost 5))
   (new-owned point [x 40] [y 2]))
 (func (paths [how i32]) -> i32
@@ -280,12 +280,12 @@ function diagnostics() {
 (func (risk [n i32]) -> i32 (if n (throw lost) 1))
 (func (relay [n i32]) -> i32 (risk n))
 (func (finish [t ticket]) -> i32 (unwrap ticket t))
-(func (close [p (own point)]) (free! p))
-(func (use [p (own point)] [x i32]) -> i32 (free! p) x)
-(func (change! [p (mut (@ point))] [x i32]) (set! (point.x p) x))
-(func (mix [a (mut (@ point))] [b (@ point)])
+(func (close [p (@own point)]) (free! p))
+(func (use [p (@own point)] [x i32]) -> i32 (free! p) x)
+(func (change! [p (@mut point)] [x i32]) (set! (point.x p) x))
+(func (mix [a (@mut point)] [b (@ point)])
   (set! (point.x a) (point.x b)))
-(func (two [a (own point)] [b (own point)]) (free! a) (free! b))
+(func (two [a (@own point)] [b (@own point)]) (free! a) (free! b))
 (macro (release! x) (free! x))
 `;
   // Confirm that an unrelated declaration cannot mask a failed check.
@@ -347,12 +347,12 @@ function diagnostics() {
     '(let ([q p]) (free! q) n)',
   ]) reject(scope(expr));
   for (const decl of [
-    '(func (bad [p (own point)]) (nop))',
+    '(func (bad [p (@own point)]) (nop))',
     '(func (bad [p (@ point)]) (free! p))',
-    '(func (bad [p (mut (@ point))]) (close p))',
+    '(func (bad [p (@mut point)]) (close p))',
     '(func (bad [p (@ point)]) (set! (point.x p) 9))',
-    '(func (bad [p (@ point)]) -> (own point) p)',
-    `(func (bad [n i32]) -> (own point) ${scope('p')})`,
+    '(func (bad [p (@ point)]) -> (@own point) p)',
+    `(func (bad [n i32]) -> (@own point) ${scope('p')})`,
   ]) reject('n', /S6005/, decl);
 
   // Linear scalar capabilities have the same accounting, without
@@ -405,11 +405,11 @@ function diagnostics() {
     '(const saved (wrap ticket 7))', '(alias copy ticket)',
     '(layout box [t ticket])', '(layout box [t ticket 2])',
     '(buffer stored ticket 2)',
-    '(layout box [child (own point) 2])',
+    '(layout box [child (@own point) 2])',
     '(tag (send [t ticket]))',
     '(signature (send [t ticket]) (effects))',
-    '(signature (send [p (own point)]) (effects))',
-    '(func (ex [p (own point)]) (free! p)) (expose "ex" ex)',
+    '(signature (send [p (@own point)]) (effects))',
+    '(func (ex [p (@own point)]) (free! p)) (expose "ex" ex)',
     '(func (ex [t ticket]) (drop (finish t))) (expose "ex" ex)',
   ]) reject('n', boundary, decl);
   for (const expr of [
@@ -420,7 +420,7 @@ function diagnostics() {
     '(with-cleanup ([p (new-owned point [x n] [x n] [y n]) free!]) n)',
   ]) reject(expr, boundary);
   reject('n', /S6003/,
-         '(func (bad [p (own point)]) (effects write) (free! p))');
+         '(func (bad [p (@own point)]) (effects write) (free! p))');
   reject('n', /S6003/, `
 (func (bad [n i32]) -> i32 (effects write release) ${scope('n')})`);
   console.log(rejected, 'invalid owners, loans, transfers and tokens refused');

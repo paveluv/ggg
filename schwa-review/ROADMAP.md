@@ -1,6 +1,7 @@
 # Schwa after M6E3B
 
-**First checked library complete.** The next pilot is a nominal point
+**The first checked library and linear loans are complete.**
+The next pilot is a nominal point
 with a reader that accepts loans from frame and heap storage. Revisit
 recursive streams and finalizers after the library exercises. See
 the [mission](../MISSION.md),
@@ -12,6 +13,7 @@ and [library measurements](../SCHWA-CHANGES.md#first-checked-library).
 | Done | Freeze direct and shared WAT targets | 517 and 579 bytes |
 | E3B done | Bound cleanup, remove redundant work | Depth 16 passes |
 | First library done | Import a checked slice kernel | 111 and 137 bytes |
+| Linear loans done | Unify record and handle permissions | 98-byte WAT |
 | Second library | Lend a point from either store | One reader works |
 | Drawing scope | Protect cleanup through exits | No manual restoration |
 | Stream | Justify recursion and disposal separately | Real obligations |
@@ -269,8 +271,52 @@ and published effects, source of the bound, escape and ambient access.
 and the self-hosted file loader. The next pilot must generalize this
 contract before allowing owner transfers.
 
-**Second pilot.** Export a nominal point type, a constructor and a
-reader. Keep fields private. The client may own, lend and release the
+### Place syntax and linear loans
+
+**Complete before the second pilot.** State the ownership decision in
+the interface. Infer each loan and move from that contract at the call.
+The callee can delegate consumption, return the resource or transfer it
+into another owner. Finding a `free!` in its body cannot tell the client
+which of these took place.
+
+| Contract | Checked record | Linear handle |
+|---|---|---|
+| Shared loan | `[p (@ point)]` | `[o (borrow order)]` |
+| Exclusive loan | `[p (@mut point)]` | `[o (mut order)]` |
+| Ownership transfer | `[p (@own point)]` | `[o order]` |
+
+Keep the address marker on every place, including the optional owned
+field `(@own? point)`. A plain `order` is linear by its declaration
+`(handle order i32 (linear))`. Loans preserve that handle's value and
+nominal identity. An exclusive borrower can lend shared access for
+a nested call. The caller keeps the obligation until a move. A
+`with-cleanup` scope holds it until the registered action runs.
+
+```scheme
+(with-cleanup ([o (wrap order id) finish!])
+  (charge! o item)
+  (subtotal o))
+```
+
+The [order example](../examples/linear-borrows.schwa) uses a live
+token to authorize work, then consumes it at cleanup. Keeping
+`unwrap` consuming prevents a borrower from extracting the payload
+to issue another handle. The issuer remains responsible for the
+meaning of its integers. A shared token does not imply a pure call.
+Check each function's effects independently.
+
+The [acceptance tests](../tests/linear-borrows.mjs) compare the entire
+[98-byte module](../tests/reference-linear-borrows.wat) in both compilers.
+They cover argument order, reborrowing, cleanup, distinct issuance,
+incompatible edits and rollback. Every handle mode passes the same
+single integer. Keep loans inside checked module functions until the
+library contract covers nominal resources and any host operations have
+a reviewed boundary.
+
+### Second pilot
+
+Export a nominal point type, a constructor and a reader.
+Keep fields private. The client may own, lend and release the
 point. A private layout change may regenerate code for its release.
 No caller supplies its size or allocator. If the release effects grow
 beyond the public promise, reject the change at the definition. Hide
@@ -285,17 +331,9 @@ cannot retain, mutate, consume or return that loan. Reject an escaping
 loan through an aggregate, callback or exception. Keep the pointer ABI.
 For a frame record allow only the permissions its construction provides.
 
-Preserve distinct meanings when the machine representation is the same.
-
-| Parameter | Decision made by the author |
-|---|---|
-| `[p point]` | Pass the record’s fields by value, proposed |
-| `[p (@ point)]` | Lend the original for reading |
-| `[p (mut (@ point))]` | Lend it exclusively for mutation |
-| `[p (own point)]` | Transfer the obligation to dispose of it |
-
-Infer local borrows and moves from these contracts. Never infer the
-choice of copy versus alias by looking at a callee’s body. First try
+Reserve `[p point]` for a future **by-value** record parameter.
+Keep the three place contracts above. The caller must know whether
+the callee can access the original or receives a copy. First try
 by-value records on two numeric fields with a two-scalar WAT target.
 A mutation of the copy leaves the original intact. Copying is available
 only if every field can be copied. Delay general aggregate calling
@@ -397,11 +435,11 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-The [first library baseline](../SCHWA-CHANGES.md#first-checked-library)
-is 392,710 bytes, up 1,306 from E3B and 13.77% from M0. Fresh median
-self-build time grew 9.09% from M0. E3B ended 2,440 bytes under the
-5,000-byte growth allowance from E2. Counting this library as well
-leaves 1,134 bytes against that same reference.
+The [linear loan baseline](../SCHWA-CHANGES.md#place-syntax-and-linear-loans)
+is 392,730 bytes, up 20 from the first library and 13.78% from M0.
+Fresh median self-build time grew 9.21% from M0. E3B ended 2,440 bytes
+under the 5,000-byte growth allowance from E2. Counting the first
+library and linear loans leaves 1,114 bytes against that reference.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running

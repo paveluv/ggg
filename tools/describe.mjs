@@ -77,7 +77,7 @@ export function descriptions(read, locate) {
         type === '(mut (vec i32))' ? 'owner' : 'value';
       const unit = mode === 'owner' ? 'vector' :
         mode !== 'value' ? 'elements' :
-        /^\((@|mut \(@|own )/.test(type) ? 'address' : null;
+        type?.startsWith('(@') ? 'address' : null;
       params.push({ name, type, mode, unit });
     },
     attribute(key, val) {

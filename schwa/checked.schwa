@@ -37,38 +37,42 @@
                    (see-row (field.layout f)))
         (oops "S5003: private tag field")))))
 
-;; Borrow modes live on the internal place type. Match unsealed
-;; records exactly. Raw @, mut and own never add Wasm parameters.
+;; Places and linear handles share the loan checker. A handle loan
+;; keeps the nominal declaration and passes the handle itself.
 (func (resource-type [x (@? form)]) -> i32
-  (unless (= (form-length x) 2) (return 0))
-  (let ([mode (cond [(at-head x w-own) 3]
-                    [(at-head x w-@) 1]
-                    [(and (at-head x w-mut) (at-head (second x) w-@)
-                          (= (form-length (second x)) 2))
-                     (set! x (second x)) 2]
-                    [else (return 0)])])
-    (when (form-id? (second x))
-      (when-is (l layout-def (definition (second x)))
-        (unless (or (!= (def.lib l) (base-lib)) (sealed-tag l)
-                    (layout-def.takes l) (not (layout-def.size l)))
-          (record-used! l)
-          (return (at-like (at-of (i32 l) 0 0 0 0) (+ 4 mode) 0)))))
-    0))
+  (unless (and (= (form-length x) 2) (form-id? (first x))
+               (form-id? (second x))) (return 0))
+  (let ([w (form-atom (first x))])
+    (when (one-of w w-borrow w-mut)
+      (let ([t (token (second x))])
+        (return (if t (handle-loan t (= w w-mut)) 0))))
+    (unless (one-of w w-@ w-@mut w-@own) (return 0))
+    (when-is (l layout-def (definition (second x)))
+      (unless (or (!= (def.lib l) (base-lib)) (sealed-tag l)
+                  (layout-def.takes l) (not (layout-def.size l)))
+        (record-used! l)
+        (return (at-like (at-of (i32 l) 0 0 0 0)
+                         (case w [(w-@) 5] [(w-@mut) 6] [else 7]) 0)))))
+  0)
 
 (func (bad-owner [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6005") (see-rejected (i32 x)))
   (fail-at c-path line "S6005: invalid linear use"))
 
 (func (owner-field? [t (@? form)]) -> i32
-  (or (at-head t w-own) (at-head t w-own?)))
+  (and (= (form-kind t) kind-pair) (form-id? (first t))
+       (one-of (form-atom (first t)) w-@own w-@own?)))
 
-;; A child is a direct heap field. A raw place cannot carry its
-;; ownership obligation, even behind another place.
+;; Only a direct heap field may own a child. A stored place cannot
+;; hide a loan or an owner, even behind another place.
 (func (raw-storage! [t (@? form)] [line i32])
-  (while (or (at-head t w-@) (at-head t w-@?))
-    (unless (rest t) (return))
-    (set! t (second t)))
-  (when (owner-field? t) (bad-owner t line)))
+  (while (and (= (form-kind t) kind-pair) (form-id? (first t)))
+    (let ([w (form-atom (first t))])
+      (when (or (one-of w w-@own w-@own? w-@mut w-borrow)
+                (and (= w w-mut) (resource-type t)))
+        (bad-owner t line))
+      (unless (and (one-of w w-@ w-@?) (rest t)) (return))
+      (set! t (second t)))))
 
 (func (bad-package [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6006") (see-rejected (i32 x)))
@@ -139,7 +143,7 @@
 (func (checked-name! [w i32] [line i32])
   (when (or (and (>= w w-checked) (<= w w-each-view))
             (and (>= w w-with-frame) (<= w w-effects))
-            (and (>= w w-new-owned) (<= w w-own?))
+            (and (>= w w-new-owned) (<= w w-@own?))
             (one-of w w-call w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
     (let ([id (sym w)])
       (refuse id line
@@ -810,7 +814,7 @@
               [mode (if (= len 3) (slice-form a) 0)]
               [init (@? form) none] [proof (@? evidence) none])
           (cond
-            [(and (= len 3) (or (token a) (at-head a w-own)))
+            [(and (= len 3) (or (token a) (at-head a w-@own)))
              (set! (values init proof) (value (third b) vars))
              (let ([t (if (token a) (token a) (resource-type a))])
                (unless (and proof t (= (evidence.resource (sure proof)) t))
@@ -1207,7 +1211,7 @@
         (let ([t (^ (+ ((@ i32) (sig.param-types s)) i))]
               [a (^ (+ ((@ i32) (fn.param-types f)) i))])
           (unless (if (resource-mode t)
-                      (and (= (resource-mode a) (resource-mode t))
+                      (and (counts? a) (= (resource-mode a) (resource-mode t))
                            (= (nth-layout a) (i32 l)))
                       (= a t))
             (invalid-package x))))
@@ -1275,7 +1279,7 @@
 ;; Heap records may own children but cannot contain borrowed places.
 (func (new-heap [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (rest x) (form-id? (second x))) (linear-error x))
-  (let ([t (resource-type (row (sym w-own) (second x)))])
+  (let ([t (resource-type (row (sym w-@own) (second x)))])
     (unless t (linear-error x))
     (let ([l ((@ layout-def) (nth-layout t))] [p (private "object")]
           [a (allocation x vars "owned-alloc" (number (layout-def.size l)))]
@@ -1520,8 +1524,10 @@
                    (unless (and p (evidence.resource (sure p))
                                 (evidence.state (sure p))
                                 (or (form-id? a) (evidence.parent (sure p)))
-                                (= (i32 (evidence.record (sure p)))
-                                   (nth-layout t)))
+                                (if (nominal? t)
+                                    (type-fits? (evidence.resource (sure p)) t)
+                                    (= (i32 (evidence.record (sure p)))
+                                       (nth-layout t))))
                      (linear-error a))
                    (use-resource! (sure p) vars access a)
                    (set! vars (temporary vars (sure p) access)))))]
@@ -1558,7 +1564,7 @@
 (func (hide [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (= (form-length x) 3) (form-id? (second x)))
     (invalid-package x))
-  (let ([t (resource-type (row (sym w-own) (second x)))]
+  (let ([t (resource-type (row (sym w-@own) (second x)))]
         [(code p) (value (third x) vars)])
     (unless (and t p (evidence.record (sure p))
                  (= (resource-mode (evidence.resource (sure p))) 3)

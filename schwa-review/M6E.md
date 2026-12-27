@@ -31,7 +31,7 @@ binding, before anything else in the scope can run.
 (handle voucher i32 (linear))
 (layout account [balance i32])
 
-(func (redeem! [a (mut (@ account))] [v voucher])
+(func (redeem! [a (@mut account)] [v voucher])
   (let ([credit (unwrap voucher v)])
     (set! (account.balance a) (+ (account.balance a) credit))))
 
@@ -48,9 +48,9 @@ binding, before anything else in the scope can run.
 42. The account occupies one heap allocation. The voucher travels in
 one integer. Nothing is allocated to track its existence.
 
-- `(own T)` is a completely initialized, nonzero address. An internal
+- `(@own T)` is a completely initialized, nonzero address. An internal
   function can take or return it. Pass a named owner to `(@ T)` for
-  reading or `(mut (@ T))` for exclusive access. The compiler checks
+  reading or `(@mut T)` for exclusive access. The compiler checks
   the exact layout and the remaining arguments under those loans.
   The owner becomes available again after the call.
 - `(handle ticket i32 (linear))` makes `ticket` itself linear. In the
@@ -101,7 +101,7 @@ effects to the caller. A replacement must preserve those conditions
 through all callers. A custom procedure on an owner must discharge
 the owner itself. There is no second automatic free.
 
-`free!` is the built-in consuming operation on `(own T)`. It also
+`free!` is the built-in consuming operation on `(@own T)`. It also
 works as an ordinary expression, `(free! a)`. The checked compiler
 chooses the private release helper, supplies the pointer and the
 exact static size of `T` and records `write release`. Source cannot
@@ -113,10 +113,12 @@ choose an allocator, pass a byte count or manufacture the pointer.
   (with-cleanup ([name init free!] ...) body ...))
 ```
 
-Inside a scope, records are exclusively borrowed. A registered
-ticket is an opaque scope guard until cleanup. The body cannot
-consume, return or reassign either binding. Returning a separate
-linear value is fine. There is no general handle borrowing API yet.
+Inside a scope, a record or handle can be lent for shared or exclusive
+access. A registered ticket can authorize a call through `(borrow ticket)`
+or `(mut ticket)`. Only the cleanup receives `ticket` by ownership.
+The body cannot consume, return or reassign the binding. Returning a
+separate linear value is fine. See the
+[handle example](../examples/linear-borrows.schwa).
 
 ### Control and effects
 
@@ -184,31 +186,31 @@ share the same dispatchers. Here is the counter path.
 ```scheme
 (layout stream
   (exists S)
-  [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
-  [rewind (fn [s (mut (@ S))] (effects read write))]
+  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
+  [rewind (fn [s (@mut S)] (effects read write))]
   [bytes allocation-size])
 
 (layout counter (sub stream) [value i32])
 
-(func (tick [c (mut (@ counter))]) -> i32
+(func (tick [c (@mut counter)]) -> i32
   (inc! (counter.value c))
   (counter.value c))
 
-(func (reset-counter! [c (mut (@ counter))])
+(func (reset-counter! [c (@mut counter)])
   (set! (counter.value c) 0))
 
-(func (make-counter [n i32]) -> (own stream)
+(func (make-counter [n i32]) -> (@own stream)
   (let ([c (new-owned counter
              [turn (function stream.turn tick)]
              [rewind (function stream.rewind reset-counter!)]
              [value n])])
     (pack stream c)))
 
-(func (stream-turn! [s (mut (@ stream))]) -> i32
+(func (stream-turn! [s (@mut stream)]) -> i32
   (effects read write)
   (unpack (p s) (call (stream.turn p) p)))
 
-(func (stream-rewind! [s (mut (@ stream))])
+(func (stream-rewind! [s (@mut stream)])
   (effects read write)
   (unpack (p s) (call (stream.rewind p) p)))
 
@@ -233,7 +235,7 @@ right Wasm ABI and the wrong concrete receiver is an error.
 The package type means, schematically,
 
 ```text
-(own stream)  ≅  ∃S extending stream. own S
+(@own stream)  ≅  ∃S extending stream. (@own S)
 ```
 
 Here `S` already contains the two callback slots and the common
@@ -262,7 +264,7 @@ fields. There is no separate pair of a header and a receiver.
   what `p` provides. Reading a slot does not keep a competing loan
   of the entire receiver alive through the call. The callback is a
   scoped index whose type retains this opening's identity.
-- `(@ T)` is a shared borrow here. `(mut (@ T))` is exclusive.
+- `(@ T)` is a shared borrow here. `(@mut T)` is exclusive.
   Passing an owner to a borrowing parameter reborrows it for the
   call. Mutating a concrete payload is allowed under an exclusive
   borrow. Writing the protected prefix, escaping the receiver and
@@ -310,7 +312,7 @@ signature information. There is no special method invocation rule.
 (func (above [x i32] [env (@ threshold)]) -> i32
   (> x (threshold.limit env)))
 
-(func (make-above [n i32]) -> (own predicate)
+(func (make-above [n i32]) -> (@own predicate)
   (pack predicate
     (new-owned threshold
       [test (function predicate.test above)]
@@ -349,19 +351,19 @@ allocation or dynamic borrow checks are needed.
 
 ```scheme
 (layout point [x i32])
-(layout segment [start (own point)] [end (own? point)])
+(layout segment [start (@own point)] [end (@own? point)])
 
-(func (make-segment [x i32] [length i32] [bounded i32]) -> (own segment)
+(func (make-segment [x i32] [length i32] [bounded i32]) -> (@own segment)
   (let ([a (new-owned point [x x])])
     (if bounded
         (let ([b (new-owned point [x (+ x length)])])
           (new-owned segment [start a] [end b]))
         (new-owned segment [start a] [end none]))))
 
-(func (shift! [p (mut (@ point))] [by i32])
+(func (shift! [p (@mut point)] [by i32])
   (inc! (point.x p) by))
 
-(func (translate! [s (mut (@ segment))] [by i32])
+(func (translate! [s (@mut segment)] [by i32])
   (shift! (segment.start s) by)
   (if-some (p (segment.end s)) (shift! p by)))
 
@@ -383,7 +385,7 @@ needs to manage.
 
 **Construction**
 
-1. Declare a complete child layout first. Use `(own T)` or `(own? T)`
+1. Declare a complete child layout first. Use `(@own T)` or `(@own? T)`
    only as a direct field of a fixed heap record. An owner can name
    a concrete record or an existential prefix. A hidden implementation
    cannot introduce ownership invisible to its prefix. Restrict
@@ -391,7 +393,7 @@ needs to manage.
    numbers or non-linear handles. No static rows, buffers, frames,
    raw references, embedding, counted owners or sums.
 2. At `new-owned`, initialize every user field once. An owned field
-   consumes one available local of exactly `(own T)`. The optional
+   consumes one available local of exactly `(@own T)`. The optional
    form also accepts `none`. Bind a computed owner first. A borrowed
    or cleanup-protected value cannot move. User initializers run in
    source order. Every transfer is checked by binding identity. A
@@ -458,7 +460,7 @@ depth(T)  = max(0, max over fields f of (1 + depth(child(f))))
 Saturate the sum at every addition. Count repeated fields separately
 but never visit the child's descendants to recompute its cost.
 At weights zero through three, generate the release directly. At
-four, create a private checked procedure taking one `(own T)` and
+four, create a private checked procedure taking one `(@own T)` and
 executing `(free! p)`. Only the root of its own body expands directly.
 All callers, including other generated procedures, use ordinary calls.
 Both the effect graph and instruction audit see them. The linker
@@ -508,22 +510,22 @@ assumes E3B and keeps an explicit source to show the full ABI.
 (layout stream
   (exists S)
   (on-destroy ending)
-  [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
-  [ending (fn [s (mut (@ S))] (effects read write))]
+  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
+  [ending (fn [s (@mut S)] (effects read write))]
   [bytes  allocation-size]
-  [below  (own? stream)]
+  [below  (@own? stream)]
   [who    allocation-source])
 
 (layout counter (sub stream) [value i32])
 
-(func (tick [c (mut (@ counter))]) -> i32
+(func (tick [c (@mut counter)]) -> i32
   (inc! (counter.value c))
   (counter.value c))
 
-(func (end-counter [c (mut (@ counter))])
+(func (end-counter [c (@mut counter)])
   (set! (counter.value c) 0))
 
-(func (make-counter [n i32]) -> (own stream)
+(func (make-counter [n i32]) -> (@own stream)
   (let ([c (new-owned counter
              [turn (function stream.turn tick)]
              [ending (function stream.ending end-counter)]
@@ -531,7 +533,7 @@ assumes E3B and keeps an explicit source to show the full ABI.
              [value n])])
     (pack stream c)))
 
-(func (stream-turn! [s (mut (@ stream))]) -> i32
+(func (stream-turn! [s (@mut stream)]) -> i32
   (effects read write)
   (unpack (p s)
     (call (stream.turn p) p)))
@@ -547,14 +549,14 @@ Four operations have distinct permissions.
 
 | Operation | Takes | Result | Runtime work |
 |---|---|---|---|
-| `new-owned counter` | Initializers | `(own counter)` | Allocate and fill |
-| `pack stream c` | Concrete owner | `(own stream)` | None |
+| `new-owned counter` | Initializers | `(@own counter)` | Allocate and fill |
+| `pack stream c` | Concrete owner | `(@own stream)` | None |
 | `unpack (p s)` | Borrow | Body result | Body only |
 | `free! s` | Owner | No value | Cleanup and release |
 
 The same linear obligation passes through a pack into the package.
 The owner of a parent is responsible for every owned child.
-`(own? T)` uses zero for `none`. A live owner is a single nonzero
+`(@own? T)` uses zero for `none`. A live owner is a single nonzero
 Wasm32 address. A frame allocation or borrowed pointer can never be
 promoted into an owner.
 

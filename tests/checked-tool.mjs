@@ -21,7 +21,7 @@ function explain(file, text) {
 const composite = 'examples/composite.schwa';
 for (const [field, mark, offset] of [['start', '', 0], ['end', '?', 4]]) {
   const [d] = ask(0, 'describe', composite, 'segment.' + field);
-  assert.equal(d.storageType, '(own' + mark + ' point)');
+  assert.equal(d.storageType, '(@own' + mark + ' point)');
   assert.equal(d.returns, '(@' + mark + ' point)');
   assert.equal(d.projection, 'borrow');
   assert.equal(d.offsetBytes, offset);
@@ -42,7 +42,12 @@ const linear = 'examples/linear.schwa';
 const [voucher] = ask(0, 'describe', linear, 'voucher');
 assert.equal(voucher.linear, true);
 const [redeem] = ask(0, 'describe', linear, 'redeem!');
-assert.deepEqual(redeem.params.map(p => p.mode), ['exclusive', 'consume']);
+assert.deepEqual(redeem.params.map(p => [p.type, p.mode, p.unit]), [
+  ['(@mut account)', 'exclusive', 'address'],
+  ['voucher', 'consume', null],
+]);
+const [make] = ask(0, 'describe', composite, 'make-segment');
+assert.equal(make.returns, '(@own segment)');
 const [deposit] = ask(0, 'describe', linear, 'deposit');
 assert.deepEqual(deposit.checkedEffects, ['alloc', 'read', 'write', 'release']);
 
@@ -135,6 +140,20 @@ const source = body => writeFileSync(file,
 `);
 try {
   const pkg = dir.replace('/', ' ');
+  // A borrow of a linear token has no address, even when exclusive.
+  writeFileSync(file, `(module (${pkg} input) (checked))
+(handle voucher i32 (linear))
+(func (use [a (borrow voucher)] [b (mut voucher)] [c voucher]) -> i32
+  (unwrap voucher c))
+(func (f) -> i32 42)
+(expose "f" f)`);
+  const [use] = ask(0, 'describe', file, 'use');
+  assert.deepEqual(use.params.map(p => [p.type, p.mode, p.unit]), [
+    ['(borrow voucher)', 'shared', null],
+    ['(mut voucher)', 'exclusive', null],
+    ['voucher', 'consume', null],
+  ]);
+
   writeFileSync(dir + '/lib.schwa', `(library (${pkg} lib) (checked)
   (export inner bump))
 (func inline (inner) -> i32 (effects read) 42)

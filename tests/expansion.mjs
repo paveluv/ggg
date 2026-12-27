@@ -136,17 +136,17 @@ build(calls(20, true), 'inline (32768)', 'level');
 // release per shared subtree and none at all for unreachable disposal.
 function composite(levels, width, { used = true, rows = false } = {}) {
   let s = '(layout t0 [v i32])\n';
-  if (rows) s += '(layout cell [x (own? t0)] [y (own? t0)] [z (own? t0)])\n';
+  if (rows) s += '(layout cell [x (@own? t0)] [y (@own? t0)] [z (@own? t0)])\n';
   for (let i = 1; i <= levels; i++) {
     const fields = Array.from({ length: width }, (_, j) => {
       const child = rows && j ? 'cell' : 't' + (i - 1);
-      return `[c${j} (own? ${child})]`;
+      return `[c${j} (@own? ${child})]`;
     });
     s += `(layout t${i} ${fields.join(' ')})\n`;
   }
   const target = 't' + levels;
   const empty = Array.from({ length: width }, (_, j) => `[c${j} none]`);
-  s += `(func (end [p (own ${target})]) (free! p))\n`;
+  s += `(func (end [p (@own ${target})]) (free! p))\n`;
   return s + body(used ? `(end (new-owned ${target} ${empty.join(' ')}))`
                        : '(nop)');
 }

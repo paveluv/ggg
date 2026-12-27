@@ -175,13 +175,17 @@ For [linear values](language.md#linear-values-and-cleanup), run
 `./schwa-tool describe examples/linear.schwa redeem! --jsonl`.
 The parameter modes are `exclusive` for the account and `consume`
 for the voucher. A shared record parameter has mode `shared`.
+In `examples/linear-borrows.schwa`, compare `subtotal`, `charge!` and
+`finish!`. Each takes an order as its first argument. The modes are
+`shared`, `exclusive` and `consume`. The types are `(borrow order)`,
+`(mut order)` and `order`, all passed as one integer.
 Describing `voucher` gives `linear` set to true. An invalid transfer
 reports `S6005`. Inspect `with-owned` for heap cleanup and
 `with-cleanup` for a user-defined consumer.
 
 For [owned fields](language.md#owned-fields), run
 `./schwa-tool describe examples/composite.schwa segment.end --jsonl`.
-Here `storageType` is `(own? point)`, `projection` is `borrow` and
+Here `storageType` is `(@own? point)`, `projection` is `borrow` and
 `returns` is `(@? point)` for a shared receiver. Use `if-some` to
 borrow the child. The field occupies four bytes at offset four.
 

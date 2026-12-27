@@ -61,14 +61,14 @@ const payload = `
 const fields = `[get (function box.get read-cell)]
     [other (function box.other read-other)]
     [value n]`;
-const make = `(func (make [n i32]) -> (own box)
+const make = `(func (make [n i32]) -> (@own box)
   (pack box (new-owned cell ${fields})))
 `;
 const ready = base + payload + make;
 const shifted = `(layout box (exists E)
   [tag i32] [who allocation-source] [get ${slot}] [bytes allocation-size])
 ${payload}
-(func (make [n i32]) -> (own box)
+(func (make [n i32]) -> (@own box)
   (pack box (new-owned cell
     [tag 7] [get (function box.get read-cell)] [value n])))
 `;
@@ -102,7 +102,7 @@ function scopes() {
 (layout item (sub pair) [value i32])
 (func (sum [a (@ item)] [x i32] [b (@ item)]) -> i32
   (+ (item.value a) x (item.value b)))
-(func (new-item [v i32]) -> (own pair)
+(func (new-item [v i32]) -> (@own pair)
   (pack pair (new-owned item [add (function pair.add sum)] [value v])))
 (func (visit [p (@ pair)]) -> i32 (effects read)
   (unpack (q p) (call (pair.add q) q 2 q)))
@@ -183,9 +183,9 @@ function diagnostics() {
   ]) reject(base.replace('(exists E)', binder));
   for (const field of [
     '(fn [p E] -> i32 (effects))',
-    '(fn [p (own E)] -> i32 (effects))',
+    '(fn [p (@own E)] -> i32 (effects))',
     '(fn [p (@ E)] -> (@ E) (effects))',
-    '(fn [p (@ E)] -> (own E) (effects))',
+    '(fn [p (@ E)] -> (@own E) (effects))',
     '(fn [p (@ F)] -> i32 (effects))',
     '(fn [p i32] -> i32 (effects))',
     '(fn [p (@? E)] -> i32 (effects))',
@@ -211,16 +211,19 @@ function diagnostics() {
     '(function box.get read-wide)',
     '(function box.get read-untyped)',
     '(function box.get read-own)',
+    '(function box.get read-token)',
     '(function box.get 1)',
     '1',
   ]) {
     const mismatch = `
+(handle token i32 (linear))
+(func (read-token [v (borrow token)]) -> i32 7)
 (func (read-borrow [v (@ box)]) -> i32 7)
-(func (read-exclusive [v (mut (@ cell))]) -> i32 7)
+(func (read-exclusive [v (@mut cell)]) -> i32 7)
 (func (read-extra [v (@ cell)] [x i32]) -> i32 x)
 (func (read-wide [v (@ cell)]) -> i64 7)
 (func (read-untyped [x i32]) -> i32 x)
-(func (read-own [v (own cell)]) -> i32 (free! v) 7)
+(func (read-own [v (@own cell)]) -> i32 (free! v) 7)
 `;
     reject(base + payload + mismatch +
            make.replace('(function box.get read-cell)', replacement));
@@ -236,7 +239,7 @@ function diagnostics() {
 (func (lie [s (@ box)]) -> i32 (effects)
   (unpack (p s) (call (box.get p) p)))`, /S6003/);
   reject(ready + `
-(func (dispose! [s (own box)]) (effects write release) (free! s))`, /S6003/);
+(func (dispose! [s (@own box)]) (effects write release) (free! s))`, /S6003/);
   reject(base.replace('(effects read)', '(effects read write)') +
          payload + make + `
 (func (lie [s (@ box)]) -> i32 (effects read)
@@ -252,30 +255,30 @@ function diagnostics() {
     [fields.replace('[get (function box.get read-cell)]', ''), /S5001/],
     [fields + ' [get (function box.get read-cell)]', /S5001/],
   ]) reject(ready + `
-(func (bad [n i32]) -> (own box)
+(func (bad [n i32]) -> (@own box)
   (pack box (new-owned cell ${initializer})))`, why);
   for (const decl of [
     '(const leaked (function box.get read-cell))',
     '(buffer forged cell 2)',
     '(buffer forged box 2)',
     '(layout copy [hidden cell])',
-    '(func (bad [p (@ cell)]) -> (own box) (pack box p))',
-    '(func (bad [p (own box)]) -> (own box) (pack box p))',
-    '(func (bad [p (own cell)]) -> (own box) (pack cell p))',
-    '(func (bad [n i32]) -> (own box) (pack box n))',
-    '(func (bad [n i32]) -> (own box) (new-owned box))',
-    `(func (bad [n i32]) -> (own box)
+    '(func (bad [p (@ cell)]) -> (@own box) (pack box p))',
+    '(func (bad [p (@own box)]) -> (@own box) (pack box p))',
+    '(func (bad [p (@own cell)]) -> (@own box) (pack cell p))',
+    '(func (bad [n i32]) -> (@own box) (pack box n))',
+    '(func (bad [n i32]) -> (@own box) (new-owned box))',
+    `(func (bad [n i32]) -> (@own box)
        (with-frame (r) (let ([p (new r cell ${fields})]) (pack box p))))`,
     `(layout fake [value i32])
-     (func (bad [n i32]) -> (own box)
+     (func (bad [n i32]) -> (@own box)
        (pack box (new-owned fake [value n])))`,
-    `(func (bad [p (own box)]) -> (own box)
+    `(func (bad [p (@own box)]) -> (@own box)
        (unpack (x p) (pack box x)))`,
   ]) reject(ready + decl);
   for (const decl of [
-    '(func (bad [p (own cell)]) -> (own box) p)',
-    '(func (bad [p (own box)]) -> (own cell) p)',
-    `(func (bad [p (own cell)]) -> (own box)
+    '(func (bad [p (@own cell)]) -> (@own box) p)',
+    '(func (bad [p (@own box)]) -> (@own cell) p)',
+    `(func (bad [p (@own cell)]) -> (@own box)
        (let ([q (pack box p)]) (free! p) q))`,
   ]) reject(ready + decl, /S6005/);
 
@@ -284,19 +287,19 @@ function diagnostics() {
   for (const owner of ['box', 'cell']) {
     for (const field of ['get', 'other', 'bytes', 'who']) {
       reject(ready + `
-(func (bad [p (mut (@ ${owner}))])
+(func (bad [p (@mut ${owner})])
   (set! (${owner}.${field} p) 7))`);
     }
   }
   reject(compact + `
-(func (bad [p (mut (@ cell))]) (set! (cell.bytes p) 4))`);
+(func (bad [p (@mut cell)]) (set! (cell.bytes p) 4))`);
   reject(shifted + `
-(func (bad [p (mut (@ cell))]) (set! (cell.tag p) 4))`);
+(func (bad [p (@mut cell)]) (set! (cell.tag p) 4))`);
 
   // Test simultaneous openings, shadowed names and escape through both
   // scalar and resource positions. A saved callback retains its opening.
   const open = body => ready + `
-(func (bad [a (mut (@ box))] [b (mut (@ box))]) -> i32
+(func (bad [a (@mut box)] [b (@mut box)]) -> i32
   (unpack (p a) ${body}))`;
   for (const expr of [
     '(unpack (q b) (call (box.get p) q))',
@@ -317,7 +320,7 @@ function diagnostics() {
   reject(open('(free! a) 0'), /S6005/);
   reject(open('(call (box.get a) p)'), /S6005/);
   reject(ready + `
-(func (bad [a (own box)]) -> i32
+(func (bad [a (@own box)]) -> i32
   (unpack (p a) (free! a) (call (box.get p) p)))`, /S6005/);
   reject(ready + `
 (func (bad [a (@ cell)]) -> i32
@@ -339,20 +342,20 @@ function diagnostics() {
 
   // Exclusive access to one receiver conflicts with all simultaneous
   // access to it, including through a competing path in a later operand.
-  const write = '(fn [p (mut (@ E))] -> i32 (effects write))';
+  const write = '(fn [p (@mut E)] -> i32 (effects write))';
   reject(base.replace(slot, write) + `
 (func (bad [s (@ box)]) -> i32
   (unpack (p s) (call (box.get p) p)))`, /S6005/);
-  const overlap = '(fn [p (mut (@ E))] [q (@ E)] -> i32 (effects read))';
+  const overlap = '(fn [p (@mut E)] [q (@ E)] -> i32 (effects read))';
   reject(base.replace(slot, overlap) + `
-(func (bad [s (mut (@ box))]) -> i32
+(func (bad [s (@mut box)]) -> i32
   (unpack (p s) (call (box.get p) p p)))`, /S6005/);
   reject(base.replace(slot, write) + `
-(func (bad [s (mut (@ box))]) -> i32
+(func (bad [s (@mut box)]) -> i32
   (unpack (p s) (unpack (q s) (call (box.get p) p))))`, /S6005/);
-  const later = '(fn [p (mut (@ E))] [x i32] -> i32 (effects read write))';
+  const later = '(fn [p (@mut E)] [x i32] -> i32 (effects read write))';
   reject(base.replace(slot, later) + `
-(func (bad [s (mut (@ box))]) -> i32
+(func (bad [s (@mut box)]) -> i32
   (unpack (p s) (call (box.get p) p (call (box.other p) p))))`, /S6005/);
   console.log(refused, 'invalid packages, slots, openings and effects refused');
 }

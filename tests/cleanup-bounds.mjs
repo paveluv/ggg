@@ -60,7 +60,7 @@ function guards() {
   // The first resource needs protection during the second acquisition.
   guarded(`${point}
 (tag (lost))
-(func (later) -> (own point) (effects alloc write throw)
+(func (later) -> (@own point) (effects alloc write throw)
   (when 1 (throw lost))
   ${fresh})
 (func (run) -> i32

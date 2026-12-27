@@ -2,17 +2,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
-const fields = '[a (own point)] [b (own? point)] [k i32]';
+const fields = '[a (@own point)] [b (@own? point)] [k i32]';
 const defs = `
 (layout point [x i32])
 (layout other [x i32])
 (layout pair ${fields})
 (tag (lost))
 (func (delta) -> i32 1)
-(func (make) -> (own pair)
+(func (make) -> (@own pair)
   (let ([a (new-owned point [x 40])])
     (new-owned pair [a a] [b none] [k (delta)])))
-(func (add! [p (mut (@ point))]) (inc! (point.x p)))
+(func (add! [p (@mut point)]) (inc! (point.x p)))
 (func (run) -> i32
   (with-owned ([p (make)])
     (add! (pair.a p))
@@ -39,15 +39,15 @@ for (const flags of [[], ['--chez']]) {
   // A replacement cannot introduce a cycle via an earlier definition.
   // A valid reorder must update both field access and cleanup code.
   check(flags, `
-(layout point [x (own? pair)])
+(layout point [x (@own? pair)])
 (run)
-(layout pair ${fields.replace('own point', 'own other')})
+(layout pair ${fields.replace('@own point', '@own other')})
 (run)
-(layout pair ${fields.replace('own? point', 'own point')})
+(layout pair ${fields.replace('@own? point', '@own point')})
 (run)
-(layout pair ${fields.replace('own point', 'own? point')})
+(layout pair ${fields.replace('@own point', '@own? point')})
 (run)
-(layout pair [k i32] [b (own? point)] [a (own point)])
+(layout pair [k i32] [b (@own? point)] [a (@own point)])
 (run)
 (func (delta) -> i32 2)
 (run)
@@ -58,21 +58,21 @@ for (const flags of [[], ['--chez']]) {
   check(flags, `
 (func (delta) -> i32 (throw lost))
 (run)
-(func (add! [p (own point)]) (free! p))
+(func (add! [p (@own point)]) (free! p))
 (run)
-(func (add! [p (mut (@ point))]) (inc! (point.x p) 3))
+(func (add! [p (@mut point)]) (inc! (point.x p) 3))
 (run)
 `, [42, 42, 44], [6005, 6005]);
 
   // Replacing a child type at the same byte offset crosses the threshold
   // for sharing a release routine, while its parent stays shared. Releasing
   // many times makes even one missed small child exhaust the heap.
-  const box = '(layout box [inside (own point)] [tail (own point)])';
+  const box = '(layout box [inside (@own point)] [tail (@own point)])';
   const leaf = '(new-owned point [x 1])';
-  const make = `(func (make-box) -> (own box)
+  const make = `(func (make-box) -> (@own box)
     (let ([a ${leaf}] [b (new-owned point [x 10])])
       (new-owned box [inside a] [tail b])))`;
-  const parent = '(layout parent [label (own point)] [part (own box)])';
+  const parent = '(layout parent [label (@own point)] [part (@own box)])';
   // Drop and recreate an unused layout. Once a caller depends on it,
   // replacing it with a function must roll back the generated helper too.
   // Repeating its declaration must retain that helper for the next edit.
@@ -83,7 +83,7 @@ ${parent}
 (func (parent) -> i32 3)
 ${parent}
 ${parent}
-(func (cleanup! [v (own parent)]) (free! v))
+(func (cleanup! [v (@own parent)]) (free! v))
 (func (one) -> i32
   (let ([a (make-box)] [b ${leaf}])
     (with-cleanup ([v (new-owned parent [label b] [part a]) cleanup!])
@@ -94,12 +94,12 @@ ${parent}
     result))
 (run)
 (begin
-  ${box.replace('inside (own point)', 'inside (own pair)')}
+  ${box.replace('inside (@own point)', 'inside (@own pair)')}
   ${make.replace(leaf, '(make)').replace('[x 10]', '[x 20]')})
 (run)
 ${box}
 (run)
-(layout box [tail (own point)] [inside (own pair)])
+(layout box [tail (@own point)] [inside (@own pair)])
 (run)
 (begin ${box} ${make})
 (run)

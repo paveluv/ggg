@@ -4,46 +4,46 @@
 ;; small counter and the adjustable stepper share the same dispatcher.
 (layout stream
   (exists S)
-  [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
-  [rewind (fn [s (mut (@ S))] (effects read write))]
+  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
+  [rewind (fn [s (@mut S)] (effects read write))]
   [bytes allocation-size])
 
 (layout counter (sub stream) [value i32])
 (layout stepper (sub stream) [value i32] [step i32] [start i32])
 
-(func (tick [c (mut (@ counter))]) -> i32
+(func (tick [c (@mut counter)]) -> i32
   (inc! (counter.value c))
   (counter.value c))
 
-(func (reset-counter! [c (mut (@ counter))])
+(func (reset-counter! [c (@mut counter)])
   (set! (counter.value c) 0))
 
-(func (advance [s (mut (@ stepper))]) -> i32
+(func (advance [s (@mut stepper)]) -> i32
   (inc! (stepper.value s) (stepper.step s))
   (stepper.value s))
 
-(func (reset-stepper! [s (mut (@ stepper))])
+(func (reset-stepper! [s (@mut stepper)])
   (set! (stepper.value s) (stepper.start s)))
 
-(func (make-counter [n i32]) -> (own stream)
+(func (make-counter [n i32]) -> (@own stream)
   (let ([c (new-owned counter
              [turn (function stream.turn tick)]
              [rewind (function stream.rewind reset-counter!)]
              [value n])])
     (pack stream c)))
 
-(func (make-stepper [n i32] [step i32]) -> (own stream)
+(func (make-stepper [n i32] [step i32]) -> (@own stream)
   (pack stream
     (new-owned stepper
       [turn (function stream.turn advance)]
       [rewind (function stream.rewind reset-stepper!)]
       [value n] [step step] [start n])))
 
-(func (stream-turn! [s (mut (@ stream))]) -> i32
+(func (stream-turn! [s (@mut stream)]) -> i32
   (effects read write)
   (unpack (p s) (call (stream.turn p) p)))
 
-(func (stream-rewind! [s (mut (@ stream))])
+(func (stream-rewind! [s (@mut stream)])
   (effects read write)
   (unpack (p s) (call (stream.rewind p) p)))
 

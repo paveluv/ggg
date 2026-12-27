@@ -1,0 +1,34 @@
+(module (examples linear-borrows) (checked))
+
+;; A single open order authorizes access to the running subtotal.
+;; The order number travels by value. Only checkout issues an order.
+(handle order i32 (linear))
+(buffer pending i32 1)
+(buffer receipt i32 1)
+
+(func (subtotal [o (borrow order)]) -> i32 (effects read)
+  (^ (slice-at pending 0)))
+
+(func (charge! [o (mut order)] [cents i32]) (effects read write)
+  (let ([next (+ (subtotal o) cents)]
+        [xs (mut (slice i32)) pending])
+    (set! (^ (slice-at xs 0)) next)))
+
+(func (finish! [o order]) (effects read write)
+  (let ([id (unwrap order o)]
+        [xs (mut (slice i32)) pending]
+        [ys (mut (slice i32)) receipt])
+    (set! (^ (slice-at xs 0)) 0)
+    (set! (^ (slice-at ys 0)) id)))
+
+(func (checkout [id i32] [item i32] [tax i32]) -> i32
+  (with-cleanup ([o (wrap order id) finish!])
+    (charge! o item)
+    (when (= tax 0) (return (subtotal o)))
+    (charge! o tax)
+    (subtotal o)))
+
+(func (last-order) -> i32 (^ (slice-at receipt 0)))
+
+(expose "checkout" checkout)
+(expose "last-order" last-order)

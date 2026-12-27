@@ -4,8 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { build, cleanup, dir, instantiate, run } from './checked-build.mjs';
 
 const make = `(layout point [x i32])
-(layout box [child (own point)])
-(func (make [x i32]) -> (own box)
+(layout box [child (@own point)])
+(func (make [x i32]) -> (@own box)
   (let ([p (new-owned point [x x])])
     (new-owned box [child p])))
 `;
@@ -20,7 +20,7 @@ const shared = make + `(tag (lost))
 (func (read-x [b (@ box)] [fail i32]) -> i32 (effects read throw)
   (when fail (throw lost))
   (point.x (box.child b)))
-(func (dispose [b (own box)]) (free! b))
+(func (dispose [b (@own box)]) (free! b))
 (func (run [x i32] [fail i32]) -> i32
   (with-cleanup ([b (make x) dispose]) (read-x b fail)))
 (expose "run" run)`;

@@ -10,9 +10,110 @@ nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
 the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
-(M6E3A), bounded cleanup (M6E3B) and checked function imports. See the
+(M6E3A), bounded cleanup (M6E3B), checked function imports and loans
+of linear handles. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Place syntax and linear loans
+
+Baseline `abaa0c1` is the first checked library. Checked place types
+now keep the address marker. Replace `(mut (@ T))` with `(@mut T)`,
+`(own T)` with `(@own T)` and `(own? T)` with `(@own? T)`. The last
+form is for optional owned children. Shared `(@ T)`, nullable `(@? T)`,
+mutable slices, vectors and the unrelated shader memory clause
+`(own 8)` keep their spelling. There are no compatibility aliases.
+
+### Contract and code
+
+- Any linear handle declared in a checked module can be lent to a
+  direct function. Use `(borrow T)` for shared access, `(mut T)` for
+  exclusive access and plain `T` to transfer the obligation.
+  Both compilers infer the caller's action from the signature.
+  The loan checker uses the same binding identities, reborrowing
+  rules and evaluation order for records and handles.
+- [Checkout](examples/linear-borrows.schwa) lends a registered order
+  exclusively to `charge!`, which lends it to `subtotal`. On normal
+  return and early exit `finish!` consumes it. A borrower can pass
+  on the loan but cannot unwrap, store or consume the order.
+  Permissions govern the handle. Effects on the module's state
+  are checked separately. External handle validity and issuance
+  remain the issuer's responsibility.
+- The [new test](tests/linear-borrows.mjs) compares all 98 bytes
+  with [WAT](tests/reference-linear-borrows.wat). Bodies are 4, 6
+  and 9 bytes. Each loan passes the original integer. There is
+  no descriptor, extra pointer, allocation or runtime ownership flag.
+  Both compilers reject 51 invalid cases. Both REPLs preserve the
+  previous caller after incompatible edits with unchanged Wasm types.
+  `describe` preserves the source spelling, mode and address unit.
+- Existing linear, composite, stream and predicate examples are
+  byte-identical to the baseline with both compilers, at 527, 703,
+  864 and 568 bytes. Both phases of [compiler tests](tests/compile.sh)
+  passed, including 35 checked commands, self-hosting and high memory.
+  Both compilers agreed on all 645 diagnostic fixtures. Cancellation
+  and session thread tests also passed. Repeated layouts at depths
+  1, 4, 6, 8, 10, 12 and 16 remain 517, 705, 809, 915, 1,020,
+  1,126 and 1,338 bytes.
+
+### Compiler growth
+
+| Metric | First library | Loans | Change |
+|---|---:|---:|---:|
+| Core bytes | 392,710 | 392,730 | +20 |
+| REPL bytes | 343,326 | 343,331 | +5 |
+| Tool backend bytes | 404,509 | 404,493 | −16 |
+| Self-build arena requests | 1,320,120 | 1,319,102 | −1,018 |
+| Requested bytes | 41,184,482 | 41,162,827 | −21,655 |
+| Peak arena bytes | 42,706,160 | 42,641,544 | −64,616 |
+
+The first working core added 216 bytes. Recognizing the type head
+once in storage checks saved 154. Grouping the nominal tags in
+permission order saved another 42. The compiler already interns
+types by aligned declaration address. Its low bits keep shared,
+exclusive and ordinary nominal types distinct through edits. Only
+matching declarations can weaken a permission. Wasm sees one i32.
+
+The core code section shrank 58 bytes and data grew 78. Static memory
+grew 80 bytes to 143,760. Net source growth in `schwa/` and `meta/`
+was 31 lines. On fixed baseline source the arena used three more
+requests, 25 more requested bytes and unchanged peak. On Tailwind
+it used two more requests, 17 more requested bytes and unchanged
+peak. Both outputs remained identical.
+
+[Fresh processes](tools/compiler-growth.mjs) on a Threadripper PRO
+9965WX with Node 26.14.0. Three warmups, 61 alternating pairs per
+run. Each compiler rebuilt itself byte for byte. The first two
+runs overlapped the regression suite.
+
+| Input | CPU | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 3 | 165.82 → 166.79 | +0.59% | 171.20 → 171.50 |
+| Self | 9 | 155.96 → 158.06 | +1.35% | 161.69 → 161.91 |
+| Self repeat | 9 | 150.65 → 150.59 | −0.04% | 152.93 → 152.79 |
+| Tailwind | 3 | 66.23 → 66.15 | −0.12% | 68.54 → 68.44 |
+| Tailwind | 9 | 59.63 → 59.91 | +0.47% | 61.68 → 63.72 |
+| Tailwind repeat | 9 | 58.27 → 58.98 | +1.22% | 60.68 → 60.68 |
+| Tiny | 3 | 25.31 → 25.39 | +0.31% | 27.05 → 26.77 |
+| Tiny | 9 | 20.94 → 21.02 | +0.39% | 24.46 → 25.21 |
+| Tiny repeat | 9 | 20.10 → 20.15 | +0.26% | 21.41 → 21.49 |
+
+One Tailwind run exceeded the 1% fixed-input review target.
+An isolated 151-pair repeat on CPU 9 gave 58.09 → 58.15 ms
+(+0.11%) and 59.71 → 60.64 ms at p95. [Warm fixed compiler
+builds](schwa-review/cleanup-cost.mjs) on CPU 5 measured
+59.454 → 59.992 ms (61 pairs) and 57.034 → 58.214 ms (101 pairs).
+The second was +2.07%. Repeating 101 pairs without the regression
+suite gave 53.318 → 53.090 ms on CPU 3 and 53.773 → 54.150 ms on
+CPU 9. No consistent breach emerged. Temporary call counters showed
+683 extra nominal tests in 126,180 type comparisons on fixed compiler
+source and 61 in 23,799 on Tailwind. Neither input entered the
+handle loan branch. The profiled builds emitted identical bytes.
+
+Chez bootstraps on CPU 5 across 31 pairs took 1,067.71 → 1,055.31 ms
+at median and 1,101.10 → 1,107.43 ms at p95. Since M0 the core grew
+47,550 bytes (+13.78%). In 61 pairs on CPU 7 fresh self-build median
+rose from 138.98 to 151.79 ms (+9.21%). Tailwind and tiny grew 2.59%
+and 1.50% respectively over M0.
 
 ## First checked library
 

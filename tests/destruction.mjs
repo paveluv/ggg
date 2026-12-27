@@ -16,16 +16,16 @@ const sample = `
 (layout large (sub item) [id i32] [extra i32])
 (func (small-id [p (@ small)]) -> i32 (small.id p))
 (func (large-id [p (@ large)]) -> i32 (large.id p))
-(layout pair [left (own item)] [right (own? item)])
-(layout packet [a (own pair)] [b (own pair)])
+(layout pair [left (@own item)] [right (@own? item)])
+(layout packet [a (@own pair)] [b (@own pair)])
 (layout group (exists Q)
   [get (fn [p (@ Q)] -> i32 (effects read))]
-  [x (own packet)] [y (own packet)] [bytes allocation-size])
+  [x (@own packet)] [y (@own packet)] [bytes allocation-size])
 (layout bundle (sub group) [n i32])
 (func (bundle-id [p (@ bundle)]) -> i32 (bundle.n p))
 (tag (lost [why i32]))
 
-(func (make-pair [both i32]) -> (own pair)
+(func (make-pair [both i32]) -> (@own pair)
   (let ([l (pack item (new-owned small
              [get (function item.get small-id)] [id 1]))])
     (if both
@@ -34,16 +34,16 @@ const sample = `
           (new-owned pair [right r] [left l]))
         (new-owned pair [right none] [left l]))))
 
-(func (make-packet) -> (own packet)
+(func (make-packet) -> (@own packet)
   (let ([a (make-pair 1)] [b (make-pair 0)])
     (new-owned packet [b b] [a a])))
 
-(func (make-bundle) -> (own bundle)
+(func (make-bundle) -> (@own bundle)
   (let ([x (make-packet)] [y (make-packet)])
     (new-owned bundle [x x] [y y]
       [get (function group.get bundle-id)] [n 42])))
 
-(func (later [n i32]) -> (own pair)
+(func (later [n i32]) -> (@own pair)
   (when (= n 3) (throw lost n))
   (make-pair 1))
 
@@ -130,7 +130,7 @@ try {
   // Only the generated helper reads the fields. Omitting this edge
   // from the effect graph would make the incorrect bound pass.
   build(sample + `
-(func (forget [b (own bundle)]) (effects write release) (free! b))`,
+(func (forget [b (@own bundle)]) (effects write release) (free! b))`,
         /S6003: .*read/);
   const ordinary = instantiate(build(sample));
   const allocations = [], releases = [];

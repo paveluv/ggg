@@ -13,9 +13,9 @@ function repeated(depth) {
   let code = '(layout t0 [v i32])\n';
   for (let i = 1; i <= depth; i++) {
     const prev = 't' + (i - 1);
-    code += `(layout t${i} [a (own? ${prev})] [b (own? ${prev})])\n`;
+    code += `(layout t${i} [a (@own? ${prev})] [b (@own? ${prev})])\n`;
   }
-  code += `(func (dispose [p (own t${depth})]) (free! p))
+  code += `(func (dispose [p (@own t${depth})]) (free! p))
 (func (run) (dispose (new-owned t${depth} [a none] [b none])))
 (expose "run" run)`;
   const bytes = build(code);

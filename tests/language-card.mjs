@@ -240,6 +240,9 @@ ${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
 Each linear value must be consumed once on every completing path.
 The prelude macro \`with-owned\` adds \`free!\` to each binding.
 A general cleanup accepts one value and cannot throw or call the host.
+For a linear handle, \`(borrow ticket)\` lends shared access and
+\`(mut ticket)\` lends exclusive access. Both pass the handle as one
+\`i32\`. Only \`finish!\` consumes this ticket and can unwrap it.
 
 \`\`\`scheme
 (layout point [x i32])
@@ -249,7 +252,9 @@ ${checkedDescription('with-cleanup').exampleContext}
 ${examples(checkedDescription, ['with-cleanup'])}
 \`\`\`
 
-An owned field consumes a named owner. Read through a borrow.
+A record place uses \`(@ point)\` for shared access, \`(@mut point)\` for
+exclusive access and \`(@own point)\` for ownership. Moving a record
+into an owned field consumes its named owner. Reading the field borrows.
 Match an optional child with \`if-some\`. Cleanup releases children
 in reverse field order before releasing the parent.
 

@@ -477,7 +477,7 @@ disagreement between branches, or an invalid transfer.
 (handle voucher i32 (linear))
 (layout account [balance i32])
 
-(func (redeem! [a (mut (@ account))] [v voucher])
+(func (redeem! [a (@mut account)] [v voucher])
   (let ([credit (unwrap voucher v)])
     (set! (account.balance a) (+ (account.balance a) credit))))
 
@@ -497,14 +497,14 @@ the caller's binding. Only the issuer can `wrap` a fresh voucher or
 The issuer decides which integers to issue. The voucher is one `i32`
 and needs no heap. Use an ordinary handle when copies are legitimate.
 
-- `(new-owned T [field value] ...)` creates an `(own T)`. Use a
+- `(new-owned T [field value] ...)` creates an `(@own T)`. Use a
   nonempty, unsealed record. It may also own child records.
   Supply each user field once. Initialization runs in source
   order. The record becomes available only after the last store.
   The private 64 KiB heap rounds up to eight bytes. A failed
   allocation traps.
-- `[p (own T)]` consumes the caller's owner. `[p (@ T)]` borrows a
-  named record for reading. `[p (mut (@ T))]` borrows exclusively.
+- `[p (@own T)]` consumes the caller's owner. `[p (@ T)]` borrows a
+  named record for reading. `[p (@mut T)]` borrows exclusively.
   Loans extend from argument evaluation through the call. A direct
   internal function can return an owner or a linear handle. Keep
   both out of aliases, callbacks, tail calls and public interfaces.
@@ -514,6 +514,75 @@ and needs no heap. Use an ordinary handle when copies are legitimate.
   frame record cannot be freed this way. To use an owner locally and
   release it on every exit, choose `with-owned`. Its [prelude
   macro](../meta/prelude.schwa) supplies `free!` to `with-cleanup`.
+
+#### Borrowing a linear handle
+
+A linear handle is a value. Its permission determines what the recipient
+can do with this issuance. Read the contract at the parameter. The
+caller always passes the name without any extra operation.
+
+| Permission | Record place | Linear handle |
+|---|---|---|
+| Share during the call | `(@ point)` | `(borrow order)` |
+| Lend exclusively | `(@mut point)` | `(mut order)` |
+| Transfer the obligation | `(@own point)` | `order` |
+
+In [checkout](../examples/linear-borrows.schwa) an open order authorizes
+access to the module's running subtotal. The example keeps one subtotal.
+The handle does not enforce uniqueness of order numbers or associate
+a separate buffer with each number.
+
+```scheme
+(module (examples linear-borrows) (checked))
+(handle order i32 (linear))
+(buffer pending i32 1)
+(buffer receipt i32 1)
+
+(func (subtotal [o (borrow order)]) -> i32 (effects read)
+  (^ (slice-at pending 0)))
+
+(func (charge! [o (mut order)] [cents i32]) (effects read write)
+  (let ([next (+ (subtotal o) cents)]
+        [xs (mut (slice i32)) pending])
+    (set! (^ (slice-at xs 0)) next)))
+
+(func (finish! [o order]) (effects read write)
+  (let ([id (unwrap order o)]
+        [xs (mut (slice i32)) pending]
+        [ys (mut (slice i32)) receipt])
+    (set! (^ (slice-at xs 0)) 0)
+    (set! (^ (slice-at ys 0)) id)))
+
+(func (checkout [id i32] [item i32] [tax i32]) -> i32
+  (with-cleanup ([o (wrap order id) finish!])
+    (charge! o item)
+    (when (= tax 0) (return (subtotal o)))
+    (charge! o tax)
+    (subtotal o)))
+
+(expose "checkout" checkout)
+```
+
+The exclusive borrower `charge!` can lend `o` to `subtotal`. When
+`subtotal` returns, exclusive access resumes. On either exit,
+`finish!` receives ownership and can consume it with `unwrap`.
+The three modes pass one unchanged `i32`. No address is taken.
+
+- Use a named live handle, an existing borrower or a binding registered
+  with `with-cleanup`. Bind an acquisition before lending it. Loans
+  start during argument evaluation and end after the call. Multiple
+  shared loans may overlap. An exclusive loan excludes any other use
+  of that binding, including in a later argument of the same call.
+- A borrower can pass the handle on within its permission. It cannot
+  unwrap, replace, store, return, move or register the handle for
+  cleanup. A shared borrower cannot lend exclusively. `S6005` reports
+  invalid uses. Handle permissions govern the token. Functions still
+  declare or infer effects on any buffers they access.
+- These forms are for linear handles in direct, non-inline functions
+  of a checked module. Loans cannot cross the host, callback or
+  checked-library boundary. Copyable handles remain ordinary values.
+
+#### Scoped cleanup
 
 A general cleanup can settle a protocol obligation. This example
 writes an acknowledgement when the body exits.
@@ -537,8 +606,8 @@ writes an acknowledgement when the body exits.
   even indirectly. Its effects count in the caller. A custom action
   receives the entire obligation. There is no additional free.
 - Acquire left to right. After each success the scope owns that
-  value. The body may borrow a record. A registered handle is opaque
-  until cleanup. No registered value can move or escape.
+  value. The body can borrow a registered record or handle, including
+  exclusively. Only its cleanup can consume it. No binding can escape.
 - Evaluate the outgoing value, then call the crossed cleanups in
   reverse order on fallthrough, return, jumps and Schwa exceptions.
   This includes failure of a later initializer. The same rules as for
@@ -564,22 +633,22 @@ may be absent.
 
 ```scheme
 (layout point [x i32])
-(layout segment [start (own point)] [end (own? point)])
+(layout segment [start (@own point)] [end (@own? point)])
 
-(func (bounded [a (own point)] [b (own point)]) -> (own segment)
+(func (bounded [a (@own point)] [b (@own point)]) -> (@own segment)
   (new-owned segment [start a] [end b]))
 
-(func (unbounded [a (own point)]) -> (own segment)
+(func (unbounded [a (@own point)]) -> (@own segment)
   (new-owned segment [start a] [end none]))
 
-(func (translate! [s (mut (@ segment))] [by i32])
+(func (translate! [s (@mut segment)] [by i32])
   (inc! (point.x (segment.start s)) by)
   (if-some (p (segment.end s)) (inc! (point.x p) by)))
 ```
 
 - Declare child layouts first. A field initializer consumes a named,
   available owner of exactly the declared layout. Bind a computed
-  child with `let` first. `none` is also valid for `own?`. A scoped
+  child with `let` first. `none` is also valid for `@own?`. A scoped
   `with-owned` binding already has a cleanup and cannot move.
 - The link is fixed. Access lends the child for the expression,
   borrowing call or `let` body. Use `if-some` for an optional field.
@@ -606,8 +675,8 @@ both the normal and exceptional paths.
 
 ```scheme
 (tag (lost))
-(func (dispose [s (own segment)]) (free! s))
-(func (visit [s (own segment)] [fail i32]) -> i32
+(func (dispose [s (@own segment)]) (free! s))
+(func (visit [s (@own segment)] [fail i32]) -> i32
   (with-cleanup ([p s dispose])
     (when fail (throw lost))
     (point.x (segment.start p))))
@@ -631,7 +700,7 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
 (func (above [x i32] [env (@ threshold)]) -> i32
   (> x (threshold.limit env)))
 
-(func (make-above [n i32]) -> (own predicate)
+(func (make-above [n i32]) -> (@own predicate)
   (pack predicate
     (new-owned threshold
       [test (function predicate.test above)]
@@ -647,7 +716,7 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
 - Declare one witness first. Each `fn` slot requires a borrow of
   the witness, an explicit effect bound, and optionally numeric
   arguments and a numeric result. Use `(@ E)` for reading or
-  `(mut (@ E))` for exclusive access. Argument order is significant.
+  `(@mut E)` for exclusive access. Argument order is significant.
 - Give each concrete implementation a direct `sub` prefix. Use
   `new-owned` and initialize every user field. The checker substitutes
   the concrete type in each slot, including unused ones. The slot name,

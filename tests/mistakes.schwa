@@ -3289,7 +3289,7 @@
 ;;; a scoped owner cannot be released twice
 (checked)
 (layout point [x i32])
-(func (bad [p (own point)])
+(func (bad [p (@own point)])
   (with-cleanup ([q p free!]) (free! q)))
 ;;; a cleanup must not throw
 (checked)
@@ -3318,17 +3318,17 @@
 ;;; one child cannot be moved into two fields
 (checked)
 (layout point [x i32])
-(layout pair [a (own point)] [b (own point)])
-(func (bad [p (own point)]) -> (own pair)
+(layout pair [a (@own point)] [b (@own point)])
+(func (bad [p (@own point)]) -> (@own pair)
   (new-owned pair [a p] [b p]))
 ;;; a child loan keeps its parent alive
 (checked)
 (layout point [x i32])
-(layout pair [a (own point)])
-(func (bad [p (own pair)]) -> i32
+(layout pair [a (@own point)])
+(func (bad [p (@own pair)]) -> i32
   (let ([x (pair.a p)]) (free! p) (point.x x)))
 ;;; an optional field requires a presence check
 (checked)
 (layout point [x i32])
-(layout pair [a (own? point)])
+(layout pair [a (@own? point)])
 (func (bad [p (@ pair)]) -> i32 (point.x (pair.a p)))

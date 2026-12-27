@@ -11,7 +11,7 @@
 (func (above [x i32] [env (@ threshold)]) -> i32
   (> x (threshold.limit env)))
 
-(func (make-above [n i32]) -> (own predicate)
+(func (make-above [n i32]) -> (@own predicate)
   (pack predicate
     (new-owned threshold
       [test (function predicate.test above)]

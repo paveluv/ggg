@@ -1827,10 +1827,9 @@
           (when (map-has? names name) (bad-package p line))
           (map-put! names name 1)
           (unless t
-            (let ([mut (headed? type w-mut)])
-              (when (and mut (= (form-length type) 2))
-                (set! type (form-car (form-cdr type))))
-              (unless (and (headed? type w-@) (= (form-length type) 2)
+            (let ([mut (headed? type w-@mut)])
+              (unless (and (or mut (headed? type w-@))
+                           (= (form-length type) 2)
                            (= (form-car (form-cdr type)) witness))
                 (bad-package p line))
               (set! found 1)
@@ -1911,10 +1910,10 @@
        (unless (and (= (form-length type) 2)
                     (!= (form-car (form-cdr type)) witness))
          (bad-owner f line))
-       (set! t (resource-type (list2 (form-symbol (sure c-forms) w-own)
+       (set! t (resource-type (list2 (form-symbol (sure c-forms) w-@own)
                                      (form-car (form-cdr type)) line)))
        (unless t (bad-owner f line))
-       (when (headed? type w-own?) (set! t (at-like t 8 0)))]
+       (when (headed? type w-@own?) (set! t (at-like t 8 0)))]
       [(and witness (headed? type w-fn))
        (set! t (read-slot l who (sure witness) (sure type) line))
        (set! slot 1)]
@@ -3609,7 +3608,7 @@
     (set! x (form-cdr x)))
   (and (form-id? x)
        (one-of (form-atom x) w-with-frame w-macro w-vec w-new-owned
-               w-free! w-with-cleanup w-own w-own?)))
+               w-free! w-with-cleanup w-@own w-@own?)))
 
 ;;; ---------------------------------------------------------------- mistakes
 ;;; A build that is asked to may go on after a mistake, and say more

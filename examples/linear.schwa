@@ -5,7 +5,7 @@
 (handle voucher i32 (linear))
 (layout account [balance i32])
 
-(func (redeem! [a (mut (@ account))] [v voucher])
+(func (redeem! [a (@mut account)] [v voucher])
   (let ([credit (unwrap voucher v)])
     (set! (account.balance a) (+ (account.balance a) credit))))
 

@@ -1,6 +1,6 @@
 // Run at the new root after building out/schwac.wasm in both trees.
 // node schwa-review/cleanup-cost.mjs PATH-TO-E3A [pairs]
-// Same input, libraries and runner. Cache each compiled Wasm module,
+// Same workload, libraries and runner. Cache each compiled Wasm module,
 // make a new instance per build, and time main including file I/O.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,13 @@ const count = Number(pairs);
 assert.ok(base && Number.isSafeInteger(count) && count > 0);
 const root = process.cwd();
 const path = 'out/schwac.wasm';
-const compilers = [base, root].map(dir =>
+const roots = [base, root];
+// Historical compilers used a different spelling for owned places.
+// Translate the sample outside the timed region.
+const owners = roots.map(dir =>
+  readFileSync(resolve(dir, 'schwa/words.schwa'), 'utf8').includes('@own')
+    ? '@own' : 'own');
+const compilers = roots.map(dir =>
   new WebAssembly.Module(readFileSync(resolve(dir, path))));
 process.chdir(base);
 const dir = mkdtempSync('out/cleanup-');
@@ -24,26 +30,32 @@ function sample(depth, width, sites) {
   const code = [`(module (${dir.replace('/', ' ')} sample) (checked))`,
                 '(layout t0 [x i32])'];
   for (let i = 1; i <= depth; i++) {
-    const fs = columns.map(k => `[${k} (own? t${i - 1})]`);
+    const fs = columns.map(k => `[${k} (@own? t${i - 1})]`);
     code.push(`(layout t${i} ${fs.join(' ')})`);
   }
   const fields = columns.map(k => `[${k} none]`).join(' ');
   // Zero keeps an unused release. Null declares only the layouts.
   if (sites !== null) {
-    code.push(`(func (dispose [p (own ${t})]) (free! p))`);
+    code.push(`(func (dispose [p (@own ${t})]) (free! p))`);
   }
   const make = `(new-owned ${t} ${fields})`;
   const body = sites === 1 ? `(dispose ${make})` :
     sites ? `(free! ${make})\n`.repeat(sites) : '(nop)';
   code.push(`(func (run) ${body})`, '(expose "run" run)');
-  writeFileSync(src, code.join('\n'));
-  return src;
+  const text = code.join('\n');
+  return owners.map(owner => text.replaceAll('@own', owner));
 }
 
-function measure(label, file, indices = [0, 1]) {
+function measure(label, texts, indices = [0, 1]) {
+  const file = texts ? src : 'schwa/schwac.schwa';
   const samples = [[], []], results = [];
+  let current;
   for (let i = -5; i < count; i++) {
     for (const j of i & 1 ? indices.toReversed() : indices) {
+      if (texts && current !== texts[j]) {
+        current = texts[j];
+        writeFileSync(file, current);
+      }
       const e = nodeInstance(compilers[j], [file, out], undefined,
                              { host: { log() {} } });
       const start = performance.now();
@@ -71,7 +83,7 @@ function measure(label, file, indices = [0, 1]) {
 
 try {
   console.log('case build bytes median-ms p95-ms', count, 'pairs');
-  measure('fixed-self', 'schwa/schwac.schwa');
+  measure('fixed-self');
   measure('small', sample(1, 2, 1));
   measure('layouts-only', sample(12, 2, null));
   measure('deep', sample(12, 2, 1));

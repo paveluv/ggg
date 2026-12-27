@@ -8,7 +8,7 @@ const slot = '(fn [env (@ T)] -> i32 (effects read))';
 const header = `(layout box (exists T)
   [get ${slot}] [also ${slot}]
   [bytes allocation-size] [who allocation-source])`;
-const make = `(func (make) -> (own box)
+const make = `(func (make) -> (@own box)
   (pack box
     (new-owned item
       [get (function box.get read-item)]
@@ -56,7 +56,7 @@ for (const flags of [[], ['--chez']]) {
 (run)
 (func (read-item [i (@ other)]) -> i32 100)
 (run)
-(func (read-item [i (mut (@ item))]) -> i32 100)
+(func (read-item [i (@mut item)]) -> i32 100)
 (run)
 (func (read-item [i (@ item)]) -> i32 (+ (item.value i) 4))
 (run)
@@ -82,7 +82,7 @@ ${make.replace('box.get read-item', 'box.also read-item')}
 (run)
 ${header.replace('(effects read)', '(effects read write)')}
 (run)
-${header.replace('(@ T)', '(mut (@ T))')}
+${header.replace('(@ T)', '(@mut T)')}
 (run)
 ${swapped}
 (run)

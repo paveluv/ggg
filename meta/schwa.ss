@@ -2033,12 +2033,18 @@
        (format "(ref ~a)" (cond [(sigref? kind) (sigref-name kind)]
                                 [(type-def? kind) (type-label kind)]
                                 [else kind])))]
-    [(record-mode? t)
-     (let ([name (layout-def-name (cadr t))])
-       (case (car t)
-         [(own) (format "(own ~a)" name)]
-         [(read-loan) (format "(@ ~a)" name)]
-         [else (format "(mut (@ ~a))" name)]))]
+    [(resource-param? t)
+     (if (linear-handle? (cadr t))
+         (let ([name (handledef-name (cadr t))])
+           (case (car t)
+             [(own) (symbol->string name)]
+             [(read-loan) (format "(borrow ~a)" name)]
+             [else (format "(mut ~a)" name)]))
+         (let ([name (layout-def-name (cadr t))])
+           (case (car t)
+             [(own) (format "(@own ~a)" name)]
+             [(read-loan) (format "(@ ~a)" name)]
+             [else (format "(@mut ~a)" name)])))]
     [(pair? t) (format "~a" (map type-label t))]
     [(place? t)
      (let ([of (place-of t)])
