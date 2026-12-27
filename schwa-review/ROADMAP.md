@@ -2,7 +2,8 @@
 
 **The second checked library is complete.** One reader accepts
 a frame object or a live heap owner of the same opaque type.
-The next pilot is a drawing scope with cleanup on early exits.
+The [compiler cost review](../SCHWA-CHANGES.md#compiler-cost-before-drawing)
+is complete. The next pilot is a drawing scope with cleanup on early exits.
 Revisit recursive streams and finalizers after the library exercises. See
 the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
@@ -15,6 +16,7 @@ and [library measurements](../SCHWA-CHANGES.md#second-checked-library).
 | First library done | Import a checked slice kernel | 111 and 137 bytes |
 | Linear loans done | Unify record and handle permissions | 98-byte WAT |
 | Second library done | Share one point reader | 643-byte WAT |
+| Cost review done | Share compiler work | 382,889 bytes, same WAT |
 | Drawing scope | Protect cleanup through exits | No manual restoration |
 | Stream | Justify recursion and disposal separately | Real obligations |
 | CPU default | Make unchecked boundaries explicit | Audited application |
@@ -465,11 +467,11 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-The [point baseline](../SCHWA-CHANGES.md#second-checked-library)
-is 393,263 bytes, up 533 from linear loans and 13.93% from M0.
-Fresh median self-build time grew 9.51% from M0. After E3B, linear
-loans and both libraries, 581 bytes remain against the 5,000-byte
-growth reference from E2. Review costs before adding a drawing scope.
+The [cost review](../SCHWA-CHANGES.md#compiler-cost-before-drawing)
+puts the core at 382,889 bytes. That is 10,374 below the point pilot,
+5,955 below E2 and 10.92% above M0. In 61 pairs against M0, median
+self-build time fell 1.69%. Keep the existing 5,000-byte growth
+reference from E2 and compare the drawing scope directly to this build.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -494,25 +496,27 @@ for comparative claims.
    requested bytes on fixed compiler input. After alignment the saving
    was 104 bytes, peak was unchanged and the compiler grew 27 bytes.
    Keep the existing slot. Revisit when changing the function layout.
-2. **Before enlarging the ownership graph**, measure deferring the
-   private release body until first use. Unused procedures already
-   disappear from the final module, but the checked compiler still
-   builds them. Keep validating every user definition and field,
-   including unreachable code. Compare the unused, deep and wide
-   cases in [cleanup-cost.mjs](cleanup-cost.mjs). The layouts-only
-   case currently costs an extra 44 microseconds at depth 12.
-   Test whether moving the three plan words off ordinary layouts
-   repays the extra code.
-3. **At the next size review**, measure a shared path for compiler
-   generated functions and their parameters. The current
-   `plan-release!` body is 291 bytes including the cost calculation.
-   Reuse existing construction only if it reduces bytes and work
-   without re-resolving source or changing session dependencies.
-   Keep both WAT comparisons and the cancellation tests as gates.
-4. **Before extending checked inlining**, profile repeated imported
-   walks. The self-hosted expander currently copies the function
-   record and checks the source again per expansion. Try reusing
-   the checked body with fresh logical bindings, or a smaller
-   temporary context. Measure bytes, arena traffic and time. Preserve
-   source evidence, call identity, argument order, runtime traps,
-   rollback, cancellation and the independent instruction audit.
+2. **Cleanup generation, measured.** Keep eager checking. Delaying
+   private bodies saved 55 microseconds on twelve unused layout levels
+   but added 247 bytes and saved no time when an unused user function
+   disposed of the object. Separate storage for the plan increased
+   code size without reducing peak memory. Revisit with the first
+   ownership graph that changes the release policy. Keep the
+   [deep, wide and unused cases](cleanup-cost.mjs).
+3. **Shared construction, done.** Generated unary functions use
+   the same paired parameter arrays as source functions. The checked
+   pass shares field construction for frame and owned records. Keep
+   the two independent release comparisons and cancellation tests.
+4. **Imported walks, measured.** Use [call-cost.mjs](call-cost.mjs)
+   with `--walks` for one and 500 sites. A smaller context saved
+   264 bytes per site but required shared state and showed no consistent
+   speedup. Keep independent source checking. Before adding an inline
+   cache, measure the form and expression allocations and demonstrate
+   fresh logical bindings, source evidence, ordering, traps, rollback,
+   cancellation and the separate instruction audit.
+5. **At the next cost review**, measure smaller temporary indexes on
+   short inputs. One inline walk crossed a 32 KiB arena boundary.
+   Measure the distribution across examples before adding any special
+   case. For large builds, profile instruction traversal after the
+   linker changes. Require unchanged names, diagnostics and complete
+   client modules in both experiments.

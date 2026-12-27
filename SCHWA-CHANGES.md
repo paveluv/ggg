@@ -15,6 +15,163 @@ of linear handles and checked opaque records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## Compiler cost before drawing
+
+Compared with the point pilot (`64820ed`), the compiler at `e7570f9`
+is **10,374 bytes smaller**. Language rules, runtime,
+limits and checks are unchanged. The [word](examples/lib/words.schwa)
+and [point](examples/lib/points.schwa) libraries moved to `examples/lib`.
+Use `(examples lib words)` and `(examples lib points)` to import them.
+
+### Where the savings came from
+
+An 80-build CPU profile on the fixed point sources with Node
+`--no-liftoff` attributed 3.41% of samples to `name-in-module`,
+2.89% to `counted-any` and 2.37% to the linker's `reach!`. Inlining
+can move samples into a caller. Each change was also timed separately.
+
+- [Linking](schwa/link.schwa) uses the existing definition mark once
+  per link. A fresh number separates pieces, whole modules and failed
+  attempts. A whole module counts names across all eight definition
+  groups once, saturating each count at two. Small session pieces
+  already list their definitions in order. A single scan per function
+  also establishes its suffix when a library redefines a name.
+- [Place types](schwa/defs.schwa) use 64 buckets with vectors allocated
+  on demand. The bucket selects candidates. All eight fields still
+  participate in identity. The session sweep removes dead entries
+  in every bucket. On fixed compiler input, the individual prototypes
+  for names, reachability and types saved 4.6%, 4.1% and 3.7% at
+  the median in 51 warm pairs each. These numbers do not add.
+- Source and generated signatures allocate names and types together.
+  A zero-parameter function needs neither. The isolated change removed
+  2,219 requests. The [checked pass](schwa/checked.schwa) now shares
+  form tests, short row builders and field initialization across the
+  two record constructors. The frame path still requires a region and
+  the heap path still accounts for pending owners.
+- Sharing less frequent reference and lane tests along with the
+  preceding changes brought the core to 389,586 bytes (`57202c2`).
+  Moving four more tests out of line saved another 508 bytes but
+  slowed fresh Tailwind builds by 0.91% and 1.04%. Keep `counts?`,
+  `several?`, `lanes-type?` and `int-type?` inline. With them inline
+  a separate 81-pair run measured 56.36 → 56.38 ms.
+- [String construction](schwa/fail.schwa) saved the final 6,697
+  bytes. The compiler expanded a separate writer at each diagnostic
+  site. It now evaluates the parts left to right and calls one writer
+  per common arity. All 373 conversions matched the old sequence of
+  parts after removing the string annotations. The public `string-of`
+  macro and formatting of mixed strings and numbers stay as before.
+
+### Size and memory
+
+| Metric | Points | After review | Change |
+|---|---:|---:|---:|
+| Core bytes | 393,263 | 382,889 | −2.64% |
+| REPL bytes | 343,858 | 333,038 | −3.15% |
+| Tool backend bytes | 405,427 | 394,947 | −2.58% |
+| Self-build requests | 1,320,113 | 1,241,325 | −5.97% |
+| Requested bytes | 41,190,988 | 39,259,983 | −4.69% |
+| Rounded bytes | 41,646,560 | 39,680,144 | −4.72% |
+| Peak arena bytes | 42,741,552 | 40,805,912 | −4.53% |
+
+Code fell 10,633 bytes. Names grew 215, function entries 23, data 16
+and globals five. Static memory grew 16 bytes to 143,888. Compiler
+source grew 78 lines. The new self-build creates 31,185 fewer form
+pairs, 9,815 fewer expression nodes and 7,973 fewer instructions.
+
+The [arena probe](tools/compiler-arena.mjs) on **fixed** point compiler
+source shows a smaller effect. Both builds produce the old 393,263
+bytes. Requests fell 2,090, requested bytes grew 4,782 and rounded
+bytes fell 5,400. Peak stayed at 42,741,552. Tailwind peak stayed at
+8,235,080. Most self-build memory savings come from doing less
+expansion on the compiler's own source.
+
+One imported walk rose from 98,160 to 99,344 rounded bytes.
+This crossed a chunk boundary, taking peak from 98,304 to 131,072.
+At 500 walks, peak stayed at 3,899,408. A sparse map for names still
+crossed the small boundary and raised fixed compiler peak by 98,312
+bytes, so keep the dense module counts. Revisit the short-input
+case at the [next review](schwa-review/ROADMAP.md#scheduled-compiler-cost-work).
+
+### Timing and reproduction
+
+[Fresh builds](tools/compiler-growth.mjs) used three warmup pairs,
+then 61 alternating pairs per row on Node 26.14.0, Threadripper PRO
+9965WX. The two runs on CPU 9 and one on CPU 3 overlapped other
+verification to different degrees. All three self-builds improved at
+both percentiles. Changes on the two smaller inputs varied in sign.
+
+| Input | CPU | Median ms, before → after | Change | p95 ms, before → after |
+|---|---:|---:|---:|---:|
+| Self | 3 | 168.83 → 152.51 | −9.67% | 203.05 → 179.44 |
+| Self | 9 | 161.40 → 145.45 | −9.88% | 164.16 → 149.18 |
+| Self, repeat | 9 | 151.94 → 136.24 | −10.33% | 159.14 → 141.62 |
+| Tailwind | 3 | 65.31 → 64.97 | −0.52% | 68.00 → 67.55 |
+| Tailwind | 9 | 58.20 → 58.40 | +0.35% | 60.04 → 60.58 |
+| Tailwind, repeat | 9 | 58.73 → 58.67 | −0.11% | 61.21 → 60.43 |
+| Tiny | 3 | 24.04 → 23.50 | −2.24% | 26.75 → 25.55 |
+| Tiny | 9 | 19.98 → 20.04 | +0.28% | 21.63 → 21.29 |
+| Tiny, repeat | 9 | 19.92 → 20.01 | +0.45% | 21.15 → 21.63 |
+
+[Warm builds](schwa-review/cleanup-cost.mjs) use a new instance
+per compilation and time main with file I/O. On fixed compiler
+input, medians in 101 pairs fell 63.589 → 57.929 ms on CPU 3 and
+55.231 → 49.712 on CPU 9. A 151-pair repeat on CPU 9 measured
+55.461 → 49.452 ms and p95 61.130 → 55.105. That repeat measured
+layouts only, deep, wide and 32 sites at 0.299, 0.403, 0.562 and
+0.428 ms, within five microseconds of their previous medians.
+
+In 151 [walk pairs](schwa-review/call-cost.mjs) on CPU 9, one inline
+walk took 0.274 → 0.275 ms and 500 took 4.372 → 3.950 ms. The latter
+p95 fell 5.501 → 4.872. The corresponding calls took 0.332 → 0.335
+and 1.013 → 1.014 ms. Both compilers emitted identical modules and
+the tests executed empty, nonempty and invalid prefixes.
+
+Chez bootstrap took 929.10 → 906.63 ms at the median in 31 pairs on
+CPU 7 and 1,036.80 → 998.83 at p95. Since M0 (`acb3890`), core size
+grew 37,709 bytes (+10.92%). In 61 pairs on CPU 9 against M0, fresh
+self-build median fell 150.90 → 148.36 ms (−1.69%). Tailwind and tiny
+medians were up 2.51% and 2.12% cumulatively.
+
+Run from the reviewed tree with both compilers built. Set `old` to
+an absolute path to the point pilot.
+
+```sh
+taskset -c 9 node tools/compiler-growth.mjs "$old" 61
+taskset -c 9 node schwa-review/cleanup-cost.mjs "$old" 151
+walk=schwa-review/call-cost.mjs
+taskset -c 9 node "$walk" "$old/out/schwac.wasm" 151 --walks
+node "$walk" "$old" --arena --walks
+node tools/compiler-arena.mjs --sites
+here=$PWD
+(cd "$old" && node tools/compiler-arena.mjs schwa/schwac.schwa "$here")
+```
+
+### Decisions and checks
+
+- Deferring private release bodies saved 55 microseconds on layouts
+  alone, added 247 bytes and gave no saving when an unused procedure
+  disposed of the object. Separate plan storage added 83 bytes and
+  saved 984 arena bytes on fixed input. Packing the flags saved seven
+  compiler bytes and the same 984 arena bytes but required another
+  saturation rule. Keep the straightforward representation and
+  validation of every user definition.
+- A shared scratch context for checked inlining saved 132,000 rounded
+  bytes across 500 sites and five compiler bytes. Timing varied with
+  no reliable improvement. Keep the independent per-expansion state.
+- [Compiler tests](tests/compile.sh) passed in phases, including all
+  38 checked commands, byte-identical bootstrap, high memory, file
+  and session cancellation. Both compilers agreed on 645 diagnostic
+  fixtures. The instrumented compiler agreed on 98 programs and 715
+  diagnostic and header cases, and handled 240 malformed variants.
+  Forced sweeps and session threads passed. In a separate stress test,
+  257 libraries exported one spelling. The old, new and Chez compilers
+  agreed on all 10,693 bytes, including the names. The result was 32,896.
+- The [mission probe](schwa-review/check-mission.mjs) still produces
+  517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes at depths 1, 4, 6,
+  8, 10, 12 and 16. Independent WAT comparisons still give 111 and
+  137 bytes for walks, 517 and 579 for releases and 643 for points.
+  The drawing scope remains the next pilot.
+
 ## Second checked library
 
 Against `52ca4ad`, the [point library](examples/lib/points.schwa) adds
