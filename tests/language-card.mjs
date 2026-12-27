@@ -249,6 +249,15 @@ ${checkedDescription('with-cleanup').exampleContext}
 ${examples(checkedDescription, ['with-cleanup'])}
 \`\`\`
 
+An owned field consumes a named owner. Read through a borrow.
+Match an optional child with \`if-some\`. Cleanup releases children
+in reverse field order before releasing the parent.
+
+\`\`\`scheme
+${checkedDescription('new-owned').exampleContext}
+${examples(checkedDescription, ['new-owned'])}
+\`\`\`
+
 An existential record keeps its callback in the same allocation. Use
 the receiver from the same opening as the callback.
 

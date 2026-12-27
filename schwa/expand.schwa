@@ -6032,22 +6032,28 @@
                       (not (lib.module (sure l)))
                       (str=? (lib-own-label (sure l)) "(ggg base)"))]))))
 
+(func (valid-restore? [r (@? form)]) -> i32
+  (let ([id (form-car r)] [v (form-car (form-cdr r))])
+    ;; A composite restore is a sequence made by checked lowering.
+    ;; The private identifier has no user or macro origin.
+    (when (and (= (form-kind id) kind-ident) (not (form-expn id)))
+      (return (and (= (form-atom id) w-begin) (lib.checked (sure (base-lib))))))
+    (and (frame-restore? id)
+         (if (and (= (ident-lib id) c-runtime)
+                  (= (form-atom id) (name-atom "owned-free!")))
+             (and (lib.checked (sure (base-lib)))
+                  (= (form-length r) 3)
+                  (headed? v w-i32) (= (form-length v) 2)
+                  (form-id? (form-car (form-cdr v))))
+             (and (= (form-length r) 2) (form-id? v))))))
+
 ;; Protect exceptional propagation with the same restore. Put all
 ;; body forms in a single begin so none can become a handler here.
 (func (ex-frame [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
   (let ([rest (form-cdr form)])
     (unless (and rest (form-cdr rest)
                  (>= (form-length (form-car rest)) 2)
-                 (frame-restore? (form-car (form-car rest)))
-                 (let ([r (form-car rest)] [v (form-car (form-cdr r))])
-                   (if (and (= (ident-lib (form-car r)) c-runtime)
-                            (= (form-atom (form-car r))
-                               (name-atom "owned-free!")))
-                       (and (lib.checked (sure (base-lib)))
-                            (= (form-length r) 3)
-                            (headed? v w-i32) (= (form-length v) 2)
-                            (form-id? (form-car (form-cdr v))))
-                       (and (= (form-length r) 2) (form-id? v)))))
+                 (valid-restore? (form-car rest)))
       (oops "S6002: use with-frame for frame cleanup"))
     (let ([restore (form-car rest)] [l (label-new restore 0 0)]
           [fs (sure c-forms)]

@@ -18,6 +18,15 @@ function explain(file, text) {
   return row;
 }
 
+const composite = 'examples/composite.schwa';
+for (const [field, mark, offset] of [['start', '', 0], ['end', '?', 4]]) {
+  const [d] = ask(0, 'describe', composite, 'segment.' + field);
+  assert.equal(d.storageType, '(own' + mark + ' point)');
+  assert.equal(d.returns, '(@' + mark + ' point)');
+  assert.equal(d.projection, 'borrow');
+  assert.equal(d.offsetBytes, offset);
+}
+
 const streams = 'examples/streams.schwa';
 const [stream] = ask(0, 'describe', streams, 'stream');
 assert.equal(stream.existential, true);

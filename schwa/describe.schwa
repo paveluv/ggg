@@ -122,8 +122,12 @@
          (attribute! "slot" (def-name s))
          (attribute! "checkedEffects" (effect-names s)))
        (attribute! "offset" (string-of (int (field.offset f))))
-       (describe-result! (if (= (field.load f) -1)
-                             (field.gives f) (field.type f)))]
+       (let ([t (field.type f)])
+         (when (and (at-type? t) (resource-mode t))
+           (attribute! "storageType" (type-name t))
+           (attribute! "projection" "borrow")
+           (set! t (if (at-maybe? t) (at-or-none t) (at-sure t))))
+         (describe-result! (if (= (field.load f) -1) (field.gives f) t)))]
       [(m memdef)
        (when (memdef.gpu m) (attribute! "only" "shader"))]
       [(m macro-def)

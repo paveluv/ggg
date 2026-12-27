@@ -4668,22 +4668,30 @@
 (define-special (frame-scope form vars hint)
   (ex-frame-scope form vars hint #t))
 
+(define (restore-form? form)
+  (let ([id (car form)])
+    (cond
+      ;; Only the checked pass can emit a nested release plan.
+      [(and (checked-private? id) (named? id 'begin)
+            (lib-checked? (expn-lib (ident-expn id)))) #t]
+      [(not (frame-restore? id)) #f]
+      [(and (named? id 'owned-free!)
+            (eq? (expn-lib (ident-expn id))
+                 (hashtable-ref *libs* '(meta checked-runtime) #f)))
+       (and (= (length form) 3)
+            (let ([p (cadr form)] [size (caddr form)])
+              (and (list? p) (= (length p) 2)
+                   (named? (car p) 'i32) (ident? (cadr p))
+                   (or (integer? size)
+                       (and (list? size) (= (length size) 2)
+                            (checked-private? (car size))
+                            (eq? (cadr p) (cadr size)))))))]
+      [else (and (= (length form) 2) (id? (cadr form)))])))
+
 (define (ex-frame-scope form vars hint protect?)
   (unless (and (pair? (cdr form)) (pair? (cddr form))
                (list? (cadr form)) (pair? (cadr form))
-               (frame-restore? (caadr form))
-               (if (and (named? (caadr form) 'owned-free!)
-                        (eq? (expn-lib (ident-expn (caadr form)))
-                             (hashtable-ref *libs* '(meta checked-runtime) #f)))
-                   (and (= (length (cadr form)) 3)
-                        (let ([p (cadadr form)] [size (caddr (cadr form))])
-                          (and (list? p) (= (length p) 2)
-                               (named? (car p) 'i32) (ident? (cadr p))
-                               (or (integer? size)
-                                   (and (list? size) (= (length size) 2)
-                                        (checked-private? (car size))
-                                        (eq? (cadr p) (cadr size)))))))
-                   (and (= (length (cadr form)) 2) (id? (cadadr form)))))
+               (restore-form? (cadr form)))
     (schwa-error "S6002: use with-frame for frame cleanup"))
   (let* ([restore (cadr form)]
          [l (make-label restore #f #f #f #f vars #f)]
@@ -9604,6 +9612,7 @@
   (define (invalid) (schwa-error "S5003: invalid sealed family"))
   (define (check-tag family x)
     (when (package-of family) (bad-package))
+    (when (composite? family) (bad-linear))
     (when (and (pair? x) (eq? (car x) 'sealed)
                (not (and *lib* (lib-checked? *lib*))))
       (invalid))

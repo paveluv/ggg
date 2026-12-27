@@ -380,3 +380,5 @@ node tests/linear-session.mjs
 node tests/existential.mjs
 node tests/existential-session.mjs
 node schwa-review/check-m6e.mjs
+node tests/composite.mjs
+node tests/composite-session.mjs

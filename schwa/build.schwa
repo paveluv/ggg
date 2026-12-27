@@ -1506,11 +1506,15 @@
       (fail-at c-path line (text->str c-who why))))
   (* (i32 n) each))
 
-;; No package can be stored inline or behind a stored reference.
+;; No heap-only record can be copied or reached through a raw reference.
+(func (heap-only! [l (@ layout-def)] [x (@? form)] [line i32])
+  (when (packaged? l) (bad-package x line))
+  (when (layout-def.children l) (bad-owner x line)))
+
 (func (check-storage! [t i32] [site (@? form)] [line i32])
   (while (at-inner t) (set! t (at-inner t)))
-  (when (and (nth-layout t) (packaged? ((@ layout-def) (nth-layout t))))
-    (bad-package site line)))
+  (when (nth-layout t)
+    (heap-only! ((@ layout-def) (nth-layout t)) site line)))
 
 ;; Compute once per definition, without following stored pointers.
 (func (needs-value? [t i32] [site (@? form)] [line i32]) -> i32
@@ -1562,6 +1566,9 @@
                  [row (@? form)] [line i32] [base i32] [depth i32]
                  [c (@? construction)] [dest (@? form)])
   (when (> depth 200) (expansion-limit "row depth" 200))
+  (when (and (layout-def.children l)
+             (not (and c (construction.heap (sure c)))))
+    (bad-owner row line))
   (when c
     (record-used! l)
     (when (or (layout-def.package l)
@@ -1621,7 +1628,7 @@
               [c
                (let ([t (field.type f)])
                  (when (or (< (at-size (field.gives f)) 4)
-                           (and (at-type? t)
+                           (and (at-type? t) (not (resource-mode t))
                                 (or (at-maybe? t) (not (nth-layout t)))))
                    (row-error l pair line "unsupported field " name))
                  (init-field! (sure c) (sure slot) f value))]
@@ -1664,7 +1671,7 @@
   (let ([rows (form-cdr (form-cdr (form-cdr form)))]
         [n (form-length rows)] [size (layout-def.size l)]
         [plan (vec-of c-who initializer)])
-    (when (packaged? l) (bad-package form line))
+    (heap-only! l form line)
     (record-used! l)
     (when (or (layout-def.takes l) (= size 0))
       (row-error l form line "expected a fixed layout" none))
@@ -1845,12 +1852,12 @@
       (drop (claims sig))
       (nominal-of sig))))
 
-;; A nominal word has the same storage as an i32.
+;; Nominal words and ownership links have the same storage as an i32.
 (func (word-field! [l (@ layout-def)] [who i32] [type (@? form)]
                    [t i32] [at i32] [line i32]) -> (i32 i32)
   (let ([word (if (nominal? t) w-i32 (kind-word type))]
         [(size vt load store) (field-kind type word line)])
-    (when (nominal? t)
+    (when (or (nominal? t) (at-type? t))
       (set! vt t)
       (set! (layout-def.needs l) 1))
     (set! at (* size (/u (+ at (- size 1)) size)))
@@ -1860,18 +1867,54 @@
                  line)
     (values (+ at size) size)))
 
-;; The prefix and its direct implementations have only scalar storage
-;; beside the protected indices and size/source words. In particular
-;; no counted or embedded field can hide an independently owned value.
-(func (package-field! [l (@ layout-def)] [witness (@? form)] [who i32]
-                      [f (@? form)] [type (@? form)] [at i32] [line i32])
+;; Know the storage rule before parsing even the first field.
+(func (has-owners? [fields (@? form)]) -> i32
+  (while-some (tail fields (form-cdr tail))
+    (let ([f (form-car tail)])
+      (when (and (>= (form-length f) 2) (owner-field? (form-car (form-cdr f))))
+        (return 1))))
+  0)
+
+;; Owned links must target completed layouts. Check edits too, where
+;; an earlier version of the parent could be reachable via the child.
+(func (circular? [l (@ layout-def)] [name i32] [seen (@ (map i32))]
+                 [depth i32]) -> i32
+  (when (and depth (= (def.atom l) name)) (return 1))
+  (when (map-has? seen (i32 l)) (return 0))
+  (map-put! seen (i32 l) 1)
+  (when (> depth 128) (expansion-limit "owner depth" 128))
+  (when-some (base (package-base l))
+    (when (= (def.atom base) name) (return 1)))
+  (while-some (p (layout-def.children l) (owned-field.next p))
+    (let ([t (field.type (owned-field.field p))])
+      (when (circular? ((@ layout-def) (nth-layout t)) name seen (+ depth 1))
+        (return 1))))
+  0)
+
+(func (bad-word [l (@ layout-def)] [f (@? form)] [line i32]) -> never
+  (when (packaged? l) (bad-package f line))
+  (bad-owner f line))
+
+;; Composite records and existential prefixes have word fields only.
+;; A hidden tail may not add an owner invisible through the prefix.
+(func (heap-field! [l (@ layout-def)] [witness (@? form)] [who i32]
+                   [f (@? form)] [type (@? form)] [at i32] [line i32])
   -> (i32 i32 i32)
   (when (or (!= (form-length f) 2) (and witness (= type witness))
             (and (map-has? (lib.defs (sure c-lib)) who)
                  (vec-has? (layout-def.names l) who)))
-    (bad-package f line))
+    (bad-word l f line))
   (let ([t 0] [special 0] [slot 0])
     (cond
+      [(owner-field? type)
+       (when (package-base l) (bad-package f line))
+       (unless (and (= (form-length type) 2)
+                    (!= (form-car (form-cdr type)) witness))
+         (bad-owner f line))
+       (set! t (resource-type (list2 (form-symbol (sure c-forms) w-own)
+                                     (form-car (form-cdr type)) line)))
+       (unless t (bad-owner f line))
+       (when (headed? type w-own?) (set! t (at-like t 8 0)))]
       [(and witness (headed? type w-fn))
        (set! t (read-slot l who (sure witness) (sure type) line))
        (set! slot 1)]
@@ -1879,13 +1922,18 @@
             (one-of (form-atom type) w-allocation-size w-allocation-source))
        (set! special (form-atom type))]
       [(not (scalar? type))
-       (unless (form-id? type) (bad-package f line))
+       (unless (form-id? type) (bad-word l f line))
        (set! t (type-of-name type))
        (unless (and (nominal? t) (is? alias-def (nominal-def t))
                     (not (resource-mode t)))
-         (bad-package f line))])
+         (bad-word l f line))])
     (when (or t special) (set! type (form-symbol (sure c-forms) w-i32)))
     (let ([(end size) (word-field! l who type t at line)])
+      (when (at-type? t)
+        (let ([p (mem-new c-who owned-field)])
+          (set! (owned-field.field p) (sure-is field (lib-ref c-lib who)))
+          (set! (owned-field.next p) (layout-def.children l))
+          (set! (layout-def.children l) p)))
       (when special
         (let ([p (sure (layout-def.package l))]
               [field (sure-is field (lib-ref c-lib who))])
@@ -1957,6 +2005,9 @@
                     (not (layout-def.package (sure-is layout-def b))))
             (bad-package says line))
           (set! protected 1))
+        (when-some (links (layout-def.children (sure-is layout-def b)))
+          (unless protected (bad-owner says line))
+          (set! (layout-def.children (sure l)) links))
         (when takes
           (fail-at c-path line
                    "a layout that takes types begins as no other does"))
@@ -2011,6 +2062,9 @@
         (set! at (layout-def.size (sure-is layout-def b)))
         (set! most (layout-def.align (sure-is layout-def b)))
         (set! fields (form-cdr fields))))
+    (when (and (lib.checked (sure c-lib)) (not protected) (has-owners? fields))
+      (when (or promised (layout-def.base (sure l))) (bad-owner form line))
+      (set! protected 1))
     (any-names! ((@? any-row) takes))
     (layout-in-hand! (i32 l))
     (while fields
@@ -2028,7 +2082,7 @@
              (bad-package f line)]
             [protected
              (let ([(end size slot)
-                    (package-field! (sure l) witness who f type at line)])
+                    (heap-field! (sure l) witness who f type at line)])
                (set! at end)
                (set! most (max most size))
                (inc! slots slot))]
@@ -2155,6 +2209,9 @@
     (observing (see-layout (i32 l) (i32 form)))
     (let ([was ((@? def)
                 (map-get (lib.defs (sure c-lib)) (form-atom name) 0))])
+      (when (and was c-session-defs (layout-def.children (sure l))
+                 (circular? (sure l) (form-atom name) (map-of c-who i32) 0))
+        (bad-owner form line))
       (lib-define! (form-atom name) (sure l) line)
       (when-some (was was)
         (let ([now (lib-ref c-lib (form-atom name))]
@@ -2185,8 +2242,8 @@
 ;; Has a layout take the place of the one that it is defined again as,
 ;; `was`, in the sum-layout that this was of.
 (func (sum-taken! [was (@ layout-def)] [now (@ layout-def)])
-  (when (and (packaged? now) (or (layout-def.family was) (layout-def.sum was)))
-    (bad-package none (def.line now)))
+  (when (or (layout-def.family was) (layout-def.sum was))
+    (heap-only! now none (def.line now)))
   (when-some (family (layout-def.family was))
     (when-some (s (layout-def.sum family))
       (for (i 0 (vec-count (sum-def.kinds s)))
@@ -2287,7 +2344,7 @@
 (func (seal! [s (@ sum-def)] [l (@ layout-def)] [x (@? form)] [line i32])
   (let ([checked (lib.checked (sure c-lib))])
     (unless (headed? x w-sealed) (return))
-    (when (packaged? l) (bad-package x line))
+    (heap-only! l x line)
     (when (and checked (not (layout-def.base l)) (not (layout-def.used l))
                (= (form-length x) 2) (form-id? (form-car (form-cdr x))))
       (when-is (f field (lib-ref c-lib (form-atom (form-car (form-cdr x)))))
@@ -3533,7 +3590,7 @@
     (set! x (form-cdr x)))
   (and (form-id? x)
        (one-of (form-atom x) w-with-frame w-macro w-vec w-new-owned
-               w-free! w-with-cleanup w-own)))
+               w-free! w-with-cleanup w-own w-own?)))
 
 ;;; ---------------------------------------------------------------- mistakes
 ;;; A build that is asked to may go on after a mistake, and say more

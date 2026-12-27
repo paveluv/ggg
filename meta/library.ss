@@ -497,7 +497,7 @@
                         (if (pair? v)
                             (or (needs? (car v)) (needs? (cdr v)))
                             (memq v '(with-frame macro vec new-owned
-                                      with-cleanup free! own)))))
+                                      with-cleanup free! own own?)))))
              (load-library! '(meta checked-runtime)))
            (load-form! lib x))
          (cdr forms))

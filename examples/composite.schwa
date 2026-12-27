@@ -1,0 +1,31 @@
+(module (examples composite) (checked))
+
+;; A segment on the number line owns its start and, if bounded, its end.
+(layout point [x i32])
+(layout segment [start (own point)] [end (own? point)])
+
+(func (make-segment [x i32] [length i32] [bounded i32]) -> (own segment)
+  (let ([a (new-owned point [x x])])
+    (if bounded
+        (let ([b (new-owned point [x (+ x length)])])
+          (new-owned segment [start a] [end b]))
+        (new-owned segment [start a] [end none]))))
+
+(func (shift! [p (mut (@ point))] [by i32])
+  (inc! (point.x p) by))
+
+(func (translate! [s (mut (@ segment))] [by i32])
+  (shift! (segment.start s) by)
+  (if-some (p (segment.end s)) (shift! p by)))
+
+(func (last-known [s (@ segment)]) -> i32
+  (if-some (p (segment.end s))
+    (point.x p)
+    (point.x (segment.start s))))
+
+(func (run [x i32] [length i32] [bounded i32] [by i32]) -> i32
+  (with-owned ([s (make-segment x length bounded)])
+    (translate! s by)
+    (last-known s)))
+
+(expose "run" run)

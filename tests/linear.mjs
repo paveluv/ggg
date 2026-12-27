@@ -405,7 +405,7 @@ function diagnostics() {
     '(const saved (wrap ticket 7))', '(alias copy ticket)',
     '(layout box [t ticket])', '(layout box [t ticket 2])',
     '(buffer stored ticket 2)',
-    '(layout box [child (own point)])',
+    '(layout box [child (own point) 2])',
     '(tag (send [t ticket]))',
     '(signature (send [t ticket]) (effects))',
     '(signature (send [p (own point)]) (effects))',

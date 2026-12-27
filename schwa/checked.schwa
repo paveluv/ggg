@@ -9,6 +9,7 @@
           (schwa effects))
   (export checked-definition! checked-body checked-expression checked-number
           check-public! slice-form resource-type bad-package scalar?
+          owner-field? bad-owner
           construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
@@ -52,6 +53,21 @@
           (record-used! l)
           (return (at-like (at-of (i32 l) 0 0 0 0) (+ 4 mode) 0)))))
     0))
+
+(func (bad-owner [x (@? form)] [line i32]) -> never
+  (observing (see-rule "S6005") (see-rejected (i32 x)))
+  (fail-at c-path line "S6005: invalid linear use"))
+
+(func (owner-field? [t (@? form)]) -> i32
+  (or (at-head t w-own) (at-head t w-own?)))
+
+;; A child is a direct heap field. A raw place cannot carry its
+;; ownership obligation, even behind another place.
+(func (raw-storage! [t (@? form)] [line i32])
+  (while (or (at-head t w-@) (at-head t w-@?))
+    (unless (rest t) (return))
+    (set! t (second t)))
+  (when (owner-field? t) (bad-owner t line)))
 
 (func (bad-package [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6006") (see-rejected (i32 x)))
@@ -129,7 +145,7 @@
         (let ([w (form-atom name)])
           (when (or (and (>= w w-checked) (<= w w-each-view))
                     (and (>= w w-with-frame) (<= w w-effects))
-                    (and (>= w w-new-owned) (<= w w-unpack))
+                    (and (>= w w-new-owned) (<= w w-own?))
                     (= w w-call)
                     (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
             (refuse name line
@@ -152,9 +168,10 @@
          (let ([f (first fields)])
            (when (and (at-head f w-exists) (!= (form-length f) 2))
              (bad-package f line))
-           (when (and (>= (form-length f) 2)
-                      (or (token (second f)) (at-head (second f) w-own)))
-             (fail-at c-path line "S6005: invalid linear use"))
+           (when (>= (form-length f) 2)
+             (let ([t (second f)])
+               (when (token t) (bad-owner f line))
+               (unless (owner-field? t) (raw-storage! t line))))
            (when (and (>= (form-length f) 2)
                       (or (slice-form (second f)) (owner-form? (second f))))
              (refuse f line "S4000: a view cannot be stored"))
@@ -164,6 +181,7 @@
          (set! fields (rest fields))))
      (return)]
     [(w-data)
+     (when (>= (form-length form) 3) (raw-storage! (third form) line))
      (when (and (>= (form-length form) 3) (form-id? (third form))
                 (is? layout-def (definition (third form))))
        (return))]
@@ -177,8 +195,9 @@
                         (= (form-kind (third v)) kind-int)))
            (return))))]
     [(w-buffer)
-     (when (and (after form) (token (third form)))
-       (fail-at c-path line "S6005: invalid linear use"))
+     (when (>= (form-length form) 3)
+       (raw-storage! (third form) line)
+       (when (token (third form)) (bad-owner form line)))
      (unless (and (= (form-length form) 4)
                   (= (form-kind (third (rest form))) kind-int))
        (refuse form line "S4000: checked needs a literal buffer count"))
@@ -244,7 +263,8 @@
   [index (@? form)] [hit (@? form)] [steps (@? form)]
   [source (@? form)] [walk (@? form)]
   [view i32] [subject (@? form)] [snapshot (@? snapshot)]
-  [opening (@? evidence)])              ; fresh witness or its slot
+  [opening (@? evidence)]              ; fresh witness or its slot
+  [parent (@? evidence)])               ; root of an unbound projection
 
 (func (root [owner i32] [base (@ form)] [n (@ form)] [capacity i32]
             [mode i32]) -> (@ evidence)
@@ -356,6 +376,11 @@
 ;; outer owners on entry and exit, including every loop back edge.
 (func (use-resource! [p (@ evidence)] [vars (@? local)] [mode i32]
                      [x (@? form)])
+  ;; A projected field borrows the named root. Until the projection
+  ;; gets its own binder, all intervening fields have the same root.
+  (when-some (parent (evidence.parent p))
+    (when (or (= mode 3) (at-maybe? (evidence.resource p))) (linear-error x))
+    (set! p parent))
   (let ([state (evidence.state p)])
     (when (and (= mode 3) (evidence.opening p)) (invalid-package x))
     (when (and (= mode 3) (> state live))
@@ -376,9 +401,21 @@
     (linear-error x)))
 
 (func (temporary [vars (@? local)] [p (@ evidence)] [mode i32]) -> (@ local)
+  (when-some (parent (evidence.parent p)) (set! p parent))
   (remember vars (private "loan")
             (resource (evidence.resource p) (evidence.base p)
                       (if (= mode 1) held-read held-write))))
+
+;; Reborrow through a fresh local. The source cannot move and an
+;; exclusive projection excludes other paths through the parent.
+(func (bind-child [vars (@? local)] [v (@ evidence)]
+                  [name (@ form)] [id (@ form)]) -> (@ local)
+  (let ([p (sure (evidence.parent v))]
+        [state (evidence.state v)] [mode (if (= state shared) 1 2)])
+    (use-resource! p vars mode name)
+    (remember (temporary vars p mode) name
+              (resource (at-like (evidence.resource v) (+ 4 mode) 0)
+                        id state))))
 
 (func (take! [vars (@? local)] [p (@? evidence)] [t i32] [x (@? form)])
   (unless (and p (evidence.resource (sure p))
@@ -786,6 +823,13 @@
           ;; A new path, even for a plain alias. Preserve the view ID
           ;; for bounds, but give the loan its own lexical identity.
           (cond
+            [(and proof (evidence.parent (sure proof)))
+             (let ([v (sure proof)] [id (private "child")])
+               (when (or (!= len 2) (at-maybe? (evidence.resource v)))
+                 (linear-error b))
+               (set! vars (bind-child vars v (sure name) id))
+               (set! name id)
+               (set! proof none))]
             [(and proof (evidence.opening (sure proof))
                   (not (evidence.record (sure proof))))
              ;; A slot can be named locally. Snapshot the index and
@@ -920,6 +964,13 @@
             [then (body (row (third x)) scope 1)])
         (form-set-cdr! then (body (rest (after x)) vars 1))
         (return (pair (first x) (pair (row (first head) code) then)))))
+    (when (evidence.parent (sure proof))
+      (let ([v (sure proof)] [id (private "child")])
+        (unless (at-maybe? (evidence.resource v)) (linear-error x))
+        (let ([scope (bind-child vars v (sure (first head)) id)]
+              [then (body (row (third x)) scope 1)])
+          (form-set-cdr! then (body (rest (after x)) vars 1))
+          (return (pair (first x) (pair (row id code) then))))))
     (unless (evidence.hit (sure proof)) (outside x))
     (let ([v (sure proof)] [p (copy-proof v)] [hit (sure (evidence.hit v))]
           [yes (remember vars (first head) p)])
@@ -1155,9 +1206,23 @@
 (func (init-field! [c (@ construction)] [slot (@ form)] [f (@ field)]
                    [x (@? form)])
   (let ([vars (construction.vars c)] [code (@? form) none] [t (field.type f)])
-    (when (and (construction.heap c) (at-type? t)) (linear-error x))
     (cond
+      [(and (at-type? t) (resource-mode t))
+       ;; Move only a named owner. A local named none still denotes
+       ;; that binding, even in an optional initializer.
+       (unless (and (construction.heap c) (form-id? x)) (linear-error x))
+       (if (find vars x)
+         (then
+           (let ([(arg p) (value x vars)])
+             (take! vars p (at-like t 7 0) x)
+             (set! code arg)))
+         (else
+           (unless (and (at-maybe? t) (= (form-atom x) w-none)
+                        (not (definition x)))
+             (linear-error x))
+           (set! code x)))]
       [(at-type? t)
+       (when (construction.heap c) (linear-error x))
        (let ([(unused proof) (value x vars)])
          (when (and proof (evidence.resource (sure proof))) (linear-error x))
          (unless (and proof (= (i32 (evidence.record (sure proof)))
@@ -1196,7 +1261,7 @@
 
 
 ;; The allocation is never exposed before the last field is filled.
-;; Owned records have a fixed layout and no borrowed subobjects.
+;; Heap records may own children but cannot contain borrowed places.
 (func (new-heap [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (rest x) (form-id? (second x))) (linear-error x))
   (let ([t (resource-type (row (sym w-own) (second x)))])
@@ -1218,13 +1283,13 @@
         (set! (evidence.source v) (construction.last c))
         (values (pair (sym w-let) tail) v)))))
 
-(func (release [t i32] [id (@? form)]) -> (@ form)
-  (unless (= (resource-mode t) 3) (linear-error id))
-  (effect! fx-release -1 w-free!)
-  (effect! fx-write -1 w-free!)
-  (let ([l ((@ layout-def) (nth-layout t))]
-        [p (layout-def.package l)]
-        [tmp (if (and p (not (form-id? id))) (private "release") none)]
+;; Only previously complete layouts can be children. Each edge
+;; expands one release, charged like an inline call even for a DAG
+;; whose written declarations are much smaller than the output.
+(func (release-tree [l (@ layout-def)] [id (@? form)] [depth i32]) -> (@ form)
+  (let ([p (layout-def.package l)] [links (layout-def.children l)]
+        [tmp (if (and (or p links) (not (form-id? id)))
+                 (private "release") none)]
         [obj (if tmp tmp id)]
         [bytes (if-some (meta p)
                  (then
@@ -1232,7 +1297,31 @@
                    (row (definition-id (sure (package.bytes meta))) obj))
                  (else (number (layout-def.size l))))]
         [call (row (runtime "owned-free!") (row (private "i32") obj) bytes)])
+    (when links
+      (effect! fx-read -1 w-free!)
+      (when (>= depth 128) (expansion-limit "inline depth" 128))
+      (let ([start (row (private "begin"))] [last start])
+        (while-some (edge links (owned-field.next edge))
+          (inline-work!)
+          (let ([f (owned-field.field edge)] [t (field.type f)]
+                [key (private "child")]
+                [b (row key (row (definition-id f) obj))]
+                [child ((@ layout-def) (nth-layout t))]
+                [drop (release-tree child key (+ 1 depth))]
+                [step (row (if (at-maybe? t)
+                               (row (sym w-if-some) b drop (row (sym w-nop)))
+                               (row (sym w-let) (row b) drop)))])
+            (form-set-cdr! last step)
+            (set! last step)))
+        (form-set-cdr! last (row call))
+        (set! call start)))
     (if tmp (row (sym w-let) (row (row tmp id)) call) call)))
+
+(func (release [t i32] [id (@? form)]) -> (@ form)
+  (unless (= (resource-mode t) 3) (linear-error id))
+  (effect! fx-release -1 w-free!)
+  (effect! fx-write -1 w-free!)
+  (release-tree ((@ layout-def) (nth-layout t)) id 0))
 
 (func (disposer [b (@? form)] [vars (@? local)] [id (@ form)] [t i32])
   -> (@ form)
@@ -1278,11 +1367,15 @@
               (and prefix
                    (<u (field.offset f) (layout-def.size (sure prefix)))))
       (invalid-package x))
-    (unless (and (= (form-length slot) 2) (form-id? (second slot))
+    (unless (and (= (form-length slot) 2)
                  (>= (field.store f) 0) (not (at-type? (field.type f))))
       (linear-error x))
-    (let ([b (find vars (second slot))]
-          [p (if b (local.proof (sure b)) none)])
+    (let ([a (second slot)] [p (@? evidence) none])
+      (if (form-id? a)
+          (when-some (b (find vars a)) (set! p (local.proof b)))
+          (let ([(unused v) (value a vars)])
+            (unless (and v (evidence.parent (sure v))) (linear-error x))
+            (set! p v)))
       (unless (and p (evidence.resource (sure p))
                    (= (i32 (evidence.record (sure p))) (field.layout f)))
         (outside x))
@@ -1301,6 +1394,7 @@
   (unless (and (= (form-length x) 2) (!= (field.store f) -2)) (outside x))
   (let ([head (first x)] [a (second x)] [l (field.layout f)]
         [t (field.type f)] [embedded (= (field.load f) -1)]
+        [child (and (at-type? t) (resource-mode t))]
         [word (and (not embedded)
                    (or (nominal? t) (one-of t t-i32 t-i64 t-f32 t-f64)))])
     (when (sealed-tag ((@ layout-def) l))
@@ -1315,13 +1409,21 @@
           (return (values (row head (definition-id k)) none)))))
     (let ([(unused proof) (value a vars)])
       (when (and proof (evidence.resource (sure proof)))
-        (unless (and word (form-id? a) (evidence.state (sure proof)))
+        (unless (and (or word child) (evidence.state (sure proof))
+                     (or (form-id? a) (evidence.parent (sure proof))))
           (linear-error x))
         (use-resource! (sure proof) vars 1 x))
       (unless (and proof (= (i32 (evidence.record (sure proof))) l))
         (when (and proof (evidence.opening (sure proof))) (invalid-package x))
         (outside x))
       (let ([v (sure proof)] [code (row head (evidence.base v))])
+        (when child
+          (unless (evidence.resource v) (linear-error x))
+          (let ([p (resource t code (if (= (evidence.state v) shared)
+                                        shared exclusive))])
+            (set! (evidence.parent p)
+                  (if (evidence.parent v) (evidence.parent v) v))
+            (return (values code p))))
         (when (and (nominal? t) (is? sig (nominal-def t))
                    (or (layout-def.package ((@ layout-def) l))
                        (package-base ((@ layout-def) l))))
@@ -1381,7 +1483,8 @@
                  (then (take! vars p t a) (inc! pending))
                  (else
                    (unless (and p (evidence.resource (sure p))
-                                (evidence.state (sure p)) (form-id? a)
+                                (evidence.state (sure p))
+                                (or (form-id? a) (evidence.parent (sure p)))
                                 (= (i32 (evidence.record (sure p)))
                                    (nth-layout t)))
                      (linear-error a))

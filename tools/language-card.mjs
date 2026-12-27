@@ -239,12 +239,20 @@ const owners = {
 };
 add('new-owned', ['layout', ['fields ...', 'body']],
   'Allocate a record and fill its fields once in source order.',
-  '(let ([p (new-owned point [x 2])]) (free! p) 42)', 42, {
+  `(let ([p (new-owned point [x 42])])
+  (with-owned ([s (new-owned segment [start p] [end none])])
+    (if-some (q (segment.end s))
+      (point.x q)
+      (point.x (segment.start s)))))`,
+  42, {
     ...owners, mutations: 'Allocate and write. Exhausting 64 KiB traps.',
+    exampleContext: `(layout point [x i32])
+(layout segment [start (own point)] [end (own? point)])`,
+    invalidation: 'Owned fields consume named owners. Projections borrow.',
     returns: '(own layout)',
   });
 add('free!', [['owner', 'consume']],
-  'Consume this owner and release its exact allocation.',
+  'Release owned children in reverse field order, then the record.',
   '(begin (free! (new-owned point [x 2])) 42)', 42, {
     ...owners, mutations: 'Return storage to the private heap.',
     invalidation: 'The owner is spent.',

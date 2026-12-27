@@ -101,7 +101,7 @@
    konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
-   package package-base slot-kind
+   package package-base slot-kind owned-field
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
    asidedef aside-new memdef memory-new
@@ -253,7 +253,7 @@
   (and (counts? t) (!= (nth-what.how (what-of t)) 0)))
 
 (func (at-maybe? [t i32]) -> i32
-  (and (counts? t) (= (nth-what.how (what-of t)) 2)))
+  (and (counts? t) (one-of (nth-what.how (what-of t)) 2 8)))
 
 (func inline (nth-layout [t i32]) -> i32
   (nth-what.layout (what-of t)))
@@ -362,7 +362,8 @@
       (max 0 (- (nth-what.how (what-of type)) 2)) 0))
 
 ;; Keep record loan modes in the internal signature even when they
-;; all lower to one word. Modes 1/2 borrow, 3 moves, 4 is a token.
+;; all lower to one word. Modes 1/2 borrow, 3 moves, 4 marks a
+;; linear token or, on a record field only, an optional owner.
 (func (resource-mode [t i32]) -> i32
   (cond
     [(counts? t) (max 0 (- (nth-what.how (what-of t)) 4))]
@@ -788,6 +789,8 @@
                           (else (type-name (nullable-of t)))))
              (text-byte! out #\))])
           (text->str c-who out))]
+       [(and (counts? t) (= (resource-mode t) 4))
+        (string-of "(own? " (str (thing-name t)) ")")]
        [(= (resource-mode t) 3) (string-of "(own " (str (thing-name t)) ")")]
        [(= (resource-mode t) 2)
         (string-of "(mut (@ " (str (thing-name t)) "))")]
@@ -1803,6 +1806,7 @@
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
+(layout owned-field [field (@ field)] [next (@? owned-field)])
 (layout package [bytes (@? field)] [source (@? field)])
 (def-record layout-def [size i32] [names (vec i32)] [align i32]
   [needs i32]                           ; zero bits cannot form this record
@@ -1821,7 +1825,8 @@
                                         ; this of its own base's
   [family (@? layout-def)]              ; the family it is a kind of
   [sum (@? sum-def)]                    ; a family's sum
-  [package (@? package)])               ; only on a prefix with a witness
+  [package (@? package)]                ; only on a prefix with a witness
+  [children (@? owned-field)])          ; owned fields, last to first
 
 (func (package-base [l (@ layout-def)]) -> (@? layout-def)
   (when-some (b (layout-def.base l))

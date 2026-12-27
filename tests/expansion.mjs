@@ -11,8 +11,8 @@ const output = 'out/expansion.wasm';
 const wat = 'out/expansion.wat';
 const compiler = 'out/schwac.wasm';
 let count = 0;
-function build(source, expected, chain) {
-  writeFileSync(input, '(module (out expansion))\n' + source + '\n');
+function build(source, expected, chain, mode = '') {
+  writeFileSync(input, `(module (out expansion)${mode})\n${source}\n`);
   let first;
   for (const [exe, ...args] of [
     [process.execPath, 'tools/run.mjs', compiler, input, output],
@@ -131,6 +131,21 @@ function calls(n, double) {
 build(calls(128, false));
 build(calls(129, false), 'inline depth (128)', 'level0 <- level1');
 build(calls(20, true), 'inline (32768)', 'level');
+
+// One declaration can refer to the same child type twice. Bound the
+// generated destruction tree, including in an unused function.
+function composite(levels, width) {
+  let s = '(layout t0 [v i32])\n';
+  for (let i = 1; i <= levels; i++) {
+    const fields = Array.from({ length: width },
+      (_, j) => `[c${j} (own? t${i-1})]`);
+    s += `(layout t${i} ${fields.join(' ')})\n`;
+  }
+  return s + `(func (end [p (own t${levels})]) (free! p))\n` + body('(nop)');
+}
+build(composite(128, 1), null, null, ' (checked)');
+build(composite(129, 1), 'inline depth (128)', 'free!', ' (checked)');
+build(composite(16, 2), 'inline (32768)', 'free!', ' (checked)');
 
 // Signal once while the body is being copied. A cancelled file build
 // must not be retried as an ordinary error or publish a module.

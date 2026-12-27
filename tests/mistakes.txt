@@ -2111,3 +2111,13 @@ line 7: bad: S6006: invalid existential record
   in (unpack (p a) (box.get p))
 > an existential record must carry its allocation size
 line 4: S6006: invalid existential record
+> one child cannot be moved into two fields
+line 7: bad: S6005: linear value already consumed
+  in (new-owned pair (a p) (b p))
+> a child loan keeps its parent alive
+line 7: bad: S6005: invalid linear use
+  in (free! p)
+  in (let ((x (pair.a p))) (free! p) (point.x x))
+> an optional field requires a presence check
+line 6: bad: S6005: invalid linear use
+  in (point.x (pair.a p))

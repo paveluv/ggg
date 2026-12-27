@@ -3315,3 +3315,20 @@
 (layout box (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
   [who allocation-source])
+;;; one child cannot be moved into two fields
+(checked)
+(layout point [x i32])
+(layout pair [a (own point)] [b (own point)])
+(func (bad [p (own point)]) -> (own pair)
+  (new-owned pair [a p] [b p]))
+;;; a child loan keeps its parent alive
+(checked)
+(layout point [x i32])
+(layout pair [a (own point)])
+(func (bad [p (own pair)]) -> i32
+  (let ([x (pair.a p)]) (free! p) (point.x x)))
+;;; an optional field requires a presence check
+(checked)
+(layout point [x i32])
+(layout pair [a (own? point)])
+(func (bad [p (@ pair)]) -> i32 (point.x (pair.a p)))

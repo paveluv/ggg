@@ -173,21 +173,56 @@
                  (cons (cons (car p) (if mode (at-type l #f) t)) params)
                  (cons mode modes))))])))
 
-(define (package-storage? t)
-  (if (and (place-form? t) (pair? (cdr t)))
-      (package-storage? (cadr t))
-      (package-of (layout-named t))))
+;; A composite is heap-only. Every stored place in one is an owning
+;; link. Retain that distinction after lowering own and own? to @ and @?.
+(define *composites* (make-weak-eq-hashtable))
+(define (composite? l) (hashtable-ref *composites* l #f))
+(define (child-field? t) (or (clause? t 'own) (clause? t 'own?)))
+(define (check-storage! t)
+  (cond
+    [(and (place-form? t) (pair? (cdr t))) (check-storage! (cadr t))]
+    [(package-of (layout-named t)) (bad-package)]
+    [(or (child-field? t) (composite? (layout-named t))) (bad-linear)]))
 
 (define (checked-fields l base fields promised?)
+  (define prefix? (and (pair? fields) (eq? (caar fields) 'exists)))
+  ;; Every child predates its parent. On replacement the old parent
+  ;; may be reachable from a proposed child, even through a package.
+  (define seen (and *session-defs* (lookup (layout-def-name l))
+                    (make-eq-hashtable)))
+  (define (older? t depth)
+    (cond
+      [(eq? (layout-def-name t) (layout-def-name l)) #f]
+      [(or (not seen) (hashtable-ref seen t #f)) #t]
+      [else
+       (when (> depth 128) (limit-hit "owner depth" 128))
+       (hashtable-set! seen t #t)
+       (and (or (not (package-of t)) (package-prefix? t)
+                (not (eq? (layout-def-name (layout-base t))
+                          (layout-def-name l))))
+            (or (not (composite? t))
+                (for-all
+                 (lambda (f)
+                   (let ([of (place-of (field-place f))])
+                     (or (not (place? of))
+                         (older? (place-of of) (+ depth 1)))))
+                 (hashtable-ref *layout-ops* t '()))))]))
   (define (data-field f)
     (let* ([t (cadr f)] [d (field-word t)])
-      (unless (and (= (length f) 2) (not (eq? (car f) 'exists))
-                   (or (memq t '(i32 i64 f32 f64))
-                       (and (handledef? d) (not (linear-handle? d)))))
-        (bad-package))
-      f))
-  (define (register p)
-    (when promised? (bad-package))
+      (cond
+        [(and (child-field? t) (not base))
+         (unless (and (= (length f) 2) (list? t) (= (length t) 2)
+                      (not (and prefix? (eq? (cadr t) (cadar fields))))
+                      (record-layout t (car t))
+                      (older? (layout-named (cadr t)) 1))
+           (bad-linear))
+         (list (car f) (list (if (eq? (car t) 'own) '@ '@?) (cadr t)))]
+        [(and (= (length f) 2) (not (eq? (car f) 'exists))
+              (or (memq t '(i32 i64 f32 f64))
+                  (and (handledef? d) (not (linear-handle? d))))) f]
+        [(or base prefix?) (bad-package)]
+        [else (bad-linear)])))
+  (define (distinct! fields bad)
     (let ([seen (make-eq-hashtable)]
           [name (layout-def-name (or base l))])
       (when base
@@ -196,13 +231,25 @@
       (for-each
        (lambda (field)
          (let ([f (sym name "." (car field))])
-           (when (hashtable-contains? seen f) (bad-package))
+           (when (hashtable-contains? seen f) (bad))
            (hashtable-set! seen f #t)))
-       (if base fields (cdr fields))))
+       fields)))
+  (define (register p)
+    (when promised? (bad-package))
+    (distinct! (if base fields (cdr fields)) bad-package)
     (hashtable-set! *packages* l p)
     (before-seal! l))
+  (when (or (and (composite? base) (package-of base))
+            (exists (lambda (f) (child-field? (cadr f))) fields))
+    (when (or (and promised? (not prefix?) (not (package-of base)))
+              (and base (not (package-of base)))
+              (and base (not (older? base 0))))
+      (bad-linear))
+    (unless (or prefix? base) (distinct! fields bad-linear))
+    (hashtable-set! *composites* l #t)
+    (before-seal! l))
   (cond
-    [(and (pair? fields) (eq? (caar fields) 'exists))
+    [prefix?
      (let ([w (cadar fields)] [bytes #f] [source #f] [slot? #f])
        (define (transform f)
          (let ([name (car f)] [t (cadr f)])
@@ -233,16 +280,17 @@
           (unless (eq? base (package-prefix pkg)) (bad-package))
           (register pkg)
           (map-in-order data-field fields))]
+    [(composite? base) (bad-linear)]
     [else
      (for-each
       (lambda (f)
         (let ([t (cadr f)])
           (when (or (eq? (car f) 'exists) (clause? t 'fn)
-                    (memq t '(allocation-size allocation-source))
-                    (package-storage? t))
-            (bad-package))))
+                    (memq t '(allocation-size allocation-source)))
+            (bad-package))
+          (unless (child-field? t) (check-storage! t))))
       fields)
-     fields]))
+     (if (composite? l) (map-in-order data-field fields) fields)]))
 
 (define (checked-definition! form)
   (define (public? t) (not (or (place? t) (nominal? t))))
@@ -256,13 +304,13 @@
       (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                          slice-at slice-at? each each-view ^ if-some is?
                          case-is wrap unwrap effects with-frame frame-zeroed new
-                         new-owned with-cleanup free! pack unpack call
+                         new-owned with-cleanup free! pack unpack call own?
+                         exists fn allocation-size allocation-source
                          vec-of with-view with-view! vec-count vec-reserve!
                          vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
         (schwa-error "S4000: reserved checked operation ~a" name))))
-  (when (and (memq (car form) '(buffer data)) (>= (length form) 3)
-             (package-storage? (caddr form)))
-    (bad-package))
+  (when (and (memq (car form) '(buffer data)) (>= (length form) 3))
+    (check-storage! (caddr form)))
   (case (car form)
     [(buffer)
      (when (and (>= (length form) 3) (token-type (caddr form)))
@@ -282,8 +330,7 @@
                          (bad-package)))
                      (when (and (pair? field) (pair? (cdr field))
                                 (not (clause? field 'exists))
-                                (or (token-type (cadr field))
-                                    (owned-layout (cadr field))))
+                                (token-type (cadr field)))
                        (bad-linear))
                      (when (and (pair? field) (pair? (cdr field))
                                 (or (slice-mode (cadr field))
@@ -436,6 +483,9 @@
              n))])))
 
 (define-record-type resource (fields type code mode))
+;; A projection is an unbound loan. The enclosing call, let or if-some
+;; selects its permissions and pins the root for exactly its lifetime.
+(define-record-type projection (fields root maybe?))
 (define-record-type lent (fields value write?))
 
 (define (checked-body forms params)
@@ -630,6 +680,14 @@
                              (or write? (lent-write? (cdr b)))))
                       vars))
       (bad-linear)))
+  (define (projected? v)
+    (and (resource? v) (projection? (resource-mode v))))
+  (define (projected-root v maybe?)
+    (let ([p (resource-mode v)])
+      (unless (eq? (projection-maybe? p) maybe?) (bad-linear))
+      (projection-root p)))
+  (define (writable? p)
+    (not (memq (resource-mode p) '(read-loan open-read))))
   (define (lend v write? vars)
     (check-use! v vars write?)
     (cons (cons #f (make-lent v write?)) vars))
@@ -833,6 +891,14 @@
       (outside))
     (let ([v (value (cadadr x) vars)])
       (cond
+        [(projected? v)
+         (let* ([p (projected-root v #t)] [write? (writable? p)]
+                [id (private 'child)]
+                [mode (if write? 'write-loan 'read-loan)]
+                [q (bind (resource-type v) id mode)]
+                [inner (cons (cons (caadr x) q) (lend p write? vars))])
+           (cons* (car x) (list id (resource-code v)) (branch (caddr x) inner)
+                  (map (lambda (b) (branch b vars)) (cdddr x))))]
         [(resource? v) (bad-linear)]
         [(not (proof? v))
          (let ([inner (cons (cons (caadr x) 'scalar) vars)])
@@ -945,7 +1011,9 @@
            (set! pending #t)
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]
         [(record-mode? (cdar ps))
-         (let ([v (resource-id (car args) vars)] [t (cdar ps)])
+         (let* ([a (car args)] [t (cdar ps)]
+                [v (if (id? a) (resource-id a vars)
+                       (let ([p (value a vars)]) (and (projected? p) p)))])
            (when (or (opened? v)
                      (and v (package-of (resource-type v))
                           (not (eq? (resource-type v) (cadr t)))))
@@ -953,7 +1021,8 @@
            (unless (and v (eq? (resource-type v) (cadr t))) (bad-linear))
            (cons (resource-code v)
                  (operands (cdr ps) (cdr args)
-                           (lend v (eq? (car t) 'write-loan) vars)
+                           (lend (if (projected? v) (projected-root v #f) v)
+                                 (eq? (car t) 'write-loan) vars)
                            (+ i 1) mapping)))]
         [(eq? (cdar ps) 'owner)
          (let* ([v (vector-operand (car args) vars 'exclusive #t)]
@@ -1040,6 +1109,14 @@
                               (pair? (proof-steps init)))
                          (+ depth 1) depth)))
              (cond
+               [(projected? init)
+                (when typed? (bad-linear))
+                (let* ([p (projected-root init #f)] [write? (writable? p)]
+                       [id (private 'child)]
+                       [mode (if write? 'write-loan 'read-loan)]
+                       [q (bind (resource-type init) id mode)])
+                  (next (cdr rest) (cons (cons name q) (lend p write? vars))
+                        (cons (list id (resource-code init)) bs) depth))]
                [(callback? init)
                 (when typed? (bad-package))
                 (let ([id (private (id-name name))])
@@ -1201,6 +1278,7 @@
     (define (plan! layout dest fields depth)
       (when (> depth 200) (limit-hit "row depth" 200))
       (before-seal! layout)
+      (when (and (not owned?) (composite? layout)) (bad-linear))
       (let ([pkg (package-of layout)])
         (when pkg
           (unless (and owned? (not (eq? layout (package-prefix pkg))))
@@ -1233,7 +1311,8 @@
                 [of (place-of (field-place f))])
            (define (write! v)
              (set! writes (cons (list 'set! slot v) writes)))
-           (when (and owned? (not (owned-field? of)))
+           (when (and owned? (not (owned-field? of))
+                      (not (composite? layout)))
              (bad-linear))
            (cond
              [(cdr (hashtable-ref *field-makers* f #f)) (unsupported)]
@@ -1241,6 +1320,15 @@
               (unless (and (pair? init) (list? init) (named? (car init) 'row))
                 (row-error of "expected row"))
               (plan! of slot (cdr init) (+ depth 1))]
+             [(and (place? of) (composite? layout))
+              ;; A stored ownership obligation moves from a named local.
+              (unless (and owned? (id? init)) (bad-linear))
+              (if (and (place-maybe? of) (named? init 'none)
+                       (not (assq init vars)) (not (lookup init)))
+                  (write! 'none)
+                  (begin
+                    (unless (assq init vars) (bad-linear))
+                    (write! (take-as! (value init vars) vars (place-of of)))))]
              [(place? of)
               (unless (and (layout-def? (place-of of)) (not (place-maybe? of)))
                 (unsupported))
@@ -1274,20 +1362,44 @@
         (if owned?
             (make-resource l (append init (list p)) 'constructed)
             (scoped l p (list init))))))
+  ;; The field operators are already in reverse declaration order.
+  ;; Only composite layouts can contribute owned links. Lower each
+  ;; once and charge it like an inline, including under a cleanup.
+  (define (release t code depth)
+    (let* ([pkg (and (package-prefix? t) (package-of t))]
+           [many? (composite? t)]
+           [id (if (or (id? code) (not (or pkg many?))) code
+                   (private 'object))]
+           [size (if pkg
+                     (list (private (sym (layout-def-name t) "."
+                                         (package-bytes pkg))) id)
+                     (layout-def-size t))]
+           [free `(,(runtime 'owned-free!) (i32 ,id) ,size)])
+      (define (child f)
+        (when (>= depth 128) (limit-hit "inline depth" 128))
+        (expansion-charge! 2 1)
+        (let* ([of (place-of (field-place f))]
+               [p (private 'child)]
+               [get (list (private (op-name f)) id)]
+               [drop (release (place-of of) p (+ depth 1))])
+          (if (place-maybe? of)
+              `(if-some (,p ,get) ,drop (nop))
+              `(let ([,p ,get]) ,drop))))
+      (when (or pkg many?) (effect! 'read #f 'free!))
+      (let ([body (if many?
+                      (let ([links
+                             (filter (lambda (f)
+                                       (place? (place-of (field-place f))))
+                                     (hashtable-ref *layout-ops* t '()))])
+                        `(,(private 'begin) ,@(map child links) ,free))
+                      free)])
+        (if (eq? code id) body `(let ([,id ,code]) ,body)))))
   (define (dispose! v)
     (let ([t (resource-type v)])
       (unless (layout-def? t) (bad-linear))
       (effect! 'release #f 'free!)
       (effect! 'write #f 'free!)
-      (let ([code (resource-code v)] [free (runtime 'owned-free!)])
-        (if (package-prefix? t)
-            (let* ([bytes (package-bytes (package-of t))]
-                   [get (private (sym (layout-def-name t) "." bytes))]
-                   [id (if (id? code) code (private 'object))]
-                   [release `(,free (i32 ,id) (,get ,id))])
-              (effect! 'read #f 'free!)
-              (if (id? code) release `(let ([,id ,code]) ,release)))
-            `(,free (i32 ,code) ,(layout-def-size t))))))
+      (release t (resource-code v) 0)))
   ;; The designated consumer receives this exact binding on every exit.
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
@@ -1327,31 +1439,48 @@
                         (let ([rest (cons* 'frame-scope restore code)])
                           (list (if (= before hazards)
                                     (note 'frame x rest #f #f) rest)))))))))))))
-  (define (record-slot q vars write?)
-    (let* ([f (and (list? q) (= (length q) 2) (id? (car q))
+  (define (write-field x vars head)
+    (let* ([q (cadr x)]
+           [f (and (list? q) (= (length q) 2) (id? (car q))
                    (lookup (car q)))]
            [slot (hashtable-ref *field-places* f #f)]
-           [p (and slot (resource-id (cadr q) vars))])
-      (let ([pkg (and slot (package-of (car slot)))])
-        (unless (and p (eq? (car slot) (resource-type p)))
-          (if pkg (bad-package) (outside)))
-        (when (and pkg write?
-                   (< (hashtable-ref *field-offsets* f #f)
-                      (layout-def-size (package-prefix pkg))))
-          (bad-package)))
+           [pkg (and slot (package-of (car slot)))])
+      (unless slot (outside))
+      (when (and pkg (< (hashtable-ref *field-offsets* f #f)
+                        (layout-def-size (package-prefix pkg))))
+        (bad-package))
       (unless (and (not (cdr (hashtable-ref *field-makers* f #f)))
                    (owned-field? (place-of (cdr slot))))
         (bad-linear))
-      (check-use! p vars write?)
-      (list (car q) (resource-code p))))
-  (define (write-field x vars head)
-    (let* ([q (cadr x)] [dest (record-slot q vars #t)]
-           [v (resource-id (cadr q) vars)])
-      (unless (eq? head 'set!) (effect! 'read #f head))
-      (effect! 'write #f head)
-      ;; A temporary shared loan permits reads through the same binding
-      ;; while preventing a move or release before this store executes.
-      (cons* (car x) dest (body (cddr x) (lend v #f vars)))))
+      (let* ([arg (cadr q)]
+             [v (if (id? arg) (resource-id arg vars)
+                    (let ([v (value arg vars)])
+                      (unless (projected? v) (bad-linear))
+                      v))]
+             [p (if (projected? v) (projected-root v #f) v)])
+        (unless (and v (eq? (car slot) (resource-type v))) (outside))
+        (check-use! p vars #t)
+        (unless (eq? head 'set!) (effect! 'read #f head))
+        (effect! 'write #f head)
+        ;; Permit reads through this path while preventing a move or
+        ;; release before the store, even for nested destinations.
+        (cons* (car x) (list (car q) (resource-code v))
+               (body (cddr x) (lend p #f vars))))))
+  (define (project x p vars layout of)
+    (let ([root (if (projected? p) (projected-root p #f) p)]
+          [code (list (car x) (resource-code p))])
+      (check-use! root vars #f)
+      (unless (eq? (resource-type p) layout)
+        (if (opened? p) (bad-package) (outside)))
+      (cond
+        [(and (composite? layout) (place? of))
+         (make-resource (place-of of) code
+                        (make-projection root (place-maybe? of)))]
+        [(slot-modes of)
+         (unless (opened? p) (bad-package))
+         (make-resource (cons of p) code 'slot)]
+        [(owned-field? of) code]
+        [else (bad-linear)])))
   (define (read-field x vars f slot)
     (unless (and (= (length x) 2)
                  (not (cdr (hashtable-ref *field-makers* f #f))))
@@ -1361,13 +1490,7 @@
            [word? (or (assq of data-kinds) (nominal? of))]
            [arg (cadr x)])
       (cond
-        [(slot-modes of)
-         (let* ([p (resource-id arg vars)]
-                [code (and p (record-slot x vars #f))])
-           (unless (and (opened? p) (eq? layout (resource-type p)))
-             (bad-package))
-           (make-resource (cons of p) code 'slot))]
-        [(resource-id arg vars) (record-slot x vars #f)]
+        [(resource-id arg vars) => (lambda (p) (project x p vars layout of))]
         [(sealed-tag layout)
          (unless word? (outside))
          (list (car x) (scalar arg vars))]
@@ -1384,17 +1507,19 @@
               (list (car x) (private (id-name arg)))]
              [else
               (let ([v (value arg vars)])
-                (when (resource? v) (bad-linear))
-                (unless (and (scoped? v) (eq? (proof-mode v) layout))
-                  (outside))
-                (let ([code (list (car x) (base v))])
-                  (cond
-                    [word? (car (capture v (list code)))]
-                    [(layout-def? of) (scoped of code (proof-steps v))]
-                    [(and (place? of) (not (place-maybe? of))
-                          (layout-def? (place-of of)))
-                     (scoped (place-of of) code (proof-steps v))]
-                    [else (outside)])))]))])))
+                (cond
+                  [(projected? v) (project x v vars layout of)]
+                  [(resource? v) (bad-linear)]
+                  [(and (scoped? v) (eq? (proof-mode v) layout))
+                   (let ([code (list (car x) (base v))])
+                     (cond
+                       [word? (car (capture v (list code)))]
+                       [(layout-def? of) (scoped of code (proof-steps v))]
+                       [(and (place? of) (not (place-maybe? of))
+                             (layout-def? (place-of of)))
+                        (scoped (place-of of) code (proof-steps v))]
+                       [else (outside)]))]
+                  [else (outside)]))]))])))
   ;; Each explicit loop has the same write barrier as a view walk.
   ;; Its condition can depend on a value assigned by a later turn.
   (define (checked-loop x vars)
