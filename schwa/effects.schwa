@@ -7,7 +7,7 @@
   (import (ggg base) (ggg heap) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa defs) (schwa forms) (schwa words) (schwa fail)
           (schwa instrs) (schwa wasm) (schwa observe))
-  (export effect-names read-effects verify-effects!
+  (export effect-names read-effects verify-effects! claims
           owner-form? owner-type owner-param?
           start-effects! effect! invocation invoke! cleanup! lend! supply! risk
           table-entry! audit!
@@ -200,6 +200,7 @@
 
 (func (callee [l (@ lib)] [name i32]) -> (@ def)
   (let ([d (lib-ref l name)])
+    (when-some (s (slot-kind d)) (return s))
     (unless (and (or (is? fn d) (is? sig d)) (= (def.lib (sure d)) l))
       (fail "S6003: unknown call effects"))
     (sure d)))

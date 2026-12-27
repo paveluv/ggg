@@ -377,3 +377,6 @@ node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs
 node tests/linear.mjs
 node tests/linear-session.mjs
+node tests/existential.mjs
+node tests/existential-session.mjs
+node schwa-review/check-m6e.mjs

@@ -103,6 +103,147 @@
                     (expand (cdr ps)))))]
       [else (cons (car ps) (expand (cdr ps)))])))
 
+;; Prefix and concrete layouts share one descriptor. A slot is a
+;; nominal signature at machine level. Preserve the witness positions
+;; and their permissions separately, keyed by that exact signature.
+(define-record-type package (fields prefix bytes source))
+(define *packages* (make-weak-eq-hashtable))
+(define *slot-modes* (make-weak-eq-hashtable))
+(define (package-of l) (hashtable-ref *packages* l #f))
+(define (package-prefix? l)
+  (let ([p (package-of l)]) (and p (eq? l (package-prefix p)))))
+(define (slot-modes t) (hashtable-ref *slot-modes* t #f))
+(define (slot-of op)
+  (let* ([p (hashtable-ref *field-places* op #f)]
+         [t (and p (place-of (cdr p)))])
+    (and (slot-modes t) t)))
+(define (checked-private? id)
+  (and (ident? id) (ident-expn id)
+       (eq? (expn-macro (ident-expn id)) 'checked)))
+(define (bad-package)
+  (schwa-error "S6006: invalid existential record"))
+
+;; Only a constructor can supply an implementation. Instantiate the
+;; formal loans with its concrete type before comparing source views.
+(define (check-slot! id field sig f)
+  (let* ([l (car (hashtable-ref *field-places* field #f))]
+         [ps (and (fn? f) (fn-views f))])
+    (unless (and (checked-private? id) (not (package-prefix? l))
+                 ps (eq? (fn-lib f) (sigdef-lib sig))
+                 (equal? (fn-result f) (sigdef-result sig))
+                 (equal? (map cdr ps)
+                         (map (lambda (p mode)
+                                (if mode (list mode l) (cdr p)))
+                              (sigdef-params sig) (slot-modes sig))))
+      (bad-package))))
+
+(define (slot-type l witness name parts)
+  (define who (sym (layout-def-name l) "." name))
+  (define (numeric? t) (memq t '(i32 i64 f32 f64)))
+  (unless (list? parts) (bad-package))
+  (let walk ([xs parts] [params '()] [modes '()])
+    (cond
+      [(or (null? xs) (eq? (car xs) '->) (clause? (car xs) 'effects))
+       (unless (exists symbol? modes) (bad-package))
+       (let* ([arrow (and (pair? xs) (eq? (car xs) '->))]
+              [result (and arrow (pair? (cdr xs)) (cadr xs))])
+         (when (and arrow (not (numeric? result))) (bad-package))
+         (let ([end (if arrow (cddr xs) xs)]
+               [sig (make-sigdef who (reverse params) result *lib*)])
+           (unless (and (pair? end) (clause? (car end) 'effects))
+             (schwa-error "S6003: missing effects for ~a" who))
+           (when (pair? (cdr end))
+             (unless (clause? (cadr end) 'effects) (bad-package))
+             (schwa-error "S6003: invalid effects for ~a" who))
+           (hashtable-set! *effect-limits* sig
+             (parse-effects `(signature (,who)) (car end)))
+           (hashtable-set! *slot-modes* sig (reverse modes))
+           sig))]
+      [else
+       (let ([p (car xs)])
+         (unless (and (list? p) (= (length p) 2) (symbol? (car p))
+                      (not (assq (car p) params)))
+           (bad-package))
+         (let* ([t (cadr p)]
+                [mode (cond [(equal? t `(@ ,witness)) 'read-loan]
+                            [(equal? t `(mut (@ ,witness))) 'write-loan]
+                            [(numeric? t) #f]
+                            [else (bad-package)])])
+           (walk (cdr xs)
+                 (cons (cons (car p) (if mode (at-type l #f) t)) params)
+                 (cons mode modes))))])))
+
+(define (package-storage? t)
+  (if (and (place-form? t) (pair? (cdr t)))
+      (package-storage? (cadr t))
+      (package-of (layout-named t))))
+
+(define (checked-fields l base fields promised?)
+  (define (data-field f)
+    (let* ([t (cadr f)] [d (field-word t)])
+      (unless (and (= (length f) 2) (not (eq? (car f) 'exists))
+                   (or (memq t '(i32 i64 f32 f64))
+                       (and (handledef? d) (not (linear-handle? d)))))
+        (bad-package))
+      f))
+  (define (register p)
+    (when promised? (bad-package))
+    (let ([seen (make-eq-hashtable)]
+          [name (layout-def-name (or base l))])
+      (when base
+        (for-each (lambda (f) (hashtable-set! seen f #t))
+                  (layout-def-names base)))
+      (for-each
+       (lambda (field)
+         (let ([f (sym name "." (car field))])
+           (when (hashtable-contains? seen f) (bad-package))
+           (hashtable-set! seen f #t)))
+       (if base fields (cdr fields))))
+    (hashtable-set! *packages* l p)
+    (before-seal! l))
+  (cond
+    [(and (pair? fields) (eq? (caar fields) 'exists))
+     (let ([w (cadar fields)] [bytes #f] [source #f] [slot? #f])
+       (define (transform f)
+         (let ([name (car f)] [t (cadr f)])
+           (unless (and (= (length f) 2) (not (eq? name 'exists))
+                        (not (eq? t w)))
+             (bad-package))
+           (cond
+             [(eq? t 'allocation-size)
+              (when bytes (bad-package))
+              (set! bytes name)
+              (list name 'i32)]
+             [(eq? t 'allocation-source)
+              (when source (bad-package))
+              (set! source name)
+              (list name 'i32)]
+             [(clause? t 'fn)
+              (set! slot? #t)
+              (list name (slot-type l w name (cdr t)))]
+             [else (data-field f)])))
+       (when (or base (and (pair? (cdr fields)) (eq? (caadr fields) 'sub)))
+         (bad-package))
+       (let ([result (map-in-order transform (cdr fields))])
+         (unless (and bytes source slot?) (bad-package))
+         (register (make-package l bytes source))
+         result))]
+    [(package-of base)
+     => (lambda (pkg)
+          (unless (eq? base (package-prefix pkg)) (bad-package))
+          (register pkg)
+          (map-in-order data-field fields))]
+    [else
+     (for-each
+      (lambda (f)
+        (let ([t (cadr f)])
+          (when (or (eq? (car f) 'exists) (clause? t 'fn)
+                    (memq t '(allocation-size allocation-source))
+                    (package-storage? t))
+            (bad-package))))
+      fields)
+     fields]))
+
 (define (checked-definition! form)
   (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
@@ -115,10 +256,13 @@
       (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                          slice-at slice-at? each each-view ^ if-some is?
                          case-is wrap unwrap effects with-frame frame-zeroed new
-                         new-owned with-cleanup free!
+                         new-owned with-cleanup free! pack unpack call
                          vec-of with-view with-view! vec-count vec-reserve!
                          vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
         (schwa-error "S4000: reserved checked operation ~a" name))))
+  (when (and (memq (car form) '(buffer data)) (>= (length form) 3)
+             (package-storage? (caddr form)))
+    (bad-package))
   (case (car form)
     [(buffer)
      (when (and (>= (length form) 3) (token-type (caddr form)))
@@ -130,7 +274,14 @@
      (unless (and (pair? (cdr form)) (symbol? (cadr form))
                   (for-all
                    (lambda (field)
+                     (when (clause? field 'exists)
+                       (unless (and (list? field) (= (length field) 2)
+                                    (symbol? (cadr field))
+                                    (not (memq (cadr field)
+                                               '(i32 i64 f32 f64))))
+                         (bad-package)))
                      (when (and (pair? field) (pair? (cdr field))
+                                (not (clause? field 'exists))
                                 (or (token-type (cadr field))
                                     (owned-layout (cadr field))))
                        (bad-linear))
@@ -343,7 +494,8 @@
        (let ([p (cdr b)])
          (cond
            [(resource? p)
-            (if (memq (resource-mode p) '(auto read-loan write-loan))
+            (if (memq (resource-mode p)
+                      '(auto read-loan write-loan open-read open-write))
                 (cons '(#f . borrowed) xs) xs)]
            [(proof? p)
             (let ([k (owner p)])
@@ -413,13 +565,66 @@
   (define (resource-id x vars)
     (let ([b (and (id? x) (assq x vars))])
       (and b (resource? (cdr b)) (cdr b))))
+  ;; An unpack borrows the package and binds a fresh receiver. Keep
+  ;; the receiver itself (not just the layout) alongside every loaded
+  ;; callback, even when it is saved under a local name.
+  (define (opened? v)
+    (and (resource? v) (memq (resource-mode v) '(open-read open-write))))
+  (define (callback? v)
+    (and (resource? v) (eq? 'slot (resource-mode v))))
+  (define (pack x vars)
+    (unless (= (length x) 3) (bad-package))
+    (let* ([l (layout-named (cadr x))] [v (value (caddr x) vars)])
+      (unless (and (package-prefix? l) (resource? v)
+                   (memq (resource-mode v) '(own fresh constructed auto))
+                   (eq? (layout-base (resource-type v)) l))
+        (bad-package))
+      (let ([taken (take! v vars)])
+        (make-resource l (resource-code taken) (resource-mode taken)))))
+  (define (unpack x vars)
+    (unless (and (>= (length x) 3) (list? (cadr x))
+                 (= (length (cadr x)) 2) (id? (caadr x)))
+      (bad-package))
+    (let* ([v (resource-id (cadadr x) vars)] [t (and v (resource-type v))])
+      (unless (and (package-prefix? t) (not (opened? v))) (bad-package))
+      (let* ([write? (not (eq? 'read-loan (resource-mode v)))]
+             [id (private (id-name (caadr x)))]
+             [p (bind t id (if write? 'open-write 'open-read))]
+             [scope (cons (cons (caadr x) p) (lend v write? vars))])
+        `(let ([,id ,(resource-code v)]) ,@(body (cddr x) scope)))))
+  (define (invoke x vars)
+    (unless (pair? (cdr x)) (bad-package))
+    (let ([v (value (cadr x) vars)])
+      (unless (callback? v) (bad-package))
+      (let* ([sig (car (resource-type v))] [p (cdr (resource-type v))]
+             [modes (slot-modes sig)])
+        (define (operands modes args vars)
+          (cond
+            [(null? modes)
+             (effect-call! sig '() (loan-stack vars))
+             '()]
+            [(car modes)
+             (unless (eq? p (resource-id (car args) vars))
+               (schwa-error
+                "S6006: use the receiver from the same unpack as the callback"))
+             (cons (resource-code p)
+                   (operands (cdr modes) (cdr args)
+                             (lend p (eq? (car modes) 'write-loan) vars)))]
+            [else
+             (let ([a (scalar (car args) vars)])
+               (cons a (operands (cdr modes) (cdr args) vars)))]))
+        (unless (= (length modes) (length (cddr x))) (bad-package))
+        (hazard!)
+        (cost 'call x
+              (cons* 'call (private (sigdef-name sig)) (resource-code v)
+                     (operands modes (cddr x) vars))))))
   (define (bind type id mode)
     (let ([v (make-resource type id mode)])
       (when (eq? mode 'own) (set! live (cons v live)))
       v))
   (define (check-use! v vars write?)
     (when (or (and (eq? (resource-mode v) 'own) (not (memq v live)))
-              (and write? (eq? (resource-mode v) 'read-loan))
+              (and write? (memq (resource-mode v) '(read-loan open-read)))
               (exists (lambda (b)
                         (and (lent? (cdr b)) (eq? (lent-value (cdr b)) v)
                              (or write? (lent-write? (cdr b)))))
@@ -431,6 +636,7 @@
   (define (take! v vars)
     (unless (resource? v) (bad-linear))
     (case (resource-mode v)
+      [(open-read open-write slot) (bad-package)]
       [(fresh constructed) v]
       [(own)
        (when (and frozen (memq v frozen)) (bad-linear))
@@ -502,6 +708,7 @@
         (when seen? (set! live after))
         (if type (make-resource type code 'fresh) code))))
   (define (ordinary v)
+    (when (or (opened? v) (callback? v)) (bad-package))
     (when (resource? v) (bad-linear))
     (when (scoped? v) (lifetime))
     (when (proof? v)
@@ -739,6 +946,10 @@
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]
         [(record-mode? (cdar ps))
          (let ([v (resource-id (car args) vars)] [t (cdar ps)])
+           (when (or (opened? v)
+                     (and v (package-of (resource-type v))
+                          (not (eq? (resource-type v) (cadr t)))))
+             (bad-package))
            (unless (and v (eq? (resource-type v) (cadr t))) (bad-linear))
            (cons (resource-code v)
                  (operands (cdr ps) (cdr args)
@@ -829,6 +1040,11 @@
                               (pair? (proof-steps init)))
                          (+ depth 1) depth)))
              (cond
+               [(callback? init)
+                (when typed? (bad-package))
+                (let ([id (private (id-name name))])
+                  (go (make-resource (resource-type init) id 'slot)
+                      (cons (list id (resource-code init)) bs)))]
                [(or t (resource? init))
                 (let* ([v (take! init vars)] [type (resource-type v)])
                   (define (bound id bs)
@@ -985,6 +1201,22 @@
     (define (plan! layout dest fields depth)
       (when (> depth 200) (limit-hit "row depth" 200))
       (before-seal! layout)
+      (let ([pkg (package-of layout)])
+        (when pkg
+          (unless (and owned? (not (eq? layout (package-prefix pkg))))
+            (bad-package))
+          (for-each
+           (lambda (f)
+             (when (and (pair? f) (id? (car f))
+                        (memq (id-name (car f))
+                              (list (package-bytes pkg) (package-source pkg))))
+               (bad-package)))
+           fields)
+          (set! fields
+                (append fields
+                        (list
+                         (list (package-bytes pkg) (layout-def-size layout))
+                         (list (package-source pkg) 1))))))
       (when (or (sealed-tag layout) (pair? (layout-params layout))
                 (zero? (layout-def-size layout)))
         (row-error layout "expected a fixed layout"))
@@ -1017,6 +1249,14 @@
                 (unless (and (scoped? v) (eq? (proof-mode v) (place-of of)))
                   (lifetime))
                 (write! (car (capture v (list (base v))))))]
+             [(slot-modes of)
+              (unless (and (list? init) (= (length init) 3)
+                           (named? (car init) 'function) (id? (cadr init))
+                           (eq? (id-name (cadr init)) (sigdef-name of))
+                           (id? (caddr init)))
+                (bad-package))
+              ;; The inherited field identifies the concrete witness.
+              (write! (list 'function (private (op-name f)) (caddr init)))]
              [(or (nominal? of) (memq of '(i32 i64 f32 f64)))
               (write! (scalar init vars))]
              [else (unsupported)])))))
@@ -1039,8 +1279,15 @@
       (unless (layout-def? t) (bad-linear))
       (effect! 'release #f 'free!)
       (effect! 'write #f 'free!)
-      `(,(runtime 'owned-free!) (i32 ,(resource-code v))
-        ,(layout-def-size t))))
+      (let ([code (resource-code v)] [free (runtime 'owned-free!)])
+        (if (package-prefix? t)
+            (let* ([bytes (package-bytes (package-of t))]
+                   [get (private (sym (layout-def-name t) "." bytes))]
+                   [id (if (id? code) code (private 'object))]
+                   [release `(,free (i32 ,id) (,get ,id))])
+              (effect! 'read #f 'free!)
+              (if (id? code) release `(let ([,id ,code]) ,release)))
+            `(,free (i32 ,code) ,(layout-def-size t))))))
   ;; The designated consumer receives this exact binding on every exit.
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
@@ -1085,7 +1332,13 @@
                    (lookup (car q)))]
            [slot (hashtable-ref *field-places* f #f)]
            [p (and slot (resource-id (cadr q) vars))])
-      (unless (and p (eq? (car slot) (resource-type p))) (outside))
+      (let ([pkg (and slot (package-of (car slot)))])
+        (unless (and p (eq? (car slot) (resource-type p)))
+          (if pkg (bad-package) (outside)))
+        (when (and pkg write?
+                   (< (hashtable-ref *field-offsets* f #f)
+                      (layout-def-size (package-prefix pkg))))
+          (bad-package)))
       (unless (and (not (cdr (hashtable-ref *field-makers* f #f)))
                    (owned-field? (place-of (cdr slot))))
         (bad-linear))
@@ -1108,6 +1361,12 @@
            [word? (or (assq of data-kinds) (nominal? of))]
            [arg (cadr x)])
       (cond
+        [(slot-modes of)
+         (let* ([p (resource-id arg vars)]
+                [code (and p (record-slot x vars #f))])
+           (unless (and (opened? p) (eq? layout (resource-type p)))
+             (bad-package))
+           (make-resource (cons of p) code 'slot))]
         [(resource-id arg vars) (record-slot x vars #f)]
         [(sealed-tag layout)
          (unless word? (outside))
@@ -1186,6 +1445,9 @@
         [(vec-append-one!) (vector-op x vars 'vector-append!)]
         [(vec-pop!) (vector-op x vars 'vector-pop!)]
         [(vec-clear!) (vector-op x vars 'vector-clear!)]
+        [(pack) (pack x vars)]
+        [(unpack) (unpack x vars)]
+        [(call) (invoke x vars)]
         [(new new-owned) (construct x vars)]
         [(free!)
          (unless (= (length x) 2) (bad-linear))

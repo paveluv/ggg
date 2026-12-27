@@ -1506,8 +1506,15 @@
       (fail-at c-path line (text->str c-who why))))
   (* (i32 n) each))
 
+;; No package can be stored inline or behind a stored reference.
+(func (check-storage! [t i32] [site (@? form)] [line i32])
+  (while (at-inner t) (set! t (at-inner t)))
+  (when (and (nth-layout t) (packaged? ((@ layout-def) (nth-layout t))))
+    (bad-package site line)))
+
 ;; Compute once per definition, without following stored pointers.
-(func (needs-value? [t i32]) -> i32
+(func (needs-value? [t i32] [site (@? form)] [line i32]) -> i32
+  (check-storage! t site line)
   (when (at-inner t) (return (not (at-maybe? (at-inner t)))))
   (let ([l ((@? layout-def) (nth-layout t))])
     (when l (record-used! (sure l)))
@@ -1557,6 +1564,9 @@
   (when (> depth 200) (expansion-limit "row depth" 200))
   (when c
     (record-used! l)
+    (when (or (layout-def.package l)
+              (and (package-base l) (not (construction.heap (sure c)))))
+      (bad-package row line))
     (when (or (layout-def.takes l) (not (layout-def.size l)) (sealed-tag l))
       (row-error l row line "expected a fixed layout" none)))
   (unless (and (headed? row w-row) (form-list? row))
@@ -1614,13 +1624,28 @@
                            (and (at-type? t)
                                 (or (at-maybe? t) (not (nth-layout t)))))
                    (row-error l pair line "unsupported field " name))
-                 (init-field! (sure c) (sure slot) t value))]
+                 (init-field! (sure c) (sure slot) f value))]
               [else
                (let ([p (vec-push! (sure plan))])
                  (set! (initializer.offset p) at)
                  (unless (plan-value! p f value)
                    (row-error l pair line "invalid field " name)))]))))
       (set! args (form-cdr args)))
+    ;; Match inherited fields by index, even if a session replaced
+    ;; the prefix with the same size and a different declaration.
+    (when-some (b (package-base l))
+      (unless (and c dest) (bad-package row line))
+      (let ([p (sure (layout-def.package b))] [fields (layout-def.names b)])
+        (for (j 0 2)
+          (let ([f (sure (if j (package.source p) (package.bytes p)))])
+            (for (i 0 (vec-count fields))
+              (when (= (vec-i32 fields i) (def.atom f))
+                (let ([key (vec-i32 names i)])
+                  (when (map-has? seen key) (bad-package row line))
+                  (map-put! seen key 2))))
+            (init-field! (sure c) (list2 (definition-id f) dest line) f
+                         (form-int (sure c-forms)
+                                   (if j 1 (i64 (layout-def.size l)))))))))
     (for (i 0 (vec-count names))
       (let ([key (vec-i32 names i)])
         (unless (map-has? seen key)
@@ -1639,6 +1664,7 @@
   (let ([rows (form-cdr (form-cdr (form-cdr form)))]
         [n (form-length rows)] [size (layout-def.size l)]
         [plan (vec-of c-who initializer)])
+    (when (packaged? l) (bad-package form line))
     (record-used! l)
     (when (or (layout-def.takes l) (= size 0))
       (row-error l form line "expected a fixed layout" none))
@@ -1675,7 +1701,8 @@
         [k (konst-new atom line konst-buffer)]
         [rest (form-cdr (form-cdr form))])
     (set! (konst.type k) (at-thing (form-car rest) 0))
-    (when (and (lib.checked (sure c-lib)) (needs-value? (konst.type k)))
+    (when (and (lib.checked (sure c-lib))
+               (needs-value? (konst.type k) form line))
       (observing (see-rule "S5002") (see-rejected (i32 form))
                  (see-row (nth-layout (konst.type k))))
       (fail-at c-path line "S5002: buffer element requires construction"))
@@ -1774,6 +1801,104 @@
       (set! p (form-cdr p)))
     names))
 
+;; A slot is nominal under its qualified field name. Its signature is
+;; kept on that field, outside the ordinary namespace of callable names.
+;; A place of the prefix in this signature stands for the witness.
+(func (read-slot [l (@ layout-def)] [who i32] [witness (@ form)]
+                 [x (@ form)] [line i32]) -> i32
+  (let ([tail (form-cdr x)] [n 0] [found 0] [out 0]
+        [names (map-of c-who i32)]
+        [types (mem-new c-who i32 (form-length x))])
+    (while (and tail (= (form-kind (form-car tail)) kind-pair)
+                (not (headed? (form-car tail) w-effects)))
+      (let ([p (form-car tail)])
+        (unless (and (= (form-length p) 2) (form-id? (form-car p)))
+          (bad-package p line))
+        (let ([name (form-atom (form-car p))]
+              [type (form-car (form-cdr p))]
+              [t (if (scalar? type) (type-of-name type) 0)])
+          (when (map-has? names name) (bad-package p line))
+          (map-put! names name 1)
+          (unless t
+            (let ([mut (headed? type w-mut)])
+              (when (and mut (= (form-length type) 2))
+                (set! type (form-car (form-cdr type))))
+              (unless (and (headed? type w-@) (= (form-length type) 2)
+                           (= (form-car (form-cdr type)) witness))
+                (bad-package p line))
+              (set! found 1)
+              (set! t (at-like (at-of (i32 l) 0 0 0 0) (+ 5 mut) 0))))
+          (set! (^ (+ types n)) t)
+          (inc! n)))
+      (set! tail (form-cdr tail)))
+    (unless found (bad-package x line))
+    (when (and tail (= (form-car tail) (form-symbol (sure c-forms) w-->)))
+      (set! tail (form-cdr tail))
+      (unless (and tail (scalar? (form-car tail))) (bad-package x line))
+      (set! out (type-of-name (form-car tail)))
+      (set! tail (form-cdr tail)))
+    (let ([sig (sig-new who line n (i32 types) out)]
+          [(bound rest)
+           (read-effects (form-symbol (sure c-forms) who) tail line 1)])
+      (when rest (bad-package x line))
+      (set! (sig.bound sig) bound)
+      (drop (claims sig))
+      (nominal-of sig))))
+
+;; A nominal word has the same storage as an i32.
+(func (word-field! [l (@ layout-def)] [who i32] [type (@? form)]
+                   [t i32] [at i32] [line i32]) -> (i32 i32)
+  (let ([word (if (nominal? t) w-i32 (kind-word type))]
+        [(size vt load store) (field-kind type word line)])
+    (when (nominal? t)
+      (set! vt t)
+      (set! (layout-def.needs l) 1))
+    (set! at (* size (/u (+ at (- size 1)) size)))
+    (vec-push-i32! (layout-def.names l) who)
+    (lib-define! who (field-new who line at load store vt (i32 l)
+                                (at-of 0 word size 0 0) -1)
+                 line)
+    (values (+ at size) size)))
+
+;; The prefix and its direct implementations have only scalar storage
+;; beside the protected indices and size/source words. In particular
+;; no counted or embedded field can hide an independently owned value.
+(func (package-field! [l (@ layout-def)] [witness (@? form)] [who i32]
+                      [f (@? form)] [type (@? form)] [at i32] [line i32])
+  -> (i32 i32 i32)
+  (when (or (!= (form-length f) 2) (and witness (= type witness))
+            (and (map-has? (lib.defs (sure c-lib)) who)
+                 (vec-has? (layout-def.names l) who)))
+    (bad-package f line))
+  (let ([t 0] [special 0] [slot 0])
+    (cond
+      [(and witness (headed? type w-fn))
+       (set! t (read-slot l who (sure witness) (sure type) line))
+       (set! slot 1)]
+      [(and witness (form-id? type)
+            (one-of (form-atom type) w-allocation-size w-allocation-source))
+       (set! special (form-atom type))]
+      [(not (scalar? type))
+       (unless (form-id? type) (bad-package f line))
+       (set! t (type-of-name type))
+       (unless (and (nominal? t) (is? alias-def (nominal-def t))
+                    (not (resource-mode t)))
+         (bad-package f line))])
+    (when (or t special) (set! type (form-symbol (sure c-forms) w-i32)))
+    (let ([(end size) (word-field! l who type t at line)])
+      (when special
+        (let ([p (sure (layout-def.package l))]
+              [field (sure-is field (lib-ref c-lib who))])
+          (if (= special w-allocation-size)
+              (then (when (package.bytes p) (bad-package f line))
+                    (set! (package.bytes p) field))
+              (else (when (package.source p) (bad-package f line))
+                    (set! (package.source p) field)))))
+      (values end size slot))))
+
+(func (packaged? [l (@ layout-def)]) -> i32
+  (or (layout-def.package l) (package-base l)))
+
 (func (define-layout! [form (@? form)] [line i32])
   (unless (>= (form-length form) 2)
     (fail-at c-path line "it is (layout name [field type] ...)"))
@@ -1785,12 +1910,28 @@
         [fields (form-cdr (form-cdr form))]
         ;; the layout that a field promised by this name, if one did
         [l (promised-layout (form-atom name) 1)]
+        [promised (!= l none)] [witness (@? form) none]
+        [protected 0] [slots 0]
         [at 0]
         [most 1])
     (if-some (l l)
       (then (set! (def.line l) line))
       (else (set! l (layout-new (form-atom name) line))))
     (set! (layout-def.takes (sure l)) takes)
+    (when (and (lib.checked (sure c-lib)) fields
+               (headed? (form-car fields) w-exists))
+      (let ([x (form-car fields)] [p (mem-new c-who package)])
+        (unless (and (not promised) (= (form-length x) 2)
+                     (form-id? (form-car (form-cdr x)))
+                     (not (scalar? (form-car (form-cdr x)))))
+          (bad-package x line))
+        (set! witness (form-car (form-cdr x)))
+        (set! (package.bytes p) none)
+        (set! (package.source p) none)
+        (set! (layout-def.package (sure l)) p)
+        (set! (layout-def.needs (sure l)) 1)
+        (set! protected 1)
+        (set! fields (form-cdr fields))))
     ;; (sub other), before the fields: the layout that this one begins
     ;; as. It has the other's fields by its own name too, fn.kind of
     ;; def.kind, each the field that the other's is, of a record of
@@ -1804,12 +1945,18 @@
                            kind-symbol))
                    (lib-ref c-lib (form-atom (form-car (form-cdr says))))
                    none)])
+        (when witness (bad-package says line))
         (unless (and (is? layout-def b)
                      (not (layout-promised? (sure-is layout-def b)))
                      (= (layout-def.takes (sure-is layout-def b)) 0))
           (fail-at c-path line
                    (string-of (str (short-form says))
                               " is not (sub layout)")))
+        (when (packaged? (sure-is layout-def b))
+          (when (or promised
+                    (not (layout-def.package (sure-is layout-def b))))
+            (bad-package says line))
+          (set! protected 1))
         (when takes
           (fail-at c-path line
                    "a layout that takes types begins as no other does"))
@@ -1877,6 +2024,20 @@
                                       (form-name (sure c-forms) (form-car f))
                                       0))])
           (cond
+            [(and (lib.checked (sure c-lib)) (headed? f w-exists))
+             (bad-package f line)]
+            [protected
+             (let ([(end size slot)
+                    (package-field! (sure l) witness who f type at line)])
+               (set! at end)
+               (set! most (max most size))
+               (inc! slots slot))]
+            [(and (lib.checked (sure c-lib))
+                  (or (headed? type w-fn)
+                      (and (form-id? type)
+                           (one-of (form-atom type)
+                                   w-allocation-size w-allocation-source))))
+             (bad-package f line)]
             ;; several of a thing, [hawks hawk 8]: room for so many, and
             ;; the field's word gives where the first is
             [(= (form-length f) 3)
@@ -1907,7 +2068,8 @@
                                      "several needs its size")))
                (set! at (* to (/u (+ at (- to 1)) to)))
                (vec-push-i32! (layout-def.names (sure l)) who)
-               (when (needs-value? t) (set! (layout-def.needs (sure l)) 1))
+               (when (needs-value? t f line)
+                 (set! (layout-def.needs (sure l)) 1))
                (lib-define! who (field-new who line at -1 -2 t-i32 (i32 l) t
                                            (i32 n))
                             line)
@@ -1916,6 +2078,7 @@
             ;; a place, which is kept as the i32 that it is
             [(place-named type)
              (let ([t (at-kept (place-named type))])
+               (check-storage! t f line)
                (unless (at-maybe? t) (set! (layout-def.needs (sure l)) 1))
                (set! at (* 4 (/u (+ at 3) 4)))
                (vec-push-i32! (layout-def.names (sure l)) who)
@@ -1938,7 +2101,8 @@
                (lib-define! who (field-new who line at -1 -1 t-i32 (i32 l) t
                                            -1)
                             line)
-               (when (needs-value? t) (set! (layout-def.needs (sure l)) 1))
+               (when (needs-value? t f line)
+                 (set! (layout-def.needs (sure l)) 1))
                (inc! at (layout-def.size (sure in)))
                (set! most (max most to)))]
             [(= (form-kind type) kind-pair)
@@ -1953,7 +2117,7 @@
                             (field-new who line at -1 -1 t-i32 (i32 l)
                                        (at-of (i32 in) 0 0 0 0) -1)
                             line)
-               (when (needs-value? (at-of (i32 in) 0 0 0 0))
+               (when (needs-value? (at-of (i32 in) 0 0 0 0) f line)
                  (set! (layout-def.needs (sure l)) 1))
                (inc! at (layout-def.size (sure-is layout-def in)))
                (set! most (max most to)))]
@@ -1966,18 +2130,8 @@
                                    "field holds a place of one: (@ "
                                    (str (form-name (sure c-forms) type)) ")")))
              (let ([t (if (lib.checked (sure c-lib)) (type-of-name type) 0)]
-                   [word (if (nominal? t) w-i32 (kind-word type))]
-                   [(size vt load store) (field-kind type word line)])
-               (when (nominal? t)
-                 (set! vt t)
-                 (set! (layout-def.needs (sure l)) 1))
-               (set! at (* size (/u (+ at (- size 1)) size)))
-               (vec-push-i32! (layout-def.names (sure l)) who)
-               (lib-define! who
-                            (field-new who line at load store vt (i32 l)
-                                       (at-of 0 word size 0 0) -1)
-                            line)
-               (inc! at size)
+                   [(end size) (word-field! (sure l) who type t at line)])
+               (set! at end)
                (set! most (max most size)))])
           ;; each field fits, and so must all of them: a field of a
           ;; record in a record is then at an offset that a load says
@@ -1989,6 +2143,9 @@
       (set! fields (form-cdr fields)))
     (layout-in-hand! 0)
     (any-names! none)
+    (when-some (p (layout-def.package (sure l)))
+      (unless (and slots (package.bytes p) (package.source p))
+        (bad-package form line)))
     ;; Padding can cross the limit even if the final field fits.
     (set! at (* most (/u (+ at (- most 1)) most)))
     (when (>u at #x7fffffff)
@@ -2028,6 +2185,8 @@
 ;; Has a layout take the place of the one that it is defined again as,
 ;; `was`, in the sum-layout that this was of.
 (func (sum-taken! [was (@ layout-def)] [now (@ layout-def)])
+  (when (and (packaged? now) (or (layout-def.family was) (layout-def.sum was)))
+    (bad-package none (def.line now)))
   (when-some (family (layout-def.family was))
     (when-some (s (layout-def.sum family))
       (for (i 0 (vec-count (sum-def.kinds s)))
@@ -2128,6 +2287,7 @@
 (func (seal! [s (@ sum-def)] [l (@ layout-def)] [x (@? form)] [line i32])
   (let ([checked (lib.checked (sure c-lib))])
     (unless (headed? x w-sealed) (return))
+    (when (packaged? l) (bad-package x line))
     (when (and checked (not (layout-def.base l)) (not (layout-def.used l))
                (= (form-length x) 2) (form-id? (form-car (form-cdr x))))
       (when-is (f field (lib-ref c-lib (form-atom (form-car (form-cdr x)))))

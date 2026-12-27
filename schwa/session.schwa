@@ -1231,7 +1231,10 @@
             (= (field.count (sure-is field old))
                (field.count new)))]
       [(new layout-def)
-       (and (= (layout-def.size (sure-is layout-def old))
+       ;; Even an identical ABI can have a new witness or effect bound.
+       (and (not (layout-def.package new))
+            (not (layout-def.package (sure-is layout-def old)))
+            (= (layout-def.size (sure-is layout-def old))
                (layout-def.size new))
             (= (layout-def.align (sure-is layout-def old))
                (layout-def.align new))

@@ -86,7 +86,8 @@
   with-frame frame-zeroed new
   vec-of with-view with-view! vec-count vec-reserve! vec-try-reserve!
   vec-append-one! vec-pop! vec-clear!
-  effects profile audio vec new-owned free! with-cleanup)
+  effects profile audio vec new-owned free! with-cleanup
+  exists fn allocation-size allocation-source pack unpack)
 
 ;; An atom's instruction, plus one, for the atoms that the words and the
 ;; instructions' names can be: 0 says none.

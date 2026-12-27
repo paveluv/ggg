@@ -101,6 +101,7 @@
    konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
+   package package-base slot-kind
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
    asidedef aside-new memdef memory-new
@@ -1802,6 +1803,7 @@
 ;; A layout: a record in memory, of so many bytes, at a multiple of so
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
+(layout package [bytes (@? field)] [source (@? field)])
 (def-record layout-def [size i32] [names (vec i32)] [align i32]
   [needs i32]                           ; zero bits cannot form this record
   [used i32]                            ; already used before sealing
@@ -1818,7 +1820,13 @@
   [next-sub (@? layout-def)]            ; base of, and the one before
                                         ; this of its own base's
   [family (@? layout-def)]              ; the family it is a kind of
-  [sum (@? sum-def)])                   ; a family's sum
+  [sum (@? sum-def)]                    ; a family's sum
+  [package (@? package)])               ; only on a prefix with a witness
+
+(func (package-base [l (@ layout-def)]) -> (@? layout-def)
+  (when-some (b (layout-def.base l))
+    (when (layout-def.package b) (return b)))
+  none)
 
 (func (layout-new [atom i32] [line i32]) -> (@ layout-def)
   (let ([l (sure-is layout-def
@@ -2005,6 +2013,16 @@
 
 (func inline (nominal-def [t i32]) -> (@ def)
   ((@ def) (bit-and t -8)))
+
+;; A callback field and its signature share the qualified name.
+;; Only the prefix declaration introduces the nominal identity.
+(func (slot-kind [d (@? def)]) -> (@? sig)
+  (when-is (f field d)
+    (let ([t (field.type f)])
+      (when (and (nominal? t)
+                 (layout-def.package ((@ layout-def) (field.layout f))))
+        (when-is (s sig (nominal-def t)) (return s)))))
+  none)
 
 (func (signature-type [s (@ sig)]) -> i32
   (if (lib.checked (sure (def.lib s))) (nominal-of s) t-i32))

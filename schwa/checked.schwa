@@ -8,7 +8,7 @@
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
   (export checked-definition! checked-body checked-expression checked-number
-          check-public! slice-form resource-type
+          check-public! slice-form resource-type bad-package scalar?
           construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
@@ -52,6 +52,14 @@
           (record-used! l)
           (return (at-like (at-of (i32 l) 0 0 0 0) (+ 4 mode) 0)))))
     0))
+
+(func (bad-package [x (@? form)] [line i32]) -> never
+  (observing (see-rule "S6006") (see-rejected (i32 x)))
+  (fail-at c-path line "S6006: invalid existential record"))
+
+(func (invalid-package [x (@? form)]) -> never
+  (observing (see-rule "S6006") (see-rejected (i32 x)))
+  (oops "S6006: invalid existential record"))
 
 (func (linear-fail [x (@? form)] [message (@ str)]) -> never
   (observing (see-rule "S6005") (see-rejected (i32 x)))
@@ -121,7 +129,8 @@
         (let ([w (form-atom name)])
           (when (or (and (>= w w-checked) (<= w w-each-view))
                     (and (>= w w-with-frame) (<= w w-effects))
-                    (and (>= w w-new-owned) (<= w w-with-cleanup))
+                    (and (>= w w-new-owned) (<= w w-unpack))
+                    (= w w-call)
                     (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
             (refuse name line
                     (string-of "S4000: reserved checked operation "
@@ -141,6 +150,8 @@
      (let ([fields (after form)])
        (while fields
          (let ([f (first fields)])
+           (when (and (at-head f w-exists) (!= (form-length f) 2))
+             (bad-package f line))
            (when (and (>= (form-length f) 2)
                       (or (token (second f)) (at-head (second f) w-own)))
              (fail-at c-path line "S6005: invalid linear use"))
@@ -232,7 +243,8 @@
   [count (@ form)] [bound i32] [offset (@? form)]
   [index (@? form)] [hit (@? form)] [steps (@? form)]
   [source (@? form)] [walk (@? form)]
-  [view i32] [subject (@? form)] [snapshot (@? snapshot)])
+  [view i32] [subject (@? form)] [snapshot (@? snapshot)]
+  [opening (@? evidence)])              ; fresh witness or its slot
 
 (func (root [owner i32] [base (@ form)] [n (@ form)] [capacity i32]
             [mode i32]) -> (@ evidence)
@@ -345,6 +357,7 @@
 (func (use-resource! [p (@ evidence)] [vars (@? local)] [mode i32]
                      [x (@? form)])
   (let ([state (evidence.state p)])
+    (when (and (= mode 3) (evidence.opening p)) (invalid-package x))
     (when (and (= mode 3) (> state live))
       (linear-fail x "S6005: cannot consume a borrowed or scoped value"))
     (when (or (= state spent) (and (> mode 1) (= state shared)))
@@ -511,6 +524,7 @@
 (func (scalar [x (@? form)] [vars (@? local)]) -> (@? form)
   (let ([(code proof) (value x vars)])
     (when proof
+      (when (evidence.opening (sure proof)) (invalid-package x))
       (when (evidence.resource (sure proof)) (linear-error x))
       (when (scoped? (sure proof)) (lifetime x))
       (observing (see-rule "S4000") (see-rejected (i32 x)))
@@ -772,6 +786,15 @@
           ;; A new path, even for a plain alias. Preserve the view ID
           ;; for bounds, but give the loan its own lexical identity.
           (cond
+            [(and proof (evidence.opening (sure proof))
+                  (not (evidence.record (sure proof))))
+             ;; A slot can be named locally. Snapshot the index and
+             ;; preserve the identity of the opening across aliases.
+             (let ([v (copy-proof (sure proof))] [id (private "callback")])
+               (set! (evidence.base v) id)
+               (set! vars (remember vars name v))
+               (set! name id)
+               (set! proof none))]
             [(and proof (evidence.resource (sure proof)))
              (let ([p (sure proof)] [tail (evidence.source p)]
                    [id (if tail (evidence.base p) (private "linear"))]
@@ -1108,17 +1131,44 @@
 (hook (new-fields! [c (@ construction)] [l (@ layout-def)] [r (@ form)]
                    [obj (@ form)]))
 
-(func (init-field! [c (@ construction)] [slot (@ form)] [t i32] [x (@? form)])
-  (let ([vars (construction.vars c)] [code (@? form) none])
+;; Check the full nominal declaration at the point where the concrete
+;; witness is known. The table still holds the original function.
+(func (slot-value [s (@ sig)] [l (@ layout-def)] [x (@? form)]) -> (@ form)
+  (unless (and (at-head x w-function) (= (form-length x) 3)
+               (form-id? (second x)) (form-id? (third x))
+               (= (slot-kind (definition (second x))) s))
+    (invalid-package x))
+  (when-is (f fn (definition (third x)))
+    (when (and (= (def.lib f) (base-lib)) (= (fn.params f) (sig.params s))
+               (= (fn.result f) (sig.result s)))
+      (for (i 0 (sig.params s))
+        (let ([t (^ (+ ((@ i32) (sig.param-types s)) i))]
+              [a (^ (+ ((@ i32) (fn.param-types f)) i))])
+          (unless (if (resource-mode t)
+                      (and (= (resource-mode a) (resource-mode t))
+                           (= (nth-layout a) (i32 l)))
+                      (= a t))
+            (invalid-package x))))
+      (return (pair (private "function") (rest x)))))
+  (invalid-package x))
+
+(func (init-field! [c (@ construction)] [slot (@ form)] [f (@ field)]
+                   [x (@? form)])
+  (let ([vars (construction.vars c)] [code (@? form) none] [t (field.type f)])
     (when (and (construction.heap c) (at-type? t)) (linear-error x))
-    (if (at-type? t)
-        (let ([(unused proof) (value x vars)])
-          (when (and proof (evidence.resource (sure proof))) (linear-error x))
-          (unless (and proof (= (i32 (evidence.record (sure proof)))
-                                (nth-layout t)))
-            (lifetime x))
-          (set! code (capture (sure proof) (evidence.base (sure proof)))))
-        (set! code (scalar x vars)))
+    (cond
+      [(at-type? t)
+       (let ([(unused proof) (value x vars)])
+         (when (and proof (evidence.resource (sure proof))) (linear-error x))
+         (unless (and proof (= (i32 (evidence.record (sure proof)))
+                               (nth-layout t)))
+           (lifetime x))
+         (set! code (capture (sure proof) (evidence.base (sure proof)))))]
+      [(and (nominal? t) (is? sig (nominal-def t))
+            (package-base ((@ layout-def) (field.layout f))))
+       (set! code (slot-value (sure-is sig (nominal-def t))
+                              ((@ layout-def) (field.layout f)) x))]
+      [else (set! code (scalar x vars))])
     (let ([tail (row (row (sym w-set!) slot code))])
       (form-set-cdr! (construction.last c) tail)
       (set! (construction.last c) tail))))
@@ -1172,8 +1222,17 @@
   (unless (= (resource-mode t) 3) (linear-error id))
   (effect! fx-release -1 w-free!)
   (effect! fx-write -1 w-free!)
-  (row (runtime "owned-free!") (row (private "i32") id)
-       (number (layout-def.size ((@ layout-def) (nth-layout t))))))
+  (let ([l ((@ layout-def) (nth-layout t))]
+        [p (layout-def.package l)]
+        [tmp (if (and p (not (form-id? id))) (private "release") none)]
+        [obj (if tmp tmp id)]
+        [bytes (if-some (meta p)
+                 (then
+                   (effect! fx-read -1 w-free!)
+                   (row (definition-id (sure (package.bytes meta))) obj))
+                 (else (number (layout-def.size l))))]
+        [call (row (runtime "owned-free!") (row (private "i32") obj) bytes)])
+    (if tmp (row (sym w-let) (row (row tmp id)) call) call)))
 
 (func (disposer [b (@? form)] [vars (@? local)] [id (@ form)] [t i32])
   -> (@ form)
@@ -1213,7 +1272,12 @@
           (values (row (cost vars x (sure init))) result))))))
 
 (func (store-field [f (@ field)] [x (@? form)] [vars (@? local)]) -> (@ form)
-  (let ([slot (second x)] [op (form-atom (first x))])
+  (let ([slot (second x)] [op (form-atom (first x))]
+        [l ((@ layout-def) (field.layout f))] [prefix (package-base l)])
+    (when (or (layout-def.package l)
+              (and prefix
+                   (<u (field.offset f) (layout-def.size (sure prefix)))))
+      (invalid-package x))
     (unless (and (= (form-length slot) 2) (form-id? (second slot))
                  (>= (field.store f) 0) (not (at-type? (field.type f))))
       (linear-error x))
@@ -1255,8 +1319,16 @@
           (linear-error x))
         (use-resource! (sure proof) vars 1 x))
       (unless (and proof (= (i32 (evidence.record (sure proof))) l))
+        (when (and proof (evidence.opening (sure proof))) (invalid-package x))
         (outside x))
       (let ([v (sure proof)] [code (row head (evidence.base v))])
+        (when (and (nominal? t) (is? sig (nominal-def t))
+                   (or (layout-def.package ((@ layout-def) l))
+                       (package-base ((@ layout-def) l))))
+          (unless (evidence.opening v) (invalid-package x))
+          (let ([slot (resource t code shared)])
+            (set! (evidence.opening slot) v)
+            (return (values code slot))))
         (when word (return (values (capture v code) none)))
         (when embedded (set! t (field.gives f)))
         (unless (and (at-type? t) (not (at-maybe? t)) (nth-layout t))
@@ -1269,28 +1341,41 @@
 ;; A slice operand expands at its original position to two values.
 ;; Its snapshots and guards execute there, before later arguments.
 ;; Temporary loans stay live through the rest of this call only.
-(func (arguments [f (@ fn)] [x (@? form)] [vars (@? local)]) -> (@? form)
-  (let ([e (invoke! f x)] [types ((@ i32) (fn.param-types f))]
-        [args (rest x)] [list (pair none none)] [last list]
+(func (arguments [f (@ def)] [x (@? form)] [vars (@? local)]
+                 [witness (@? evidence)]) -> (@? form)
+  (let ([e (invoke! f x)]
+        [n (if witness (sig.params (sure-is sig f))
+               (fn.params (sure-is fn f)))]
+        [types ((@ i32) (if witness (sig.param-types (sure-is sig f))
+                            (fn.param-types (sure-is fn f))))]
+        [args (if witness (after x) (rest x))]
+        [list (pair none none)] [last list]
         [at 0] [previous pending])
+    (when (and witness (!= (form-length args) n)) (invalid-package x))
     ;; Ordinary calls keep the scalar checker's arity diagnostics.
-    (while (and (< at (fn.params f)) (not (slice-mode (^ (+ types at))))
+    (while (and (< at n) (not (slice-mode (^ (+ types at))))
                 (not (resource-mode (^ (+ types at))))
                 (not (owner-param? (^ (+ types at)))))
       (inc! at))
-    (when (= at (fn.params f))
+    (when (= at n)
       (let ([code (body args vars 0)])
         (loans! e vars)
         (return code)))
     (set! at 0)
     (while args
-      (when (>= at (fn.params f)) (outside x))
+      (when (>= at n) (outside x))
       (let ([a (first args)] [mode (slice-mode (^ (+ types at)))]
             [code (@? form) none])
         (cond
           [(resource-mode (^ (+ types at)))
            (let ([t (^ (+ types at))] [access (resource-mode t)]
                  [(arg p) (value a vars)])
+             (when (and witness (!= p witness))
+               (observing (see-rule "S6006") (see-rejected (i32 a)))
+               (oops
+                "S6006: use the receiver from the same unpack as the callback"))
+             (when (and (not witness) p (evidence.opening (sure p)))
+               (invalid-package a))
              (set! code arg)
              (if (>= access 3)
                  (then (take! vars p t a) (inc! pending))
@@ -1305,7 +1390,7 @@
           [(owner-param? (^ (+ types at)))
            (let ([v (vector-operand a vars 2 1 x)]
                  [loan (root (i32 v) v v -3 2)])
-             (supply! e (fn.params f) at (formal v))
+             (supply! e n at (formal v))
              (set! code v)
              (set! vars (remember vars (private "loan") loan)))]
           [mode
@@ -1321,10 +1406,60 @@
           (set! last p)))
       (inc! at)
       (set! args (rest args)))
-    (unless (= at (fn.params f)) (outside x))
+    (unless (= at n) (outside x))
     (set! pending previous)
     (loans! e vars)
     (rest list)))
+
+;; Hiding a concrete type changes only the proof. A direct constructor
+;; can still share its private pointer with an enclosing binder.
+(func (hide [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (unless (and (= (form-length x) 3) (form-id? (second x)))
+    (invalid-package x))
+  (let ([t (resource-type (row (sym w-own) (second x)))]
+        [(code p) (value (third x) vars)])
+    (unless (and t p (evidence.record (sure p))
+                 (= (resource-mode (evidence.resource (sure p))) 3)
+                 (= (i32 (package-base (sure (evidence.record (sure p)))))
+                    (nth-layout t)))
+      (invalid-package x))
+    (let ([v (sure p)])
+      (use-resource! v vars 3 x)
+      (let ([out (resource t (evidence.base v) 0)])
+        (set! (evidence.source out) (evidence.source v))
+        (values code out)))))
+
+;; An opening is the identity of this loan, even if the same owner
+;; was just opened under the same spelling. Its snapshot survives
+;; local shadowing. No opening or slot may leave in the result.
+(func (open-package [x (@? form)] [vars (@? local)]) -> (@ form)
+  (unless (and (rest x) (= (form-length (second x)) 2) (after x)
+               (form-id? (first (second x))) (form-id? (second (second x))))
+    (invalid-package x))
+  (let ([b (second x)] [(code p) (value (second b) vars)])
+    (unless (and p (evidence.record (sure p)) (not (evidence.opening (sure p)))
+                 (layout-def.package (sure (evidence.record (sure p)))))
+      (invalid-package b))
+    (let ([v (sure p)] [id (private "opened")]
+          [state (if (= (evidence.state v) shared) shared exclusive)]
+          [mode (if (= state shared) 1 2)]
+          [w (resource (evidence.resource v) id state)])
+      (use-resource! v vars mode b)
+      (set! (evidence.opening w) w)
+      (let ([scope (remember (temporary vars v mode) (first b) w)])
+        (pair (sym w-let)
+              (pair (row (row id code)) (body (after x) scope 0)))))))
+
+(func (dispatch [x (@? form)] [vars (@? local)]) -> (@ form)
+  (unless (rest x) (invalid-package x))
+  (let ([(code p) (value (second x) vars)])
+    (unless (and p (evidence.opening (sure p))
+                 (nominal? (evidence.resource (sure p))))
+      (invalid-package x))
+    (let ([v (sure p)] [s (nominal-def (evidence.resource v))]
+          [args (arguments s x vars (evidence.opening v))])
+      (cost vars x (pair (private "call")
+                         (pair (definition-id s) (pair code args)))))))
 
 (func (operation [x (@? form)] [vars (@? local)])
   -> ((@? form) (@? evidence))
@@ -1339,6 +1474,9 @@
       [(w-throw w-rethrow) (effect! fx-throw 0 op)]
       [else (nop)])
     (case op
+      [(w-pack) (hide x vars)]
+      [(w-unpack) (values (open-package x vars) none)]
+      [(w-call) (values (dispatch x vars) none)]
       [(w-new-owned) (new-heap x vars)]
       [(w-free!)
        (unless (= (form-length x) 2) (linear-error x))
@@ -1505,7 +1643,7 @@
              (set! ended before)
              (return (values (pair head code) none))))
          (let ([code (pair head
-                           (if-is (f fn d) (then (arguments f x vars))
+                           (if-is (f fn d) (then (arguments f x vars none))
                                   (else (body args vars 0))))])
            (when-is (s sig d) (loans! (invoke! s x) vars))
            (values (if (or (is? fn d) (is? sig d))

@@ -1,0 +1,28 @@
+(module (examples predicate) (checked))
+
+;; The hidden environment can be an ordinary argument in any position.
+(layout predicate
+  (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
+  [bytes allocation-size]
+  [who allocation-source])
+
+(layout threshold (sub predicate) [limit i32])
+
+(func (above [x i32] [env (@ threshold)]) -> i32
+  (> x (threshold.limit env)))
+
+(func (make-above [n i32]) -> (own predicate)
+  (pack predicate
+    (new-owned threshold
+      [test (function predicate.test above)]
+      [limit n])))
+
+(func (accepts? [f (@ predicate)] [x i32]) -> i32
+  (unpack (p f) (call (predicate.test p) x p)))
+
+(func (run [n i32] [x i32]) -> i32
+  (with-owned ([f (make-above n)])
+    (accepts? f x)))
+
+(expose "run" run)

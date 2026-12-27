@@ -3297,3 +3297,21 @@
 (tag (stop))
 (func (close [t ticket]) (drop (unwrap ticket t)) (throw stop))
 (func (bad [t ticket]) (with-cleanup ([q t close]) (nop)))
+;;; opening identities cannot be interchanged
+(checked)
+(layout box (exists T)
+  [get (fn [p (@ T)] -> i32 (effects read))]
+  [bytes allocation-size] [who allocation-source])
+(func (bad [a (@ box)] [b (@ box)]) -> i32
+  (unpack (p a) (unpack (q b) (call (box.get p) q))))
+;;; a slot cannot escape its receiver
+(checked)
+(layout box (exists T)
+  [get (fn [p (@ T)] -> i32 (effects read))]
+  [bytes allocation-size] [who allocation-source])
+(func (bad [a (@ box)]) -> i32 (unpack (p a) (box.get p)))
+;;; an existential record must carry its allocation size
+(checked)
+(layout box (exists T)
+  [get (fn [p (@ T)] -> i32 (effects read))]
+  [who allocation-source])

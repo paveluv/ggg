@@ -267,6 +267,36 @@ add('with-cleanup', [binding, body],
     mutations: 'Includes the effects of each cleanup.',
     invalidation: 'The scoped values cannot move or escape.',
   });
+const packages = {
+  ...owners,
+  exampleContext: `(layout box (exists T)
+  [get (fn [p (@ T)] -> i32 (effects read))]
+  [bytes allocation-size] [who allocation-source])
+(layout cell (sub box) [value i32])
+(func (read-cell [p (@ cell)]) -> i32 (cell.value p))
+(func (cell-42) -> (own cell)
+  (new-owned cell [get (function box.get read-cell)] [value 42]))
+(func (box-42) -> (own box) (pack box (cell-42)))`,
+  constraints: 'Use an initialized owner and sealed slots. Each unpack ' +
+    'introduces a fresh receiver type.',
+  failure: 'S6006 for a mismatched package or opening. S6005 for loan misuse.',
+};
+add('pack', ['prefix', 'owner'],
+  'Consume the concrete owner and hide its type.',
+  '(with-owned ([b (pack box (cell-42))]) (box.bytes b))', 16, {
+    ...packages, invalidation: 'The original owner is spent.',
+  });
+add('unpack', [binding, body],
+  'Borrow the named package once for the body.',
+  '(with-owned ([b (box-42)]) (unpack (p b) (box.bytes p)))', 16, {
+    ...packages, signature: '(unpack (receiver package) body ...)',
+    invalidation: 'The receiver and its slots expire together.',
+  });
+add('call', ['slot', 'arguments ...'],
+  'Read the slot first, then evaluate arguments from left to right.',
+  '(with-owned ([b (box-42)]) (unpack (p b) (call (box.get p) p)))', 42, {
+    ...packages, mutations: 'Includes the declared effects of the slot.',
+  });
 const vectors = {
   ...checked, exampleContext: '', hostContract,
   constraints: 'Use an i32 vector owner, alias or parameter. Growth needs ' +

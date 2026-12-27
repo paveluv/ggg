@@ -83,7 +83,7 @@ export function descriptions(read, locate) {
     attribute(key, val) {
       const field = read(key), value = read(val);
       switch (field) {
-        case 'linear': info.linear = true; break;
+        case 'existential': case 'linear': info[field] = true; break;
         case 'passing': params.at(-1).mode = value; break;
         case 'checkedEffects':
           info.checkedEffects = value ? value.split(' ') : [];

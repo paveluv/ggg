@@ -18,6 +18,15 @@ function explain(file, text) {
   return row;
 }
 
+const streams = 'examples/streams.schwa';
+const [stream] = ask(0, 'describe', streams, 'stream');
+assert.equal(stream.existential, true);
+assert.equal(stream.sizeBytes, 16);
+const [turn] = ask(0, 'describe', streams, 'stream.turn');
+assert.equal(turn.offsetBytes, 0);
+assert.equal(turn.slot, 'stream.turn');
+assert.deepEqual(turn.checkedEffects, ['read', 'write']);
+
 const linear = 'examples/linear.schwa';
 const [voucher] = ask(0, 'describe', linear, 'voucher');
 assert.equal(voucher.linear, true);
@@ -69,7 +78,7 @@ assert.deepEqual(part.guards.map(g => g.condition),
                  ['start <=u 4096', 'count <=u 4096 - start']);
 
 for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
-                    'wrap', 'unwrap', 'function',
+                    'wrap', 'unwrap', 'function', 'pack', 'unpack', 'call',
                     'slice-len', '^', 'with-frame', 'frame-zeroed', 'new',
                     'vec-of', 'with-view', 'with-view!', 'vec-count',
                     'vec-reserve!', 'vec-try-reserve!', 'vec-append-one!',

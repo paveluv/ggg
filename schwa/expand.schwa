@@ -8361,16 +8361,24 @@
   (let ([kind (form-car (form-cdr form))]
         [name (form-car (form-cdr (form-cdr form)))]
         [s (lookup kind)]
-        [f (lookup name)])
+        [f (lookup name)]
+        [head (form-car form)]
+        ;; Only a checked initializer can mark this use. Its target
+        ;; has already been compared with the concrete substitution.
+        [slot (and (= (form-kind head) kind-ident) (not (form-expn head)))])
+    (if slot
+        (set! s (slot-kind s))
+        (when (slot-kind s) (bad-package form (form-line form))))
     (unless (is? sig s)
       (not-a "" kind " is not a signature" (kinds def-sig) none))
     (unless (is? fn f)
       (not-a "" name " is not a function" (kinds def-fn) none))
     (not-for-any! (sure f) "its value is not taken")
     (unless (and (= (fn.params (sure-is fn f)) (sig.params (sure-is sig s)))
-                 (same-types? ((@ i32) (fn.param-types (sure-is fn f)))
-                              ((@ i32) (sig.param-types (sure-is sig s)))
-                              (fn.params (sure-is fn f)))
+                 (or slot
+                     (same-types? ((@ i32) (fn.param-types (sure-is fn f)))
+                                  ((@ i32) (sig.param-types (sure-is sig s)))
+                                  (fn.params (sure-is fn f))))
                  (= (fn.result (sure-is fn f)) (sig.result (sure-is sig s))))
       ;; both are said: one that differs by a place where the other has
       ;; a number is seen at once
@@ -8425,6 +8433,16 @@
     ;; a variable that an operand has set since is kept after all
     (when (and (< keep 0) (not (waits? f since (row-quiet? first))))
       (set! keep (local-named! who at)))
+    ;; Local reads cannot affect a field load or trap. Other
+    ;; arguments still need the callback snapshot before evaluation.
+    (when (and (not table) (= (instr.op f) op-i32.load)
+               (not (instr.next f)) (instr.args f)
+               (= (instr.op (sure (instr.args f))) op-local.get)
+               (not (instr.next (sure (instr.args f)))))
+      (let ([arg first])
+        (while (and arg (= (instr.op (sure arg)) op-local.get))
+          (set! arg (instr.next (sure arg))))
+        (unless arg (set! keep -1))))
     (set! (instr.b call) (i64-u (i32 table)))
     (set! (values first last)
           (row-add! first last
@@ -9701,6 +9719,9 @@
                            (form-id? (form-car (form-cdr form))))
                       (lookup (form-car (form-cdr form)))
                       none)])
+           (when (and (= (form-kind head) kind-ident) (not (form-expn head)))
+             (when-some (s (slot-kind d))
+               (return (ex-call-through s (form-cdr (form-cdr form)) vars 0))))
            (unless (is? fn d)
              (oops "call: it is (call function operand ...)"))
            (ex-call-of (sure-is fn d) (form-cdr (form-cdr form)) vars))]

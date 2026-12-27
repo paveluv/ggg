@@ -211,7 +211,7 @@ await each(mangled, async (file) => {
 });
 
 // Check effects and ownership with instrumented form and memory accesses.
-for (const suite of ['effects', 'linear']) {
+for (const suite of ['effects', 'linear', 'existential']) {
   const r = spawnSync(process.execPath, [`tests/${suite}.mjs`, looks],
                       { stdio: 'inherit' });
   if (r.status !== 0) fail(suite + ' checks failed');

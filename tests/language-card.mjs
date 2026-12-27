@@ -249,6 +249,15 @@ ${checkedDescription('with-cleanup').exampleContext}
 ${examples(checkedDescription, ['with-cleanup'])}
 \`\`\`
 
+An existential record keeps its callback in the same allocation. Use
+the receiver from the same opening as the callback.
+
+\`\`\`scheme
+${checkedDescription('pack').exampleContext}
+
+${examples(checkedDescription, ['pack', 'unpack', 'call'])}
+\`\`\`
+
 A vector stores initialized words. End its view before changing
 the length or reserving space, even through another name. A second
 vector in the frame can grow while the first is borrowed. A shared

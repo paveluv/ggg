@@ -113,10 +113,14 @@
            (attribute! "representation" "i32")
            (attribute! "alias" (type-name (alias-def.type a))))]
       [(l layout-def)
+       (when (layout-def.package l) (attribute! "existential" "true"))
        (attribute! "size" (string-of (int (layout-def.size l))))]
       [(f field)
        (let ([name (def-name ((@ layout-def) (field.layout f)))])
          (parameter! "record" (string-of "(@ " (str name) ")")))
+       (when-some (s (slot-kind f))
+         (attribute! "slot" (def-name s))
+         (attribute! "checkedEffects" (effect-names s)))
        (attribute! "offset" (string-of (int (field.offset f))))
        (describe-result! (if (= (field.load f) -1)
                              (field.gives f) (field.type f)))]

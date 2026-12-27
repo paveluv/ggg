@@ -2102,3 +2102,12 @@ line 6: bad: S6005: cannot consume a borrowed or scoped value
   in (with-cleanup ((q p free!)) (free! q))
 > a cleanup must not throw
 line 7: S6005: linear transfer or cleanup may throw or call host
+> opening identities cannot be interchanged
+line 8: bad: S6006: use the receiver from the same unpack as the callback
+  in (call (box.get p) q)
+  in (unpack (q b) (call (box.get p) q))
+> a slot cannot escape its receiver
+line 7: bad: S6006: invalid existential record
+  in (unpack (p a) (box.get p))
+> an existential record must carry its allocation size
+line 4: S6006: invalid existential record

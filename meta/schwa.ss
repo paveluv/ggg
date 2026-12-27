@@ -3926,6 +3926,13 @@
            [keep (and (not (simple? f)) (new-local! who 'i32))]
            [since *set-clock*]
            [args (ex-args who (cdr operands) types vars)]
+           ;; Plain local reads can precede a field load without
+           ;; changing the loaded value or trap order.
+           [keep (and (not (and (clause? f 'i32.load)
+                                (clause? (car (last-pair f)) 'local.get)
+                                (for-all (lambda (a) (clause? a 'local.get))
+                                         args)))
+                      keep)]
            ;; a variable that an operand has set since is kept after all
            [keep (or keep
                      (and (not (waits? f since (for-all quiet? args)))
@@ -4669,10 +4676,13 @@
                         (eq? (expn-lib (ident-expn (caadr form)))
                              (hashtable-ref *libs* '(meta checked-runtime) #f)))
                    (and (= (length (cadr form)) 3)
-                        (integer? (caddr (cadr form)))
-                        (let ([p (cadadr form)])
+                        (let ([p (cadadr form)] [size (caddr (cadr form))])
                           (and (list? p) (= (length p) 2)
-                               (named? (car p) 'i32) (ident? (cadr p)))))
+                               (named? (car p) 'i32) (ident? (cadr p))
+                               (or (integer? size)
+                                   (and (list? size) (= (length size) 2)
+                                        (checked-private? (car size))
+                                        (eq? (cadr p) (cadr size)))))))
                    (and (= (length (cadr form)) 2) (id? (cadadr form)))))
     (schwa-error "S6002: use with-frame for frame cleanup"))
   (let* ([restore (cadr form)]
@@ -6563,9 +6573,11 @@
 ;; (call name operand ...) is a call, of an inline function too.
 (define-special (call form vars hint)
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
-    (unless (and d (fn? d))
-      (schwa-error "call: it is (call function operand ...)"))
-    (ex-call-of d (cddr form) vars)))
+    (cond
+      [(fn? d) (ex-call-of d (cddr form) vars)]
+      [(and d (checked-private? (cadr form)) (slot-of d))
+       => (lambda (sig) (ex-call-through sig (cddr form) vars #f))]
+      [else (schwa-error "call: it is (call function operand ...)")])))
 
 ;; (inline name operand ...) is a call written out where it is, of any
 ;; function that has a body. Inside what is written out of the function
@@ -6917,8 +6929,9 @@
 (define-special (function form vars hint)
   (unless (and (= (length form) 3) (id? (cadr form)) (id? (caddr form)))
     (schwa-error "it is (function kind name)"))
-  (let ([sig (lookup (cadr form))]
-        [f (lookup (caddr form))])
+  (let* ([d (lookup (cadr form))] [slot (slot-of d)] [sig (or slot d)]
+         [f (lookup (caddr form))])
+    (when slot (check-slot! (cadr form) d sig f))
     (unless (and sig (sigdef? sig))
       (not-a "" (cadr form) " is not a signature" '(signature) '()))
     (unless (and f (fn? f))
@@ -6927,8 +6940,10 @@
     (when (and (nominal? (signature-type sig))
                (not (eq? (sigdef-lib sig) (fn-lib f))))
       (schwa-error "S5004: callback outside the checked module"))
-    (unless (and (equal? (map cdr (fn-params f)) (map cdr (sigdef-params sig)))
-                 (equal? (fn-result f) (sigdef-result sig)))
+    (unless (or slot
+                (and (equal? (map cdr (fn-params f))
+                             (map cdr (sigdef-params sig)))
+                     (equal? (fn-result f) (sigdef-result sig))))
       ;; both are said: one that differs by a place where the other has
       ;; a number is seen at once
       (let ([says (lambda (params result)
@@ -9291,9 +9306,10 @@
   ;; the layout's definition, which is its own from the first: a field
   ;; of it may be a place of its record, and a field's word holds a
   ;; place that it is given to it
+  (define promised (promised-layout name #t))
   (define self
     ;; the layout that a field promised by this name, if one did
-    (or (promised-layout name #t)
+    (or promised
         (make-layout-def name '() 0 *lib* 1)))
   (unless (null? params) (hashtable-set! *layout-params* self params))
   (when base
@@ -9309,6 +9325,8 @@
     (hashtable-set! *layout-base* self base)
     (hashtable-set! *layout-subs* base
                     (cons self (hashtable-ref *layout-subs* base '()))))
+  (when (and *lib* (lib-checked? *lib*))
+    (set! fields (checked-fields self base fields promised)))
   (fluid-let ([*any-names* params])
     (layout-fields! name self fields
                     (if base (layout-def-size base) 0)
@@ -9585,6 +9603,7 @@
 (define-definer (sum-layout form)
   (define (invalid) (schwa-error "S5003: invalid sealed family"))
   (define (check-tag family x)
+    (when (package-of family) (bad-package))
     (when (and (pair? x) (eq? (car x) 'sealed)
                (not (and *lib* (lib-checked? *lib*))))
       (invalid))

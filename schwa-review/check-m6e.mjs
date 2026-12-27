@@ -1,10 +1,10 @@
 // Run from the root after building out/schwac.wasm.
-// Compare ordinary stream calls with the proposed, hand-written lowering.
-// No checked ownership or existential implementation is assumed here.
+// Ordinary calls use the same lowering as checked existential slots.
+// Keep the original full-prefix fixture and require exact parity.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  args, bodies, build, cleanup, compile, dir, instantiate, run,
+  bodies, build, cleanup, compile, dir, instantiate, run,
 } from '../tests/checked-build.mjs';
 
 function exercise(module, a, b) {
@@ -51,28 +51,20 @@ try {
 (assemble-file "schwa-review/m6e-target.wat" "${output}")`);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const target = readFileSync(output);
-  if (args.includes('--require-match')) assert.deepEqual(actual, target);
-  const old = bodies(actual), goal = bodies(target);
+  assert.deepEqual(actual, target);
+  const goal = bodies(target);
   const dispatch = [6, 7]; // turn and ending
-  assert.equal(old.length, goal.length);
-  for (let i = 0; i < goal.length; i++) {
-    if (!dispatch.includes(i)) assert.deepEqual(old[i], goal[i]);
-  }
   // Zero locals, two local.get 0, one i32.load, one call_indirect, end.
   for (const [sig, i] of dispatch.entries()) {
     assert.deepEqual([...goal[i]],
       [0, 32, 0, 32, 0, 40, 2, 4 * sig, 17, sig, 0, 11]);
   }
-  const delta = dispatch.reduce((n, i) => n + old[i].length - goal[i].length,
-                                0);
-  assert.equal(actual.length - target.length, delta);
   for (const [a, b] of [[16, 112], [464, 256], [4096, 61440]]) {
     assert.deepEqual(exercise(actual, a, b), exercise(target, a, b));
   }
-  const sizes = bs => dispatch.map(i => bs[i].length).join('/');
   console.log('Stream prefix 80, TCP 176. Both callbacks and memory agree.');
-  console.log('Turn/ending bodies, current', sizes(old), 'WAT', sizes(goal));
-  console.log('Module bytes, current', actual.length, 'WAT', target.length);
+  console.log('Turn/ending 12/12 bytes. Whole module matches WAT,',
+              actual.length, 'bytes.');
 } finally {
   cleanup();
 }
