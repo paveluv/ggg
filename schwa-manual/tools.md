@@ -170,6 +170,12 @@ Describing `voucher` gives `linear` set to true. An invalid transfer
 reports `S6005`. Inspect `with-owned` for heap cleanup and
 `with-cleanup` for a user-defined consumer.
 
+For [owned fields](language.md#owned-fields), run
+`./schwa-tool describe examples/composite.schwa segment.end --jsonl`.
+Here `storageType` is `(own? point)`, `projection` is `borrow` and
+`returns` is `(@? point)` for a shared receiver. Use `if-some` to
+borrow the child. The field occupies four bytes at offset four.
+
 For [existential records](language.md#checked-existential-records),
 run `./schwa-tool describe examples/streams.schwa stream.turn --jsonl`.
 The result includes `slot`, `offsetBytes` and the slot's `checkedEffects`

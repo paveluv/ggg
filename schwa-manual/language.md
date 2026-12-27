@@ -438,16 +438,17 @@ The issuer decides which integers to issue. The voucher is one `i32`
 and needs no heap. Use an ordinary handle when copies are legitimate.
 
 - `(new-owned T [field value] ...)` creates an `(own T)`. Use a
-  nonempty, unsealed record with fixed numeric or ordinary nominal
-  fields. Supply every field once. Initialization runs in source
+  nonempty, unsealed record. It may also own child records.
+  Supply each user field once. Initialization runs in source
   order. The record becomes available only after the last store.
   The private 64 KiB heap rounds up to eight bytes. A failed
   allocation traps.
 - `[p (own T)]` consumes the caller's owner. `[p (@ T)]` borrows a
   named record for reading. `[p (mut (@ T))]` borrows exclusively.
   Loans extend from argument evaluation through the call. A direct
-  internal function can return an owner or a linear handle. Keep them
-  out of fields, aliases, callbacks, tail calls and public interfaces.
+  internal function can return an owner or a linear handle. Keep
+  both out of aliases, callbacks, tail calls and public interfaces.
+  Only record owners can move into fields.
 - Return an owner, pass it on or use `(free! p)`. The compiler supplies
   the original size. Heap addresses have no per-object header. A
   frame record cannot be freed this way. To use an owner locally and
@@ -492,6 +493,47 @@ writes an acknowledgement when the body exits.
   scope for risky work or do it before acquisition. Keep a manual
   binding for a choice such as commit or cancel.
 
+### Owned fields
+
+An owned field moves a record into a parent. The parent stores one
+pointer and becomes responsible for cleanup. In this [segment
+example](../examples/composite.schwa), `start` is required and `end`
+may be absent.
+
+```scheme
+(layout point [x i32])
+(layout segment [start (own point)] [end (own? point)])
+
+(func (bounded [a (own point)] [b (own point)]) -> (own segment)
+  (new-owned segment [start a] [end b]))
+
+(func (unbounded [a (own point)]) -> (own segment)
+  (new-owned segment [start a] [end none]))
+
+(func (translate! [s (mut (@ segment))] [by i32])
+  (inc! (point.x (segment.start s)) by)
+  (if-some (p (segment.end s)) (inc! (point.x p) by)))
+```
+
+- Declare child layouts first. A field initializer consumes a named,
+  available owner of exactly the declared layout. Bind a computed
+  child with `let` first. `none` is also valid for `own?`. A scoped
+  `with-owned` binding already has a cleanup and cannot move.
+- The link is fixed. Access lends the child for the expression,
+  borrowing call or `let` body. Use `if-some` for an optional field.
+  A shared parent lends read access. A named child of an exclusive
+  parent suspends other paths through that parent, including siblings.
+  A loan keeps every ancestor alive. You cannot return, replace or
+  free a child through a projection.
+- Composite records live on the heap. Use a stand-alone layout or
+  the common prefix of an existential record. A hidden tail cannot
+  add owned fields. Recursive ownership layouts are unsupported.
+- `free!` releases present children in reverse field declaration order,
+  then releases the parent. `with-owned` does the same on each exit.
+  This adds `read` to the heap's `release write` effects. A nullable
+  child uses one word and zero represents absence. Each expanded
+  child counts toward the inline limit, with up to 128 nested edges.
+
 ### Checked existential records
 
 A package can hide which concrete record it owns. The common prefix
@@ -533,7 +575,8 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   the concrete type in each slot, including unused ones. The slot name,
   receiver permissions and other types must match exactly. The target's
   effects must fit the bound. Ordinary fields can hold numbers or
-  non-linear handles. Prefix fields are immutable, even before packing.
+  non-linear handles. Common fields can also own records. Prefix
+  fields are immutable, even before packing.
 - Reserve one `allocation-size` and one `allocation-source` field.
   The compiler stores the concrete byte size and private heap ID 1.
   These are readable `i32` fields. Choose their names and order.
@@ -616,7 +659,7 @@ the function allows more.
   the other three. The compiler follows aliases and substitutes the
   actual argument at each call. Vectors stay in their frame.
   `new-owned` requires `alloc write` and `free!` requires
-  `release write` plus `read` for a packed owner's dynamic size.
+  `release write` plus `read` for a packed size or owned child links.
   Use the unqualified `release` for heap owners.
   Cleanup procedures contribute their own inferred effects.
 

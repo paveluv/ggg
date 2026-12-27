@@ -9,9 +9,171 @@ rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
 the M6 review changes (M6R), effects (M6D), linear resources and
-explicit cleanup (M6E1), and existential records (M6E2). See the
+explicit cleanup (M6E1), existential records (M6E2) and owned fields
+(M6E3A). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6E3A. Owned fields and child loans
+
+Commit `584e3ae` implements
+[E3A](schwa-review/M6E.md#m6e3a-owned-fields-and-child-loans)
+in Schwa and Chez. The baseline is E2 at `33e07a8`. The
+[segment example](examples/composite.schwa) and
+[language guide](schwa-manual/language.md#owned-fields) show both
+required and optional owned fields.
+
+### Decisions
+
+- Generalize composition to ordinary layouts and common existential
+  prefixes. An owned field consumes one available named owner at
+  construction. An optional field also accepts `none`. Each link
+  occupies a single word and can only be initialized once. Every
+  child is older than its parent. No runtime cycle check is needed.
+- Project a child by borrowing. Track the named ancestor of a path
+  through nested reads, writes and arguments. Match an optional
+  field with `if-some`. A named exclusive child freezes competing
+  paths through its parent. Disjoint siblings remain conservative.
+  `describe` distinguishes the stored owner from the projected loan.
+- Implement finite release now so accepting composite values cannot
+  leak their children. The checker emits one sequence for `free!`
+  and uses the existing scope exit machinery for `with-owned`.
+  Visit present children in reverse declaration order, then release
+  the parent. Preserve the original size for packed children. Charge
+  the generated tree to the inline budget, including unused code.
+- Allow only complete, earlier child types. Reject recursive edits,
+  hidden owners in concrete tails and raw storage of composites.
+  E3B will share destruction code and handle recursive layouts and
+  optional allocation-source metadata. E3C will add `on-destroy`.
+
+### Generated code and verification
+
+- Both compilers built the same 751-byte module. The
+  [composite suite](tests/composite.mjs) matches three access and
+  update bodies (15, 29 and 28 bytes) and a separate 43-byte
+  release body against [independent WAT](tests/reference-composite.wat).
+  The last case evaluates a computed owner once, conditionally frees
+  the end, then frees the start and the segment with sizes 4, 4 and
+  8 respectively. Stubs fix the allocator ABI. The checked tests
+  exercise the real heap with present and absent children over
+  12,000 iterations each. This covers these bodies only. Complete
+  recursive destruction and finalizer parity remain future work.
+- Both compilers and the instrumented build rejected 80 invalid
+  programs. Tested nested paths, aliases, packed parents and
+  children, initializer order, early returns, thrown exceptions
+  and failure of later acquisitions. The
+  [session tests](tests/composite-session.mjs)
+  cover field order, type changes, cycle edits, effects and rollback.
+  Both REPLs passed, including Schwa with a sweep after each answer.
+  The [expansion tests](tests/expansion.mjs) cover depth 128 and
+  rejection beyond it or after 32,768 expanded edges.
+- Ran `tests/compile.sh` in sections. All 15 groups passed. Chez,
+  two self-builds and the high-memory build agreed byte for byte.
+  Both compilers agreed on 37 fixtures and 50 common programs.
+  All 400 meta checks and 154 units passed, the latter with and
+  without instrumentation. Diagnostics matched on 645 programs
+  and 70 headers. The instrumented build matched 98 programs and
+  715 answers. All 240 malformed inputs completed, 222 refused.
+  Rechecked the added 43-byte comparison with both the normal and
+  instrumented compiler. The guide snippet also ran and returned 42.
+- All 121 fixed E2 CPU builds and 54 builds with shaders retained
+  identical bytes. With updated sources, console grew 2,221 bytes
+  and desktop core 2,038. Tailwind replay covered 11 games and
+  6,178 shots. All 75 SPIR-V shaders passed `spirv-val`. The full
+  `./build test`, Tint, Metal compiler and held-out agent trials
+  were not run.
+
+### Compiler cost
+
+| Measure | M6E2 | M6E3A | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 388,844 | 390,848 | +0.52% |
+| REPL bytes | 338,685 | 340,709 | +0.60% |
+| Tool backend bytes | 400,285 | 402,463 | +0.54% |
+| Self-build requests | 1,308,895 | 1,314,856 | +0.46% |
+| Requested bytes | 40,821,165 | 40,990,883 | +0.42% |
+| Peak arena bytes | 42,299,848 | 42,406,144 | +0.25% |
+
+Growth in `meta/` and `schwa/` was 311 net lines (+458, −147).
+Static memory rose from 143,456 to 143,488 bytes. With fixed E2
+source the [arena probe](tools/compiler-arena.mjs) counted one
+extra request, 496 additional requested bytes and unchanged peak
+capacity.
+
+[Fresh processes](tools/compiler-growth.mjs) ran with warm files
+on a Threadripper PRO 9965WX and Node 26.14.0. Each compiler built
+its own tree over 61 alternating pairs after three warmups. Runs
+1 and 2 overlapped the regression suite (−1.83% and −0.50% median
+self-build). Run 3 gave −0.27%. The last two runs on CPUs 3 and 9
+are close to flat. Percentages use unrounded values.
+
+| Input | Run | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 4 | 151.45 → 151.64 | +0.12% | 156.48 → 155.43 |
+| Self | 5 | 148.95 → 148.90 | −0.03% | 151.70 → 152.47 |
+| Tailwind | 4 | 59.20 → 59.33 | +0.23% | 61.69 → 61.14 |
+| Tailwind | 5 | 57.86 → 58.24 | +0.67% | 59.67 → 60.10 |
+| Tiny | 4 | 22.29 → 22.15 | −0.64% | 23.57 → 23.32 |
+| Tiny | 5 | 20.60 → 20.80 | +0.98% | 22.28 → 22.50 |
+
+Nested and wide inline probes kept their bytes, changing +0.64%
+and −0.17% at the median over 31 pairs. Chez bootstrap medians on
+CPU 5 rose 1.50% and 1.20% over two 31-pair runs. The latter gave
+838.19 → 848.21 ms. Warm REPL edits on CPU 4 took 7.69 → 7.48
+microseconds for an ordinary edit and 7.26 → 7.24 for a checked
+frame edit in the last run of 1,001 paired batches of 50 edits
+after 100 warmups.
+
+The in-process phase probe used Node `--no-liftoff` on CPU 1,
+61 alternating pairs after five warmups. The output had to match
+ordinary bytes. The last run measured the following medians in
+milliseconds including file I/O. Individual medians need not sum.
+Self-build deltas were +1.92% under load, then +1.19% and +1.13%.
+Fixed E2 input changed +0.66%, +0.36% and −0.17%.
+
+| Phase | Own sources, old → new | Fixed M6E2, old → new |
+|---|---:|---:|
+| Setup, files, definitions | 6.61 → 6.64 | 6.60 → 6.61 |
+| Read forms | 8.66 → 8.79 | 8.65 → 8.69 |
+| Link and trim | 10.90 → 10.99 | 10.85 → 10.74 |
+| Expand and type | 29.86 → 30.29 | 29.63 → 29.64 |
+| Encode | 6.85 → 7.06 | 6.81 → 6.72 |
+| Remaining checks | 2.65 → 2.70 | 2.62 → 2.63 |
+| Total | 65.75 → 66.49 | 65.26 → 65.15 |
+
+Checked example medians in microseconds from the last 101-pair
+probe follow. The last four rows use E3A alone. Each loan in the
+stress case binds `(segment.start s)` in a new `let` and adds
+`(point.x q)` to a running total. The segment is acquired once.
+
+| Input | Checked body | Total |
+|---|---:|---:|
+| Prefix | 5.2 → 5.1 | 143.6 → 142.9 |
+| Slices | 7.7 → 7.6 | 158.4 → 158.0 |
+| Tone | 6.3 → 6.3 | 147.5 → 147.9 |
+| Linear | 9.3 → 9.5 | 260.1 → 259.8 |
+| Streams | 18.9 → 19.4 | 309.7 → 312.0 |
+| Predicate | 11.3 → 11.6 | 262.6 → 264.7 |
+| Segment | 14.0 | 255.6 |
+| 1 child loan | 7.1 | 221.3 |
+| 128 child loans | 56.7 | 445.7 |
+| 512 child loans | 206.7 | 1,638.2 |
+
+**Size review.** Of 2,004 new bytes, 1,818 are code, 134 names,
+42 data and 10 function entries. `heap-field!` replaces
+`package-field!` (+166 net). `release-tree` and `release` together
+grew 267 bytes. Session cycle checking added 147 bytes. Since M0
+the compiler has grown from 345,180 to 390,848 bytes (+45,668 or
+13.23%). Of this, 36,880 bytes are code, 5,261 data and 3,139
+names. The last two 61-pair self-build runs against M0 rose 8.11%
+and 8.39% at the median and 9.54% and 8.81% at p95.
+
+**Decision.** Keep the checks. The cumulative size increase remains
+above the 5% review threshold. Median self-build growth is below
+10%. The E3A measurements leave roughly 3 KB of the proposed 5 KB
+E3 target. Prioritize sharing the destruction plan in E3B. The
+current finite expansion can duplicate common subtrees and cleanups
+at multiple exits, even though it has a hard work limit.
 
 ## M6E2. Existential records
 

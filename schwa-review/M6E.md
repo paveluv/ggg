@@ -1,11 +1,13 @@
 # M6E. Existential records and ownership
 
-**M6E1 and M6E2 implemented.** The [linear example](../examples/linear.schwa)
+**Implemented through M6E3A.** The [linear example](../examples/linear.schwa)
 uses linear handles, owned records and explicit scoped cleanup.
 [Streams](../examples/streams.schwa) and a
 [predicate](../examples/predicate.schwa) use existential records.
-Finalization and owned fields remain proposals. This document supersedes
-the stream-specific plan in section 6E of the Schwa review.
+[Segments](../examples/composite.schwa) own other records and lend
+access to their fields. Recursive layouts and finalization remain
+proposals. This document supersedes the stream-specific plan in
+section 6E of the Schwa review.
 
 **Hide the type of the record whose address we already have.** Schwa
 already lays out `(sub stream)` with the entire `stream` prefix at
@@ -59,8 +61,9 @@ one integer. Nothing is allocated to track its existence.
   external validity of that integer.
 - Ordinary direct parameters and results, lexical bindings, `begin`
   and `if` can transfer ownership. The source binding becomes spent.
-  Ownership cannot be hidden in a constant, field, buffer, type
-  alias, exception payload, callback signature, host ABI or export.
+  Ownership cannot be hidden in a constant, buffer, type alias,
+  exception payload, callback signature, host ABI or export.
+  E3A adds explicit owned fields for heap records.
   Keep resources out of `return_call` signatures in this gate.
 
 For a protocol with several possible outcomes, keep the decision
@@ -280,7 +283,8 @@ checker identifies the opening by the loan it created. A local
 `let` can snapshot the slot without losing that identity. `S6005`
 covers competing loans, and `S6003` covers false effect bounds.
 
-Both layout kinds allow numeric fields and non-linear handles. Each
+Both layout kinds allow numeric fields and non-linear handles.
+E3A also permits owned children in the common prefix. Each
 prefix requires at least one callback and exactly one size and source
 field. Those words are readable and sealed. Implementations must be
 direct sublayouts and heap allocated. Each callback takes one or more
@@ -325,13 +329,152 @@ outside M6E2. Ordinary layouts keep their existing rules.
 
 ## M6E3. Composing owners and destroying packages
 
-*Proposed additions.* This extends the working stream above with
-a compiler-only finalizer and an optional owned layer.
+An owned field moves a linear obligation into a record. Accessing
+that field lends the child. Destruction discharges the obligations
+inside a value. Deallocation returns the bytes to their allocator.
+`free!` performs both in order. `with-cleanup` still accepts any
+suitable consuming procedure and `with-owned` remains a prelude macro.
+
+### M6E3A. Owned fields and child loans
+
+**Implemented.** Composition works in ordinary records and in the
+common prefix of an existential record. Each required field holds
+one nonzero pointer. An optional field uses zero for `none`. Both
+occupy exactly four bytes on Wasm32. No ownership flags, secondary
+allocation or dynamic borrow checks are needed.
+
+```scheme
+(layout point [x i32])
+(layout segment [start (own point)] [end (own? point)])
+
+(func (make-segment [x i32] [length i32] [bounded i32]) -> (own segment)
+  (let ([a (new-owned point [x x])])
+    (if bounded
+        (let ([b (new-owned point [x (+ x length)])])
+          (new-owned segment [start a] [end b]))
+        (new-owned segment [start a] [end none]))))
+
+(func (shift! [p (mut (@ point))] [by i32])
+  (inc! (point.x p) by))
+
+(func (translate! [s (mut (@ segment))] [by i32])
+  (shift! (segment.start s) by)
+  (if-some (p (segment.end s)) (shift! p by)))
+
+(func (last-known [s (@ segment)]) -> i32
+  (if-some (p (segment.end s))
+    (point.x p)
+    (point.x (segment.start s))))
+
+(func (run [x i32] [length i32] [bounded i32] [by i32]) -> i32
+  (with-owned ([s (make-segment x length bounded)])
+    (translate! s by)
+    (last-known s)))
+```
+
+In [this module](../examples/composite.schwa), `run(10, 7, 1, 2)`
+returns 19 and `run(10, 7, 0, 2)` returns 12. Both paths return all
+storage. The pointer to the segment is the only owner the caller
+needs to manage.
+
+**Construction**
+
+1. Declare a complete child layout first. Use `(own T)` or `(own? T)`
+   only as a direct field of a fixed heap record. An owner can name
+   a concrete record or an existential prefix. A hidden implementation
+   cannot introduce ownership invisible to its prefix. Restrict
+   ordinary composites to stand-alone layouts. Other fields hold
+   numbers or non-linear handles. No static rows, buffers, frames,
+   raw references, embedding, counted owners or sums.
+2. At `new-owned`, initialize every user field once. An owned field
+   consumes one available local of exactly `(own T)`. The optional
+   form also accepts `none`. Bind a computed owner first. A borrowed
+   or cleanup-protected value cannot move. User initializers run in
+   source order. Every transfer is checked by binding identity. A
+   subsequent initializer cannot reuse that binding or strand a
+   partial record by throwing, calling the host or jumping out.
+3. Only fresh, unpublished parents acquire children. Owned fields
+   cannot be assigned, replaced or taken back. Every ownership edge
+   therefore points to an older allocation. Each child moves once.
+   This proves acyclicity and exclusive ownership without a runtime
+   graph walk. The additional E3A restriction on recursive *types*
+   bounds how the current compiler constructs cleanup code.
+
+**Borrowing**
+
+- `(segment.start s)` is a projection. Read or write through it,
+  pass it to a borrowing parameter, or name it in a `let`. A direct
+  argument borrows according to the parameter mode. A `let` binding
+  inherits the parent's permissions. Use `if-some` to bind an
+  optional child in the success arm. A direct optional projection
+  cannot otherwise be used. Ownership cannot escape via a return,
+  cast, move, indirect call or alias.
+- A nested path keeps the original named root alive. An exclusive
+  child loan suspends competing access through the parent, including
+  siblings. Shared loans can coexist. There is no disjoint-field
+  analysis yet. A store keeps the path stable through evaluation
+  of the right-hand side. A named child of package type may be
+  opened with `unpack`, which gives it a fresh witness as usual.
+- `S6005` covers illegal transfers, moves under a loan and optional
+  access without a match. Existing row, package and effect rules
+  keep their own diagnostics. A session rechecks the child graph,
+  access and destruction on layout changes, even at equal offsets.
+
+**Safe release in this gate**
+
+E3A emits a finite sequence at each release site. Evaluate the owner
+once. Visit children in reverse declaration order, recursively
+releasing each present child before releasing the parent. Use the
+concrete extent, or load the saved size through a packed prefix.
+The effect includes `read` for following child links and
+`write release` for the heap. Scoped cleanup reuses the same sequence on
+fallthrough, early exits and exceptions. Traps still bypass cleanup.
+
+One declaration can mention an earlier layout many times. Charge
+every expanded child against the M2 inline budget (32,768 per build
+or statement) and limit nesting to 128 edges. This also polls for
+cancellation. Repeated subtrees can still inflate code before the
+limit. E3B should replace unbounded duplication with shared helpers.
+
+See [the tests](../tests/composite.mjs),
+[session tests](../tests/composite-session.mjs)
+and [measurements](../SCHWA-CHANGES.md).
+
+### M6E3B. Structural destruction
+
+*Proposed.* Derive a destruction plan once per layout. Keep a small
+direct sequence when profitable. Share code for recursive or repeated
+subtrees. An optional self link such as `[below (own? stream)]` can
+then terminate at `none`. Keep the same acyclic construction and
+loan rules. Reject cycles of mandatory ownership without a finite
+base case. Destruction order follows reverse declaration order,
+independent of the order chosen for initialization.
+
+Keep allocation metadata explicit and driven by the allocator ABI.
+For now E3A retains E2's mandatory size and source words. E3B may
+omit `allocation-source` for a statically known allocator, including
+the single private heap. If declared, preserve its exact position
+and value. The current allocator still needs `allocation-size` for
+a dynamically sized record. Require an explicit source for a choice
+of allocators. Trust no new allocator implicitly. Instrument actual
+order, identity, original extent and exactly-once release.
+
+Measure stack depth for long chains. A recursive routine is the
+initial reference. Compare iterative alternatives only with equivalent
+ending and release order. Include their stores and auxiliary space.
+
+### M6E3C. Existential finalization
+
+*Proposed.* Designate a compiler-only `on-destroy` slot. It settles
+implementation-specific obligations before structural destruction.
+This spelling separates that work from allocation policy. A record
+without such obligations needs no callback. The following example
+assumes E3B and keeps an explicit source to show the full ABI.
 
 ```scheme
 (layout stream
   (exists S)
-  (on-free ending)
+  (on-destroy ending)
   [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
   [ending (fn [s (mut (@ S))] (effects read write))]
   [bytes  allocation-size]
@@ -377,44 +520,9 @@ Four operations have distinct permissions.
 
 The same linear obligation passes through a pack into the package.
 The owner of a parent is responsible for every owned child.
-The proposed `(own? T)` uses the existing zero representation of `none`. A live
-owner is a single nonzero Wasm32 address. A frame allocation or
-borrowed pointer can never be promoted into an owner.
-
-### Construction and moves
-
-- Start with a reviewed, unshared, individually freed heap. Keep its
-  lifetime longer than every owner. `new-owned` uses that heap. An
-  allocation failure traps. The trusted allocator supplies fresh
-  aligned storage of exactly the required usable extent. No new
-  import or allocator is silently trusted by enabling `(exists S)`.
-- Use the M5 initialization plan. Evaluate explicit fields once in
-  source order, check them against the complete layout and prevent
-  observation of a partially built value. M6E3 will accept an
-  owner field only from `none` or a distinct, available owner local.
-  Require a nonthrowing construction path for ownership transfers.
-  Verify all moves before publishing anything. Check collisions
-  with loans throughout argument and initializer evaluation.
-- `allocation-size` and `allocation-source` name explicit, sealed,
-  one-word fields. The compiler fills them with the exact size and
-  allocator of this allocation. The allocator is a property of the
-  allocation, even when many allocations share one concrete type.
-  Reuse existing fields at their declared offsets. Do not silently
-  append a header. The first dynamically freed prefix requires these
-  fields. A future fixed-allocator specialization could omit a field
-  if its value is statically known to the generic destructor.
-- `(own? stream)` in `below` transfers ownership into the fresh
-  allocation. Its owner may itself have an owned lower layer.
-  Only fresh parents can acquire children and each child moves
-  once. This yields an acyclic forest without a runtime cycle
-  check. M6E3 will forbid replacing an owned field. Accessing
-  a child through a borrow lends access for at most the parent's
-  loan. A parent cannot move or be freed with a live child loan.
-- Track availability by M1 binding identity. Renaming an owner
-  transfers it. A later use requires availability on every reaching
-  path. A loop back edge must restore its entry ownership state.
-  Carry these rules through exits and exceptions. Keep lending and
-  consuming parameters distinct across calls, inlining and edits.
+`(own? T)` uses zero for `none`. A live owner is a single nonzero
+Wasm32 address. A frame allocation or borrowed pointer can never be
+promoted into an owner.
 
 For example, with a constructor that moves `lower` into `below`,
 
@@ -426,9 +534,9 @@ For example, with a constructor that moves `lower` into `below`,
   (stream-turn! b))   ; error, consumed by free!
 ```
 
-### Destruction protocol
+**Destruction protocol**
 
-`(on-free ending)` designates an optional, compiler-only finalization
+`(on-destroy ending)` designates an optional, compiler-only finalization
 slot. Reject manual invocation, extraction and replacement. To
 consume the parent, first take an exclusive borrow for the callback.
 It may mutate private state. It may neither consume the receiver,
@@ -459,13 +567,24 @@ lower-layer aliases and changes the stack on redirects. Defer that
 port. M6D currently excludes host calls under loans. A real TCP
 callback needs a reviewed solution to that boundary.
 
+### M6E3D. Safety and cost review
+
+Exercise deep chains, wide parents, failed acquisitions, throwing
+bodies, session changes, watched aliases and deliberate ownership
+violations. Compare generated code with independent WAT and retain
+E2's dispatch tests. Review both the E2 and M0 baselines. Targets
+for E3 as a whole are under 5 KB of compiler growth, under 1.5%
+self-build and under 1% fixed-input time growth. Report variability.
+These are review targets. Never weaken checking to meet them.
+Avoid additional runtime bookkeeping, allocations and dispatches.
+
 ## M6E4. Representation and cost
 
 One pointer `p` designates the start of the complete record. Each
 column below is an offset from that same pointer. On Wasm32 the
-minimal example and the existing network records have these layouts.
+explicit-source example and the network records have these layouts.
 
-| Field | Proposed minimal stream | Current network stream |
+| Field | Explicit-source stream | Current network stream |
 |---|---:|---:|
 | `turn` table index | 0 | 0 |
 | `ending` table index | 4 | 4 |
@@ -477,7 +596,9 @@ minimal example and the existing network records have these layouts.
 | `came`, `goes` | absent | 32, 56 |
 | First byte after prefix | 20 | 80 |
 
-The minimal counter therefore needs 24 bytes. The existing
+With `who`, the counter needs 24 bytes. Under E3B's proposed
+single-source specialization, omitting `who` leaves a 16-byte
+prefix and a 20-byte counter before allocator rounding. The existing
 [stream](../ggg/net/stream.schwa#L104) occupies 80 bytes and the
 complete [TCP record](../ggg/net/tcp.schwa#L37) 176. A checked port
 using those same fields should still occupy 80 and 176 bytes.
@@ -581,10 +702,10 @@ destruction remains a separate M6E4 gate.
    [session suite](../tests/existential-session.mjs)
    checks reordering, changed permissions, indirect effects and
    rollback. See the [compiler cost report](../SCHWA-CHANGES.md).
-3. **Destruction and composition.** Add the restricted ending slot
-   and owned lower layer. Instrument order, size and allocator
-   identity. Reject recursive release, double free, throwing cleanup,
-   lower-layer reuse, cycles, ownership escape and watched release.
+3. **Destruction and composition.** E3A implements owned fields,
+   child loans and finite release. E3B adds shared, recursive
+   destruction and allocator specialization. E3C adds restricted
+   finalization. E3D reviews the safety and cost of the combination.
 4. **Erasure.** Build both positive examples with both compilers.
    Require the dynamic dispatchers to match the target bodies byte
    for byte. Compare allocation, construction, moves, nested cleanup
