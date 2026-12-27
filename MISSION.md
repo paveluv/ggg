@@ -1,13 +1,14 @@
 # Schwa’s mission
 
-An expert should be able to take the fastest correct WebAssembly they
-know how to write, express it safely in Schwa, and get that code back.
+Imagine writing the most efficient correct implementation of a concrete
+program in WebAssembly text (WAT) without ever having heard of Schwa.
+There must exist a safe Schwa program that produces exactly that WAT.
 
 Two principles govern the language, its compilers, its tools and the
 libraries it relies on. **Both must hold for the same program.**
 
-1. **Zero overhead.** Writing WebAssembly text (WAT) by hand should
-   buy no performance advantage over writing Schwa.
+1. **Zero overhead.** The programmer must be able to reproduce the
+   chosen WAT implementation exactly.
 2. **Safe by construction.** For every input, the compiler must ensure
    that each operation in a safe program meets its safety preconditions
    before it executes.
@@ -20,11 +21,26 @@ Schwa still permits raw operations.
 
 ## 1. Zero overhead
 
-**The programmer controls the work.** If a choice of data layout,
-calling convention, memory access, control flow or Wasm instruction
-makes a correct implementation faster, Schwa must let the programmer
-make that choice. Requiring a switch to unchecked code to reach it
-leaves a gap in the language.
+**Choose the reference first.** Fix the task, the target and the
+contract, including inputs, results, precision, observable effects,
+failure behavior and host assumptions. Write the most efficient WAT
+you can, free to choose any algorithm, layout and calling convention
+the contract permits. Call this implementation `W`.
+
+**For every such `W`, there must be at least one safe Schwa program
+`S` for which `compile(S) = W`.** If several implementations tie for
+best, the programmer gets to choose which one to reproduce. Equal
+speed, size or behavior alone cannot establish this property.
+
+**Exact means the same WebAssembly module.** This includes the imports
+and exports, memory and table definitions, data layout, signatures,
+locals and every instruction in order with its operands. WAT comments,
+whitespace and other spelling choices disappear during assembly.
+
+**One such program is enough.** The programmer can supply the algorithm,
+the representation and the evidence needed to prove safety. Other Schwa
+programs that solve the same task may compile differently. The compiler
+need not discover the optimal implementation on its own.
 
 **Compile away the abstraction.** Naming a value, proving a bound,
 tracking a loan or hiding a concrete type should cost nothing at run
@@ -32,24 +48,15 @@ time. A dynamic call may need a table lookup. Hiding the receiver’s type
 must not force another pointer, allocation or dispatch. Unused features
 must impose no runtime or storage cost.
 
-**Compare the same task.** Define the contract before choosing the
-implementation. Keep the same inputs, results, precision, observable
-effects, failure behavior and target features. Hold layout and the
-calling convention fixed where the contract requires them. Where they
-are free choices, a better representation is a legitimate improvement.
+**Test the claim.** Keep the independent WAT alongside its Schwa
+counterpart. Assemble the reference and compare the complete modules
+byte for byte using the same encoding. Measure runtime when choosing
+a reference. Use exact comparison to establish that Schwa reproduces it.
 
-The compiler need not discover a better algorithm. The programmer must
-be able to express it. If a faster equivalent WAT implementation exists,
-ask what prevents Schwa from matching it. A missing way to express it
-is a language problem. Avoidable work in the emitted code is a compiler
-problem. Keep the faster implementation as a regression test.
-
-Inspect the generated Wasm. Count loads, stores, copies, branches,
-calls, allocations and extra storage. Compare with independently written
-WAT, byte for byte where the target code is specified. Measure runtime
-on the relevant engines when performance is in question. Identical bytes
-establish parity for that case. A smaller binary alone proves little
-about execution time.
+If Schwa cannot express a choice made in `W`, the language has a gap.
+If the compiler changes that choice unconditionally, it needs a way to
+preserve it. If the only way to get `W` is to disable safety or assume
+a stronger contract, the two principles remain unmet for that case.
 
 ## 2. Safe by construction
 
@@ -109,9 +116,10 @@ and trap before the first read for an invalid length. One unsigned
 comparison at entry establishes the bound for the entire walk. Omitting
 it changes the contract. Repeating it for every element wastes work.
 The [Schwa example](examples/prefix-sum.schwa) and the
-[hand-written WAT](tests/reference-each.wat) produce the same 49-byte
-function body. The [test](tests/checked-prefix.mjs) also checks every
-valid length and four invalid inputs.
+[hand-written WAT](tests/reference-each.wat) produce identical 111-byte
+modules, including the 49-byte function body. The
+[test](tests/checked-prefix.mjs) compares the complete modules and
+checks every valid length and four invalid inputs.
 
 **Passing a record.** If the caller requests a value copy, changing the
 callee’s copy must leave the caller’s fields unchanged. If the caller
@@ -125,8 +133,8 @@ transfer. Copying a record must never duplicate a linear obligation.
 For a proposal, answer four questions.
 
 1. What can a caller rely on, including when an operation fails?
-2. What is the best hand-written implementation we know, and what
-   work does Schwa add?
+2. What WAT would we write if Schwa did not exist? Which safe Schwa
+   program produces exactly that module?
 3. What prevents each invalid use? Explain why the rule holds and
    test attempts to violate it, including across calls and edits.
 4. How can a programmer inspect the cost and understand a rejection?

@@ -1,6 +1,6 @@
 // node tests/checked-prefix.mjs [core.wasm] [--positive|--diagnostics|--time]
-// Both compilers build the actual example. Compare its single body, including
-// local declarations, with an independently assembled WAT implementation.
+// Both compilers build the actual example. Compare the entire module
+// with an independently assembled WAT implementation.
 import assert from 'node:assert/strict';
 import {
   args, assemble, bodies, build, cleanup, compile, instantiate,
@@ -31,12 +31,12 @@ function checkSum(bytes) {
 function parity() {
   const wat = assemble('each');
   const schwa = compile('examples/prefix-sum.schwa');
-  const expected = checkSum(wat);
-  assert.equal(expected.length, 49);
-  const actual = checkSum(schwa);
-  // Hex strings preserve byte positions even when one compiler adds a local.
-  assert.equal(actual.toString('hex'), expected.toString('hex'));
-  console.log('checked sum matches WAT, 49 bytes, 4097 lengths and 4 traps');
+  const body = checkSum(wat);
+  assert.equal(body.length, 49);
+  checkSum(schwa);
+  assert.deepEqual(schwa, wat);
+  console.log('checked sum matches WAT,', wat.length, 'module bytes,',
+              body.length, 'body bytes, 4097 lengths and 4 traps');
   if (args.includes('--time')) benchmark(wat, schwa);
 }
 
