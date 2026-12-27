@@ -1,0 +1,53 @@
+;;; ABI probe for the M6E proposal. Ordinary, unchecked Schwa.
+;;; The driver supplies disjoint scratch space for the two records.
+(module (schwa-review m6e-model)
+  (import (ggg net stream) (ggg net tcp)))
+
+(layout counter (sub stream) [value i32])
+(layout pair (sub stream) [left i32] [right i32])
+
+(func (tick [s (@ stream)]) -> i32
+  (let ([p ((@ counter) (i32 s))])
+    (inc! (counter.value p))
+    (counter.value p)))
+
+(func (sum [s (@ stream)]) -> i32
+  (let ([p ((@ pair) (i32 s))])
+    (+ (pair.left p) (pair.right p))))
+
+(func (end-counter [s (@ stream)])
+  (set! (counter.value ((@ counter) (i32 s))) 0))
+
+(func (end-pair [s (@ stream)])
+  (let ([p ((@ pair) (i32 s))])
+    (set! (pair.left p) 0)
+    (set! (pair.right p) 0)))
+
+(func (first! [p (@ counter)])
+  (set! (stream.turn p) (function stream-turn tick))
+  (set! (stream.ending p) (function stream-ending end-counter))
+  (set! (stream.bytes p) (size-of counter))
+  (set! (counter.value p) 40))
+
+(func (second! [p (@ pair)])
+  (set! (stream.turn p) (function stream-turn sum))
+  (set! (stream.ending p) (function stream-ending end-pair))
+  (set! (stream.bytes p) (size-of pair))
+  (set! (pair.left p) 20)
+  (set! (pair.right p) 22))
+
+(func (turn [s (@ stream)]) -> i32 (stream-turn! s))
+(func (end [s (@ stream)]) (stream-ending (stream.ending s) s))
+(func (below) -> i32 (offset-of stream.below))
+(func (who) -> i32 (offset-of stream.who))
+(func (prefix) -> i32 (size-of stream))
+(func (tcp-size) -> i32 (size-of tcp))
+
+(expose "first" first!)
+(expose "second" second!)
+(expose "turn" turn)
+(expose "end" end)
+(expose "below" below)
+(expose "who" who)
+(expose "prefix" prefix)
+(expose "tcp" tcp-size)

@@ -12,6 +12,9 @@ the M6 review changes (M6R) and effects (M6D). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+[M6E. Existential records and ownership](schwa-review/M6E.md) is a
+proposal with a runnable dispatch comparison.
+
 ## M6D. Effects that follow calls
 
 Commit `fe89ec9` implements
