@@ -9,15 +9,16 @@ libraries it relies on. **Both must hold for the same program.**
 
 1. **Zero overhead.** The programmer must be able to reproduce the
    chosen WAT implementation exactly.
-2. **Safe by construction.** For every input, the compiler must ensure
-   that each operation in a safe program meets its safety preconditions
-   before it executes.
+2. **Safe by construction.** The programmer must be able to combine
+   safe parts through checked interfaces and use the result as a safe
+   part at the next level.
 
 These principles take precedence over convenience, compatibility and
 existing implementation choices. They describe the goal. Today the
 [checked CPU subset](schwa-manual/language.md#checked-prefix-pilot)
-provides specific guarantees under a documented host contract. Ordinary
-Schwa still permits raw operations.
+provides specific guarantees under a documented host contract. It
+does not yet accept library imports. Ordinary Schwa still permits raw
+operations.
 
 ## 1. Zero overhead
 
@@ -60,54 +61,119 @@ a stronger contract, the two principles remain unmet for that case.
 
 ## 2. Safe by construction
 
-**Design out invalid states.** Prefer a constructor that establishes
-an invariant once and operations that preserve it. A slice carries
-its extent. A loan carries a lifetime. Neither should rely on every
-caller remembering a rule in a comment.
+**A writer should be able to work at one level at a time.** A person
+or an AI agent composing a system should be able to use each part
+safely from its interface alone. Settle each safety question at the
+lowest level that has enough information to answer it. Leave the next
+writer free to make the decisions that belong at their level.
 
-For every input and every path to an operation, the compiler must do
-one of three things.
+### The rule of composition
 
-1. Prove the necessary facts from the program and its contracts.
-2. If the contract allows dynamic failure, check the condition at run
-   time. On failure, take the specified failure path without performing
-   the invalid operation.
-3. Reject the program and identify the missing fact.
+A component’s contract states what it requires and what it guarantees
+when those requirements hold. A type can be the whole contract for a
+simple expression. A function may also need to say what it borrows,
+what it consumes, what it can change and how it can fail. Schwa can
+infer these facts as long as its tools can show them.
 
-Use the strongest fact already established. Reuse it while it holds.
-If a mutation, call, move or control-flow join could invalidate it,
-require fresh evidence before relying on it. A request such as
-`no-checks` asks the compiler to prove that the guards are unnecessary.
-If it cannot, compilation fails. The request never disables safety.
+1. **Build from checked parts.** Use the enclosing contract and facts
+   established so far to meet each part’s requirements. One part’s
+   guarantee can satisfy another’s requirement.
+2. **Check the connections.** Schwa must check that the combination
+   keeps its own promises on every path, including early exits and
+   failures. Two calls that are safe separately might consume the
+   same resource twice.
+3. **Use the result as one part.** Expose any remaining requirements
+   in its contract and enforce them at each use. A safety rule that
+   exists only in a comment leaves the composition unfinished.
 
-The obligations include the following.
+Repeat until the only remaining assumptions belong to the explicitly
+trusted environment. The goal is simple. **If the program compiles, it
+is safe under those assumptions.** For every input, each operation
+that executes meets its safety preconditions. Replacing a part with
+another that keeps the same contract preserves every caller’s safety.
 
-- **Memory.** An access requires permission and must stay within the
-  bounds of the intended live object. Reads require initialized data.
-  An address inside Wasm memory can still be outside that object.
-- **Values and calls.** Construction must establish the invariants of
-  a value. A callback must match its signature, its receiver and its
-  allowed effects. Two values represented by `i32` need not be
-  interchangeable.
-- **Resources.** A borrow must stay within its lifetime. Each linear
-  obligation must be transferred or discharged exactly once on every
-  completing path. Check early returns, jumps and exceptions too.
-- **Compilation.** Preserve evaluation order, the number of evaluations,
-  observable effects and when failures occur. Apply the same rules
-  after macro expansion and after an incremental edit as in a clean
-  build.
+### What the writer gets to forget
 
-**Trust must be explicit and small.** Document what the compiler assumes
-about the host, allocator, imports and any raw implementation. Keep
-those assumptions visible at the boundary. Validate incoming data
-before treating it as a safe value. A programmer’s assertion alone
-cannot create ownership, extend a lifetime or turn an arbitrary
-integer into a valid reference.
+Consider `(evaluate (if n literal pos))` in the
+[sealed sum example](schwa-manual/language.md#sealed-sums).
+
+- **Control flow.** Folded `if` takes care of branching and joining.
+  Schwa checks the condition and both arms. The writer supplies the
+  choice and can use the result as one expression.
+- **Data.** The layouts `number` and `argument` extend `expr`. A sealed
+  `sum-layout` ties each variant to its tag. Either arm can supply an
+  `expr` here. The writer never has to keep a tag and payload in sync.
+- **Calls.** The signature of `evaluate` says it accepts a reference
+  to an `expr` and returns an `i32`. Changing a private tag requires
+  no edits to callers. Adding a variant
+  [reveals incomplete matches](tests/sealed-session.mjs) in code that
+  depends on knowing all the cases.
+
+The same idea works when the set of implementations is open. In the
+[stream example](examples/streams.schwa), an existential record keeps
+a concrete receiver and its operations together. A caller can turn or
+rewind a stream without knowing whether it holds a counter or a stepper.
+The compiler checks that each operation accepts the hidden receiver.
+
+### From a film to an operating system
+
+In Studio’s turntable example, the writer directs one camera revolution
+in three seconds.
+
+```schwa
+(animation "gif" 60 20 (parts frame time turns)
+  (orbit! parts)
+  (viewpoint! turns)
+  (quality! 280 120 2))
+```
+
+Studio builds a temporary world for each frame, renders it and appends
+the result to the movie. Today its timeline asks the writer to avoid
+jumping past cleanup or keeping a pointer into a finished frame.
+
+Schwa should let the library enforce both rules. The movie can outlive
+the frame. A reference into the frame cannot. Schwa must arrange cleanup
+on a jump out of the frame or reject the jump. The writer can change
+the camera motion without learning how an arena works. Schwa supplies
+rules for lifetimes and exits. Studio defines what a shot means.
+
+It should be possible to assemble an operating system in one short
+Schwa file. Its author decides which services can use which devices.
+The driver author deals with the register layout. The same rule of
+composition must justify the connections all the way down.
+
+### How Schwa enforces the rule
+
+Prefer construction that establishes a fact once and operations that
+preserve it. A slice carries its extent. A loan carries a lifetime.
+Reuse a fact only while it holds. After a mutation, call, move or
+control-flow join that could invalidate it, require fresh evidence.
+
+Prove each required fact statically where possible. If the contract
+allows dynamic failure, check any remaining condition before the
+operation and take the specified failure path if it fails. Otherwise
+reject the program and identify the missing fact at the point of use.
+`no-checks` requires a proof that the guards are unnecessary.
+
+- Memory accesses require permission and must stay within the intended
+  live object. Reads require initialized data.
+- Values must preserve their invariants. Calls must respect signatures,
+  effects and receiver types even when all the operands fit in `i32`.
+- Borrows must stay within their lifetimes. Every completing path must
+  transfer or discharge each linear obligation exactly once.
+- Compilation must preserve evaluation order and count, effects and
+  failure behavior, including after macro expansion or an incremental
+  edit.
+
+Keep trust explicit and small. State assumptions about the host,
+allocator, imports and raw code at their boundaries. Validate incoming
+data before treating it as safe. An assertion alone cannot create
+ownership, extend a lifetime or make an integer a valid reference.
 
 Safety does not guarantee a correct answer, termination or unlimited
 resources. A specified trap can be a safe failure. Wasm traps bypass
 cleanup, so the host must discard the instance or follow a reviewed
-recovery procedure. State these limits alongside the guarantee.
+recovery procedure.
 
 ## Applying both principles
 
@@ -130,14 +196,16 @@ transfer. Copying a record must never duplicate a linear obligation.
 
 ## How to decide
 
-For a proposal, answer four questions.
+Start with a real program. For each proposal, ask four questions.
 
-1. What can a caller rely on, including when an operation fails?
-2. What WAT would we write if Schwa did not exist? Which safe Schwa
+1. What can the writer at the next level now do without understanding
+   the implementation? Show the code they would write.
+2. Which mistake used to require vigilance? Show how the interface
+   prevents it or where Schwa reports it, even after an edit.
+3. Can we build this as a library? If we need a language change, which
+   general rule is missing?
+4. What WAT would we write if Schwa did not exist? Which safe Schwa
    program produces exactly that module?
-3. What prevents each invalid use? Explain why the rule holds and
-   test attempts to violate it, including across calls and edits.
-4. How can a programmer inspect the cost and understand a rejection?
 
 If the answers conflict, change the representation, expose the missing
 information, narrow the feature or defer it. Never silently weaken a
