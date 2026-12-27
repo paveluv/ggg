@@ -162,6 +162,14 @@ checks. `frame-zeroed` as the root identifies private storage.
 An invalid region or escaping record gives `S6002`. A request above
 capacity traps at run time, even for a literal count.
 
+For [linear values](language.md#linear-values-and-cleanup), run
+`./schwa-tool describe examples/linear.schwa redeem! --jsonl`.
+The parameter modes are `exclusive` for the account and `consume`
+for the voucher. A shared record parameter has mode `shared`.
+Describing `voucher` gives `linear` set to true. An invalid transfer
+reports `S6005`. Inspect `with-owned` for heap cleanup and
+`with-cleanup` for a user-defined consumer.
+
 For [checked vectors](language.md#checked-vectors), try `describe`
 on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of
 `v`, use `explain` on a `slice-at` read or store. The root has

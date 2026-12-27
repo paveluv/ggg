@@ -1,9 +1,10 @@
 # M6E. Existential records and ownership
 
-**Design proposal, following M6D.** This replaces the stream-specific
-plan in section 6E of the Schwa review. Only the [ABI probe](m6e-model.schwa)
-uses today's language. Code marked *proposed* below needs compiler
-support. The [WAT target](m6e-target.wat) runs today.
+**M6E1 implemented.** The [checked example](../examples/linear.schwa)
+uses linear handles, owned records and explicit scoped cleanup.
+Existential records, owned fields and dynamic destruction remain
+proposals. This document supersedes the stream-specific plan in
+section 6E of the Schwa review.
 
 **Hide the type of the record whose address we already have.** Schwa
 already lays out `(sub stream)` with the entire `stream` prefix at
@@ -11,11 +12,170 @@ offset zero. A pointer to the allocation, a pointer to its prefix and
 the callback's receiver all have the same bits. A field containing
 another pointer to the object would encode the same information twice.
 
-## Surface
+## M6E1. Linear values and explicit cleanup
+
+A linear value carries one obligation. Every path that completes
+must transfer it to a new owner, return it, or consume it. A plain
+`let` has no implicit destructor. A borrow permits access without
+transferring that obligation. A cleanup scope transfers it at the
+binding, before anything else in the scope can run.
+
+### Two kinds of obligation
+
+```scheme
+(module (examples linear) (checked))
+
+(handle voucher i32 (linear))
+(layout account [balance i32])
+
+(func (redeem! [a (mut (@ account))] [v voucher])
+  (let ([credit (unwrap voucher v)])
+    (set! (account.balance a) (+ (account.balance a) credit))))
+
+(func (deposit [balance i32] [amount i32]) -> i32
+  (with-owned ([a (new-owned account [balance balance])])
+    (let ([v (wrap voucher amount)])
+      (redeem! a v))
+    (account.balance a)))
+
+(expose "deposit" deposit)
+```
+
+[Run this example](../examples/linear.schwa). `deposit(39, 3)` returns
+42. The account occupies one heap allocation. The voucher travels in
+one integer. Nothing is allocated to track its existence.
+
+- `(own T)` is a completely initialized, nonzero address. An internal
+  function can take or return it. Pass a named owner to `(@ T)` for
+  reading or `(mut (@ T))` for exclusive access. The compiler checks
+  the exact layout and the remaining arguments under those loans.
+  The owner becomes available again after the call.
+- `(handle ticket i32 (linear))` makes `ticket` itself linear. In the
+  defining module `wrap` issues one ticket and `unwrap` consumes it.
+  Both erase. A plain handle stays copyable. The issuer is trusted
+  to choose payloads. Two issuances of the same integer create two
+  obligations. The language cannot establish the uniqueness or
+  external validity of that integer.
+- Ordinary direct parameters and results, lexical bindings, `begin`
+  and `if` can transfer ownership. The source binding becomes spent.
+  Ownership cannot be hidden in a constant, field, buffer, type
+  alias, exception payload, callback signature, host ABI or export.
+  Keep resources out of `return_call` signatures in this gate.
+
+For a protocol with several possible outcomes, keep the decision
+visible. Both branches below consume the same ticket. Removing
+either action is an error, even if the condition is constant.
+
+```scheme
+(handle ticket i32 (linear))
+
+(func (commit [t ticket]) -> i32 (+ (unwrap ticket t) 1))
+(func (cancel [t ticket]) -> i32 (- 0 (unwrap ticket t)))
+
+(func (decide [n i32] [ok i32]) -> i32
+  (let ([t (wrap ticket n)])
+    (if ok (commit t) (cancel t))))
+```
+
+### One cleanup construct
+
+```scheme
+(func (finish! [t ticket]) (drop (unwrap ticket t)))
+
+(func (example [n i32]) -> i32
+  (with-cleanup ([a (new-owned account [balance n]) free!]
+                 [t (wrap ticket n) finish!])
+    (account.balance a)))
+```
+
+Each binding names the acquisition and the consuming action.
+`with-cleanup` accepts any supported linear type. A user action is
+a direct checked procedure taking exactly that type by ownership
+and returning nothing. M6D follows its calls, rejects `throw` and
+`host` effects, checks ambient loans and attributes the remaining
+effects to the caller. A replacement must preserve those conditions
+through all callers. A custom procedure on an owner must discharge
+the owner itself. There is no second automatic free.
+
+`free!` is the built-in consuming operation on `(own T)`. It also
+works as an ordinary expression, `(free! a)`. The checked compiler
+chooses the private release helper, supplies the pointer and the
+exact static size of `T` and records `write release`. Source cannot
+choose an allocator, pass a byte count or manufacture the pointer.
+`with-owned` is entirely a [prelude macro](../meta/prelude.schwa).
+
+```scheme
+(macro (with-owned ([name init] ...) body ...)
+  (with-cleanup ([name init free!] ...) body ...))
+```
+
+Inside a scope, records are exclusively borrowed. A registered
+ticket is an opaque scope guard until cleanup. The body cannot
+consume, return or reassign either binding. Returning a separate
+linear value is fine. There is no general handle borrowing API yet.
+
+### Control and effects
+
+1. Evaluate acquisitions once, left to right. Register each
+   successful result before starting the next expression. A failed
+   second acquisition unwinds the first. No cleanup is installed for
+   an acquisition that never returned.
+2. Evaluate the outgoing value first. Run every crossed cleanup in
+   reverse order on fallthrough, return, jump or Schwa exception.
+   Use the existing frame exit machinery. Guard a body that can
+   throw or call user code, since an edit can change a callee.
+   A simple body needs no handler. Cleanup emits direct calls with
+   no runtime stack of actions, registration flags or second pointer.
+3. Check both `if` arms from the same binding state. Compare only
+   continuing paths at the join, including the implicit empty else.
+   In the pilot, loops, blocks, handlers, short-circuit forms and
+   matches preserve incoming manual obligations. Consume values
+   created inside before crossing their boundary.
+4. No unprotected obligation may be stranded by an exit. This
+   includes the interval between evaluating a consuming argument
+   and actually entering its callee, and the interval between
+   allocation and completion of every field. For example,
+   `(use p (risk n))` fails if `use` consumes `p` and `risk` might
+   throw. Compute the risky operand before acquiring `p`, or use a
+   scope and change the callee to borrow. M6D conservatively counts
+   locally caught throws. `S6005` reports invalid linear use.
+5. Wasm traps and divergence have no cleanup guarantee. Discard a
+   trapped instance unless its embedding provides reviewed recovery.
+   The checked REPL can reset both private stores after the entire
+   stack unwinds because their addresses cannot escape. It does
+   not replay protocol actions or undo earlier writes.
+
+### Storage and measured cost
+
+The [private heap](../meta/checked-runtime.schwa) is independent of
+the frame arena. It uses a 64 KiB unshared buffer with eight-byte
+alignment, first fit and adjacent free block coalescing. Free blocks
+store their links in the unused space. Live allocations have no
+headers. Out of space or no contiguous fit traps. Allocation and
+release can scan the free list. The representation guarantee says
+nothing about a different allocator's speed.
+
+Start with positive-size unsealed records with numeric or ordinary
+nominal fields. Use the M5 row plan and fill all fields exactly once,
+in source order. Never publish a partial object. `new-owned` records
+`alloc write`. Frame places cannot be promoted to owners. Heap
+records have no pointer fields, nested owners or hidden finalizers
+in M6E1.
+
+The [linear suite](../tests/linear.mjs) checks the complete 99-byte
+[ticket module](../tests/reference-linear.wat) and the 39-byte
+[heap caller](../tests/reference-owned.wat) against hand-written WAT.
+The latter fixes the allocator ABI with stubs and compares the caller
+only. The prelude and explicit versions have identical bytes across
+multiple acquisitions, early exits and exceptions. The suite also
+logs user cleanup order. [Session tests](../tests/linear-session.mjs)
+exercise replacement, rollback and heap exhaustion.
+
+## M6E2. Existential surface
 
 *Proposed.* A minimal stream with two operations and an optional
 owned lower layer. This example omits the network queues and other
-state. The [probe](#representation-and-cost) uses the full network
+state. The [probe](#m6e4-representation-and-cost) uses the full network
 prefix to measure the existing ABI.
 
 ```scheme
@@ -50,11 +210,10 @@ prefix to measure the existing ABI.
     (call (stream.turn p) p)))
 
 (func (run) -> i32
-  (let ([s (make-counter 40)]
-        [a (stream-turn! s)]
-        [b (stream-turn! s)])
-    (free! s)
-    (+ a b)))
+  (with-owned ([s (make-counter 40)])
+    (let ([a (stream-turn! s)]
+          [b (stream-turn! s)])
+      (+ a b))))
 ```
 
 `run` returns 83. The same allocation holds the value 40, then 41,
@@ -157,7 +316,7 @@ the hidden type only behind borrows in callback signatures. Arbitrary
 by-value fields of unknown size and first-class type objects are
 outside this proposal. Ordinary layouts keep their existing rules.
 
-## Ownership and destruction
+## M6E3. Composing owners and destroying packages
 
 Four operations have distinct permissions.
 
@@ -168,10 +327,9 @@ Four operations have distinct permissions.
 | `unpack (p s)` | Borrow | Body result | Body only |
 | `free! s` | Owner | No value | Cleanup and release |
 
-Ownership is affine. A move invalidates its source and any attempted
-second consumption fails. Unused owners can leak. Leak freedom and
-automatic cleanup on every exit are separate design decisions.
-`(own? T)` uses the existing zero representation of `none`. A live
+The same linear obligation passes through a pack into the package.
+The owner of a parent is responsible for every owned child.
+The proposed `(own? T)` uses the existing zero representation of `none`. A live
 owner is a single nonzero Wasm32 address. A frame allocation or
 borrowed pointer can never be promoted into an owner.
 
@@ -184,7 +342,7 @@ borrowed pointer can never be promoted into an owner.
   import or allocator is silently trusted by enabling `(exists S)`.
 - Use the M5 initialization plan. Evaluate explicit fields once in
   source order, check them against the complete layout and prevent
-  observation of a partially built value. The first pilot accepts an
+  observation of a partially built value. M6E3 will accept an
   owner field only from `none` or a distinct, available owner local.
   Require a nonthrowing construction path for ownership transfers.
   Verify all moves before publishing anything. Check collisions
@@ -201,7 +359,7 @@ borrowed pointer can never be promoted into an owner.
   allocation. Its owner may itself have an owned lower layer.
   Only fresh parents can acquire children and each child moves
   once. This yields an acyclic forest without a runtime cycle
-  check. The pilot forbids replacing an owned field. Accessing
+  check. M6E3 will forbid replacing an owned field. Accessing
   a child through a borrow lends access for at most the parent's
   loan. A parent cannot move or be freed with a live child loan.
 - Track availability by M1 binding identity. Renaming an owner
@@ -253,7 +411,7 @@ lower-layer aliases and changes the stack on redirects. Defer that
 port. M6D currently excludes host calls under loans. A real TCP
 callback needs a reviewed solution to that boundary.
 
-## Representation and cost
+## M6E4. Representation and cost
 
 One pointer `p` designates the start of the complete record. Each
 column below is an offset from that same pointer. On Wasm32 the
@@ -378,10 +536,10 @@ meet that target on actual existential records.
 
 ## Implementation gates
 
-1. **Owners and construction.** Implement a scoped owned heap pilot,
-   consuming parameters and results, partial-initialization exclusion,
-   borrow checking and moves. Test aliases, branches, loops, exceptions,
-   failed construction, duplicate arguments and invalid allocator use.
+1. **Linear resources and construction.** Implemented for the
+   checked CPU subset. Keep the [ownership tests](../tests/linear.mjs),
+   [session tests](../tests/linear-session.mjs) and
+   [compiler cost report](../SCHWA-CHANGES.md) as the baseline.
 2. **Existential records.** Add the binder, sealed nominal slots,
    `pack`, `unpack` and typed `call`. Test streams and predicates.
    Reject unrelated receivers, swapped slots, false effect bounds,

@@ -64,7 +64,8 @@ Use `(checked)` first, optionally followed by
 Exposed functions take scalar parameters and return a scalar or
 no value. Internal functions can also pass and return
 [sealed records](#sealed-sums),
-[handles and callbacks](#handles-and-checked-callbacks). They can
+[handles and callbacks](#handles-and-checked-callbacks) and
+[linear values](#linear-values-and-cleanup). They can
 borrow slices as parameters and allocate [temporary storage](#frame-regions)
 including [checked vectors](#checked-vectors). The scalar types are
 `i32`, `i64`, `f32` and `f64`. Use local calls, numeric expressions,
@@ -93,12 +94,12 @@ Checked modules also accept [static records](#static-rows-and-field-offsets).
 The host must leave record bytes untouched between calls, including
 private tags, handles and callback indices. The exported Wasm memory
 gives a host the power to break this contract. Leave the private
-frame arena alone. A Wasm trap bypasses cleanup. Discard the instance
+frame arena and heap alone. A Wasm trap bypasses cleanup. Discard the instance
 after a trap unless the embedding has a reviewed recovery procedure.
-The checked REPL resets its frame mark after unwinding to the host.
-It preserves earlier writes to declared buffers. It can reuse the
-arena because no address escapes and each allocation initializes its
-contents before exposing them.
+After the entire stack unwinds, the checked REPL resets the private
+frame and heap. No address escapes and each new allocation initializes
+its contents. This preserves earlier writes to declared buffers.
+It cannot replay a skipped user cleanup.
 
 ### Subviews and indexed reads
 
@@ -403,6 +404,94 @@ prefix to a new allocation. **Old allocations still consume space**
 until frame exit. All vectors, records and temporary slices share the
 same 64 KiB. Reserve in advance when space is tight.
 
+### Linear values and cleanup
+
+A linear binding owes exactly one transfer or consumption on each
+completing path. Moving a value spends the old binding. A plain `let`
+never inserts cleanup. `S6005` reports a missing or repeated use, a
+disagreement between branches, or an invalid transfer.
+
+```scheme
+(module (examples linear) (checked))
+
+(handle voucher i32 (linear))
+(layout account [balance i32])
+
+(func (redeem! [a (mut (@ account))] [v voucher])
+  (let ([credit (unwrap voucher v)])
+    (set! (account.balance a) (+ (account.balance a) credit))))
+
+(func (deposit [balance i32] [amount i32]) -> i32
+  (with-owned ([a (new-owned account [balance balance])])
+    (let ([v (wrap voucher amount)])
+      (redeem! a v))
+    (account.balance a)))
+
+(expose "deposit" deposit)
+```
+
+In [this module](../examples/linear.schwa), `deposit(39, 3)` returns
+42. The account is borrowed for mutation. Passing the voucher consumes
+the caller's binding. Only the issuer can `wrap` a fresh voucher or
+`unwrap` it to end the obligation. The compiler checks each issuance.
+The issuer decides which integers to issue. The voucher is one `i32`
+and needs no heap. Use an ordinary handle when copies are legitimate.
+
+- `(new-owned T [field value] ...)` creates an `(own T)`. Use a
+  nonempty, unsealed record with fixed numeric or ordinary nominal
+  fields. Supply every field once. Initialization runs in source
+  order. The record becomes available only after the last store.
+  The private 64 KiB heap rounds up to eight bytes. A failed
+  allocation traps.
+- `[p (own T)]` consumes the caller's owner. `[p (@ T)]` borrows a
+  named record for reading. `[p (mut (@ T))]` borrows exclusively.
+  Loans extend from argument evaluation through the call. A direct
+  internal function can return an owner or a linear handle. Keep them
+  out of fields, aliases, callbacks, tail calls and public interfaces.
+- Return an owner, pass it on or use `(free! p)`. The compiler supplies
+  the original size. Heap addresses have no per-object header. A
+  frame record cannot be freed this way. To use an owner locally and
+  release it on every exit, choose `with-owned`. Its [prelude
+  macro](../meta/prelude.schwa) supplies `free!` to `with-cleanup`.
+
+A general cleanup can settle a protocol obligation. This example
+writes an acknowledgement when the body exits.
+
+```scheme
+(handle ticket i32 (linear))
+(buffer last i32 1)
+
+(func (ack! [t ticket])
+  (let ([xs (mut (slice i32)) last])
+    (set! (^ (slice-at xs 0)) (unwrap ticket t))))
+
+(func (serve [n i32]) -> i32
+  (with-cleanup ([t (wrap ticket n) ack!])
+    (+ n 1)))
+```
+
+- Write `(with-cleanup ([name init dispose] ...) body ...)`.
+  The named checked procedure must take exactly that linear value by
+  ownership and return nothing. It cannot throw or call the host,
+  even indirectly. Its effects count in the caller. A custom action
+  receives the entire obligation. There is no additional free.
+- Acquire left to right. After each success the scope owns that
+  value. The body may borrow a record. A registered handle is opaque
+  until cleanup. No registered value can move or escape.
+- Evaluate the outgoing value, then call the crossed cleanups in
+  reverse order on fallthrough, return, jumps and Schwa exceptions.
+  This includes failure of a later initializer. Traps bypass cleanup.
+  `no-checks` excludes allocation, release and cleanup calls.
+- Both continuing `if` arms must agree on the remaining obligations.
+  Loops, blocks, handlers, short-circuit expressions and matches
+  preserve the incoming manual obligations. Settle any local ones
+  before crossing their boundary.
+- A live manual value cannot cross a possibly throwing or host call.
+  This also applies to a consuming argument while later arguments
+  are evaluated and to partially filled heap records. Use a cleanup
+  scope for risky work or do it before acquisition. Keep a manual
+  binding for a choice such as commit or cancel.
+
 ### Checked effects and audio profiles
 
 Place `(profile render audio)` after `(checked)` to constrain `render`
@@ -467,9 +556,10 @@ the function allows more.
 - `resize`, `reset`, `release` and `escape` cover any owner. Scope a
   bound to a vector parameter with `(resize name)` and likewise for
   the other three. The compiler follows aliases and substitutes the
-  actual argument at each call. Checked code has no operation to
-  release an owner early or let one escape. A bound grants no such
-  permission.
+  actual argument at each call. Vectors stay in their frame.
+  `new-owned` requires `alloc write` and `free!` requires
+  `release write`. Use the unqualified `release` for heap owners.
+  Cleanup procedures contribute their own inferred effects.
 
 For example, a direct internal function may take a scoped, exclusive
 `(mut (vec i32))` parameter. It receives the private header address

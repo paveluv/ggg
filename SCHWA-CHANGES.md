@@ -8,12 +8,171 @@ read-only slices and guard assertions (M4), followed by fixed static
 rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
-the M6 review changes (M6R) and effects (M6D). See the
+the M6 review changes (M6R), effects (M6D), linear resources
+and explicit cleanup (M6E1). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
-[M6E. Existential records and ownership](schwa-review/M6E.md) is a
-proposal with a runnable dispatch comparison.
+## M6E1. Linear resources and explicit cleanup
+
+Commit `4dbaace` implements the
+[M6E1 rules](schwa-review/M6E.md#m6e1-linear-values-and-explicit-cleanup)
+in both [Schwa](schwa/checked.schwa) and [Chez](meta/checked.ss).
+The baseline is `2371d56`, with the M6D compiler. Existential
+records, dynamic destruction and dispatch lowering remain open.
+
+### Decisions
+
+- Require exactly one transfer or consumption on each completing
+  path. A plain binding cannot silently discard a linear value.
+  See the [example](examples/linear.schwa) and
+  [language guide](schwa-manual/language.md#linear-values-and-cleanup).
+  A linear handle uses one integer, a heap owner one address.
+  Track each obligation at compile time. The issuer is responsible
+  for the meaning and uniqueness of the payload.
+- Keep one compiler form, `with-cleanup`. A checked unary consumer
+  receives the value on exit. Validate the procedure and its
+  effects, even after edits. The [prelude](meta/prelude.schwa)
+  implements `with-owned` by supplying `free!`. Cleanup proceeds
+  in reverse acquisition order. Traps bypass cleanup.
+- The [heap](meta/checked-runtime.schwa) has 64 KiB independent of
+  frame storage. Free blocks store their links. Live records have
+  no header. The compiler passes their original size on release.
+  Blocks round up to eight bytes. A failed allocation traps.
+  Neither first fit nor coalescing promises constant time.
+- Require both continuing branches to agree. Keep manual owners
+  stable across loops, blocks, matches and handlers. Reject a
+  possibly throwing operation with a live manual obligation, a
+  pending argument transfer or a partially initialized record.
+  Scoped records support reborrowing. A registered linear handle
+  stays opaque until its consumer runs. No host calls in cleanup.
+  `S6005` covers invalid linear uses. Keep vector and slice loan
+  diagnostics separate.
+
+### Generated code and verification
+
+- The entire [ticket module](tests/reference-linear.wat) matches
+  hand-written WAT, 99 bytes. Removing `(linear)` on the M6D
+  input produced those same bytes. The [heap caller](tests/reference-owned.wat)
+  matches all 39 bytes with the same allocator ABI. The WAT stubs
+  stand in for the allocator. Direct constructor bindings reuse the
+  initializer's pointer local. Both cleanup spellings produce the
+  same module, including jumps and exception paths.
+- [Linear tests](tests/linear.mjs) reject 87 programs in both
+  compilers, including discarded values, moves through aliases,
+  competing arguments, wrong disposers and missed exits. Tests
+  observe the order of user cleanup, failed later acquisitions
+  and transfers of independent results. A deterministic placement
+  model compared 100,000 heap operations, checking live payloads
+  before release and full recovery on 100 cycles. The private
+  helpers are exposed only by a [test fixture](tests/fixtures/owned-heap.schwa).
+- Ran `tests/compile.sh` in sections. Both compilers agreed on 37
+  fixtures and 50 common programs, with 13 Schwa-only programs.
+  Chez, two self-builds and the high-memory build agreed byte for
+  byte. All 154 units passed normally and with checks. All 400
+  meta checks passed. Diagnostics matched for 639 programs and
+  70 headers. The instrumented compiler matched 98 programs and
+  709 answers. All 240 malformed inputs completed, 222 refused.
+  [Five session scenarios](tests/linear-session.mjs) passed on both
+  compilers, also with forced sweeping. The language card ran
+  141 examples and 366 numeric instructions.
+- Both compilers produced identical bytes for the new manual
+  examples. All 118 fixed M6D CPU outputs and 54 shader builds
+  retained their bytes. On updated inputs console grew 6,995 bytes,
+  desktop core 6,540 and units 1,265. Tailwind replay covered
+  11 games and 6,178 shots. All 75 SPIR-V shaders passed `spirv-val`.
+  The [ordinary dispatch probe](schwa-review/check-m6e.mjs) still
+  has two 18-byte bodies against the 12-byte targets for M6E4.
+  The full `./build test`, Tint, Apple's Metal compiler and held-out
+  agent repair trials were not run.
+
+### Compiler cost
+
+| Measure | M6D | M6E1 | Change |
+|---|---:|---:|---:|
+| Compiler bytes | 378,193 | 384,685 | +1.72% |
+| REPL bytes | 327,943 | 334,503 | +2.00% |
+| Tool backend bytes | 389,194 | 395,948 | +1.74% |
+| Self-build requests | 1,275,477 | 1,296,051 | +1.61% |
+| Requested bytes | 39,817,644 | 40,425,327 | +1.53% |
+| Peak arena bytes | 41,246,608 | 41,923,240 | +1.64% |
+
+Net `meta/` and `schwa/` growth was 981 lines (+1,119, −138).
+Static bytes rose from 142,768 to 143,184. On the fixed M6D input,
+the [arena probe](tools/compiler-arena.mjs) counted three additional
+requests, 38 more requested bytes and one extra 32,768-byte chunk.
+
+[Fresh processes](tools/compiler-growth.mjs) ran on CPU 3 of a
+Threadripper PRO 9965WX with Node 26.14.0. Both compilers built
+their own source trees and wrote output. Each run alternated
+61 pairs after three warmups, with warm files. Percentages use
+unrounded values. The first two runs overlapped heavy regression
+testing and returned −4.79% and +0.85% for the self-build median.
+The following two ran with less contention on separate cores.
+
+| Input | Run | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 3 | 148.92 → 150.55 | +1.09% | 153.35 → 156.08 |
+| Self | 4 | 148.31 → 150.22 | +1.29% | 150.84 → 152.83 |
+| Tailwind | 3 | 59.23 → 59.07 | −0.27% | 60.81 → 60.95 |
+| Tailwind | 4 | 59.46 → 59.72 | +0.44% | 61.50 → 61.44 |
+| Tiny | 3 | 22.48 → 22.64 | +0.72% | 24.42 → 23.82 |
+| Tiny | 4 | 22.11 → 22.39 | +1.27% | 23.55 → 24.52 |
+
+Nested and wide inline probes kept their bytes and changed −0.08%
+and +0.40% at the median over 31 pairs. The Chez bootstrap on CPU 5
+was more sensitive. A first run under load rose 11.05%. Two further
+31-pair runs gave 767.74 → 812.42 ms (+5.82%) and 737.14 → 784.79 ms
+(+6.46%), with p95s of 785.74 → 860.07 and 805.23 → 875.52 ms.
+
+On CPU 4, two runs each measured 1,001 paired batches of 50 edits
+after 100 warmup batches. Ordinary edits took 8.10 → 8.15 and
+7.93 → 7.98 microseconds per edit at the median. A checked frame
+edit took 7.59 → 7.84 and 7.53 → 7.69 microseconds.
+
+The in-process phase probe on CPU 1 used Node `--no-liftoff` and
+61 alternating pairs after five warmups. The instrumented builds
+had to reproduce the ordinary bytes. Median times in milliseconds
+include compiler work and file I/O. Phase medians need not add up.
+
+| Phase | Own sources, old → new | Fixed M6D source, old → new |
+|---|---:|---:|
+| Setup, files, definitions | 6.40 → 6.57 | 6.40 → 6.45 |
+| Read forms | 8.46 → 8.51 | 8.41 → 8.32 |
+| Link and trim | 9.63 → 9.84 | 9.30 → 9.27 |
+| Expand and type | 28.27 → 29.84 | 28.06 → 28.13 |
+| Encode | 5.57 → 5.47 | 5.04 → 4.74 |
+| Remaining checks | 2.52 → 2.60 | 2.47 → 2.45 |
+| Total | 60.90 → 62.82 | 60.23 → 59.48 |
+
+The compiler itself uses ordinary Schwa. On checked inputs the
+same probe measured these medians in microseconds over 101 pairs.
+The ticket uses a plain handle in M6D and a linear handle in M6E1.
+
+| Input | Checked body, old → new | Total, old → new |
+|---|---:|---:|
+| Prefix | 5.3 → 5.1 | 143.5 → 143.2 |
+| Slices | 6.8 → 7.7 | 158.4 → 158.9 |
+| Tone | 5.7 → 6.3 | 148.1 → 149.0 |
+| Ticket | 1.5 → 2.4 | 114.5 → 116.5 |
+
+**Size review.** Of 6,492 new bytes, 5,693 are code, 431 data,
+332 names, 26 function entries and 10 globals. The largest changes
+are `operation` (+812), `resource-type` (366), `choose` (346),
+`new-heap` (303) and `cleanup-scope` (303). Since M0 the compiler
+has grown from 345,180 to 384,685 bytes (+39,505 or 11.44%).
+This includes 31,346 code bytes, 4,979 data and 2,828 names.
+Two 61-pair self-builds against M0 rose 7.68% and 6.36% at the
+median, 6.74% and 6.59% at p95.
+
+**Decision.** Keep the new checks. The cumulative size increase
+crosses the 5% review threshold. Median self-build growth stays
+under 10% in both cumulative runs. The fixed-source results suggest
+that the larger compiler source accounts for much of the extra
+work. Both obligations share the checker, effect graph and exit
+lowering. No ownership metadata is emitted. Before adding
+more resource forms, profile the growing operation dispatcher and
+the cost of loading the Chez checker.
 
 ## M6D. Effects that follow calls
 
