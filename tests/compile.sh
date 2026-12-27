@@ -380,6 +380,8 @@ node tests/library-session.mjs
 node tests/point-wat.mjs
 node tests/point-library.mjs
 node tests/point-session.mjs
+node tests/drawing.mjs
+node tests/turntable.mjs
 node tests/linear.mjs
 node tests/linear-borrows.mjs
 node tests/linear-session.mjs

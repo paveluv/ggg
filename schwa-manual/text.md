@@ -72,6 +72,9 @@ character is a code of Unicode's, an i32.
     (hand)))                            ; turns about its own wrist
 ```
 
+- Use `with-transform` for the entire group. It saves the clip and
+  origin and restores both on [early exits](language.md#drawing-scopes).
+  It replaces the old `transform-push` and `transform-pop` calls.
 - All of gfx is drawn so: shapes, text, images, paints, clips. What is
   in a group is said in its own lengths. A gradient is made in the
   group that it paints in. What an app draws by its own shader

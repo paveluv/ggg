@@ -1,0 +1,14 @@
+(module (examples turntable) (checked)
+  (import (examples lib timeline)))
+
+(buffer movie i32 60)
+
+(func (turntable) -> i32
+  (animation movie 60 20 (camera frame time turns)
+    (viewpoint! camera turns)))
+
+(func (heading [frame i32]) -> i32
+  (sample movie frame))
+
+(expose "turntable" turntable)
+(expose "heading" heading)

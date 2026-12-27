@@ -9,8 +9,8 @@
           (schwa instrs) (schwa wasm) (schwa observe))
   (export effect-names declared read-effects verify-effects! claims
           owner-form? owner-type owner-param?
-          start-effects! effect! invocation invoke! cleanup! lend! supply! risk
-          table-entry! audit! audit-inline!
+          start-effects! effect! invocation invoke! cleanup! lend!
+          supply! risk global-effect! table-entry! audit! audit-inline!
           fx-alloc fx-frame fx-throw fx-read fx-write fx-resize fx-reset
           fx-release))
 
@@ -69,7 +69,7 @@
         [caller i32] [again (@? invocation)])
 (layout entry [kind i32] [target (@ def)] [next (@? entry)])
 (layout flow [seed (@? cause)] [out (@? invocation)] [table (@? entry)]
-        [risk i32] [mask i32] [copied (@? invocation)]
+        [risk i32] [mask i32] [globals (@? entry)] [copied (@? invocation)]
         [all (@? cause)] [in (@? invocation)] [waiting i32])
 
 (func (start-effects! [f (@ fn)])
@@ -134,11 +134,30 @@
 ;; A registered cleanup is an ordinary call for effect propagation.
 ;; Its target may never throw, even after a same-signature edit.
 ;; Reserve the bit above the effect names for the IR audit alone.
+(func (guard!)
+  (let ([g (current)])
+    (set! (flow.mask g) (bit-or (flow.mask g) (shl 1 fx-end)))))
+
 (func (cleanup! [d (@ def)] [x (@? form)]) -> (@ invocation)
-  (let ([g (current)] [e (edge! d x)])
-    (set! (flow.mask g) (bit-or (flow.mask g) (shl 1 fx-end)))
+  (let ([e (edge! d x)])
+    (guard!)
     (lend! e -2 0)
     e))
+
+;; Keep each permitted global and direction for the instruction audit.
+;; Like private fields these expose only read and write in a contract.
+(func (global-effect! [d (@ def)] [op i32])
+  (let ([l (sure (def.lib d))] [g (current)] [t (mem-new c-who entry)])
+    (unless (and (lib.checked l) (not (lib.module l))
+                 (not (gvar.module (sure-is gvar d))))
+      (oops "S4000: operation outside the checked subset"))
+    (unless (= op w-set!) (effect! fx-read -1 (if op op (def.atom d))))
+    (when op (effect! fx-write -1 op))
+    (when (= op w-with-saved) (guard!))
+    (set! (entry.kind t) op)
+    (set! (entry.target t) d)
+    (set! (entry.next t) (flow.globals g))
+    (set! (flow.globals g) t)))
 
 ;; Active lexical loans constrain ambient effects only. Explicit
 ;; parameters have already been borrowed, from left to right.
@@ -416,6 +435,11 @@
 (func (audit-inline! [copy (@ fn)])
   (let ([g (current)] [h (graph copy)])
     (set! (flow.mask g) (bit-or (flow.mask g) (flow.mask h)))
+    (while (flow.globals h)
+      (let ([t (sure (flow.globals h))])
+        (set! (flow.globals h) (entry.next t))
+        (set! (entry.next t) (flow.globals g))
+        (set! (flow.globals g) t)))
     (while (flow.out h)
       (let ([e (sure (flow.out h))])
         (set! (flow.out h) (invocation.next e))
@@ -448,6 +472,16 @@
     (when (= (invocation.target e) d) (return 1)))
   0)
 
+(func (allowed-global? [g (@ flow)] [d (@ def)] [op i32]) -> i32
+  (when (= (def.lib d) c-runtime)
+    (return (bit-and (flow.mask g) (shl 1 fx-frame))))
+  (while-some (t (flow.globals g) (entry.next t))
+    (when (and (= (entry.target t) d)
+               (or (= (entry.kind t) w-with-saved)
+                   (= (entry.kind t) (if (= op op-global.set) w-set! 0))))
+      (return 1)))
+  0)
+
 (func (audit! [code (@? instr)])
   (let ([g (current)] [bits (flow.mask g)])
     (while-some (i code (instr.next i))
@@ -465,8 +499,7 @@
                               (bit-or (shl 1 fx-frame)
                                       (shl 1 fx-release) (shl 1 fx-end)))))]
                   [(one-of op op-global.get op-global.set)
-                   (and (= (def.lib ((@ def) (i32 (instr.a i)))) c-runtime)
-                        (bit-and bits (shl 1 fx-frame)))]
+                   (allowed-global? g ((@ def) (i32 (instr.a i))) op)]
                   [(= (instr-shape op) shape-memarg)
                    (and (<= op op-i64.store32)
                         (bit-and bits (shl 1 (if (< op op-i32.store)

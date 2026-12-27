@@ -25,6 +25,7 @@
    ;; the screen, and the clip
    gfx-scale gfx-ox gfx-oy dev-x dev-y dev clip-bits
    scale-is! origin-is! clip-is! clip-none!
+   with-drawing-state with-saved-clip with-translation
    ;; the shader, and what a library makes it draw more by
    rec-shader rec-corner rec-pixel plain-corner plain-pixel
    atlas-across on-screen gpu-recs
@@ -162,6 +163,19 @@
 (var clip-bits i32 0)
 
 (func inline (clip-is! [bits i32]) (set! clip-bits bits))
+
+;; Restore a group's clip and origin on every exit. Its records and
+;; extras stay in the frame for the GPU.
+(macro (with-drawing-state body ...)
+  (with-saved (clip-bits gfx-ox gfx-oy) body ...))
+
+(macro (with-saved-clip body ...)
+  (with-saved (clip-bits) body ...))
+
+(macro (with-translation (x y) body ...)
+  (with-saved (gfx-ox gfx-oy)
+    (origin-is! (dev-x x) (dev-y y))
+    body ...))
 
 ;; What is drawn is kept within nothing: a clip bigger than any screen.
 (const clip-far 1.0e9)

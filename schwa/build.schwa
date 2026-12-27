@@ -3401,9 +3401,10 @@
                           ", which it neither defines nor imports"
                           (meant name wants-any none))))
     (when (lib.checked l)
-      (unless (and (or (is? fn d) (is? layout-def d))
+      (unless (and (or (and (is? fn d) (checked-public? (sure-is fn d) 0))
+                       (is? layout-def d) (is? macro-def d))
                    (lib.checked (sure (def.lib (sure d)))))
-        (fail-at c-path line "S4000: export a checked function or layout")))
+        (fail-at c-path line "S4000: private checked definition")))
     (map-put! (lib.exports l) (form-atom name) (i32 d))
     (when (lib.checked l) (return))
     (when (one-of (def.kind (sure d)) def-layout def-struct)

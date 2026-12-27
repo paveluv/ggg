@@ -44,7 +44,7 @@
   ;; function's body, and it is a kind of reference too, (ref any)
   let if set! inc! dec! begin size-of offset-of
   block loop br br_if br_table break continue case return drop type-is?
-  unroll for-step for-turn frame-scope
+  unroll for-step for-turn frame-scope with-saved
   static-if static-case static-br_if
   function select place-of static-assert values throw try rethrow
   try_table throw_ref

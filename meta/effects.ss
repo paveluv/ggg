@@ -47,7 +47,7 @@
 ;; Definition-local facts persist alongside the definition. Replacing
 ;; one, then rejecting the edit, needs no change to the old graph.
 (define-record-type effects
-  (fields (mutable direct) (mutable calls) (mutable entries)))
+  (fields (mutable direct) (mutable calls) (mutable entries) (mutable globals)))
 (define *effect-sources* (make-weak-eq-hashtable))
 (define *scanning* #f)
 (define *effect-defaults* '())
@@ -89,7 +89,7 @@
                     form))
        (when limit (hashtable-set! *effect-limits* (lookup name) limit)))]
     [(data const)
-     (fluid-let ([*scanning* (make-effects '() '() '())])
+     (fluid-let ([*scanning* (make-effects '() '() '() '())])
        (definer form)
        (when (pair? (effects-entries *scanning*))
          (hashtable-set! *effect-sources* (lookup (cadr form)) *scanning*)))]
@@ -106,6 +106,20 @@
     (let ([key (cons kind owner)] [xs (effects-direct *scanning*)])
       (unless (assoc key xs)
         (effects-direct-set! *scanning* (cons (list key op) xs))))))
+
+;; The public effect remains read or write. Retain the exact global
+;; for the instruction audit, including inline and macro expansions.
+(define (global-effect! g op)
+  (let ([lib (gvar-lib g)])
+    (unless (and lib (lib-checked? lib) (not (lib-module? lib))
+                 (not (gvar-import g)))
+      (schwa-error "S4000: operation outside the checked subset")))
+  (unless (eq? op 'set!)
+    (effect! 'read #f (if (eq? op 'read) (gvar-name g) op)))
+  (unless (eq? op 'read) (effect! 'write #f op))
+  (when *scanning*
+    (effects-globals-set! *scanning*
+      (cons (cons op g) (effects-globals *scanning*)))))
 
 (define-record-type effect-call (fields target mapping loans))
 
@@ -307,7 +321,7 @@
 ;; still has just the call edge against the published contract.
 (define (inline-body f)
   (if (checked-fn? f)
-      (let* ([s (make-effects '() '() '())]
+      (let* ([s (make-effects '() '() '() '())]
              [forms (fluid-let ([*cur-fn* f] [*scanning* s])
                       (checked-body (fn-body f) (fn-params f)))])
         (when *scanning* (set! *inline-evidence* (cons s *inline-evidence*)))
@@ -315,7 +329,7 @@
       (fn-body f)))
 
 (define (checked-expand! f)
-  (fluid-let ([*scanning* (make-effects '() '() '())]
+  (fluid-let ([*scanning* (make-effects '() '() '() '())]
               [*inline-evidence* '()])
     (expand-fn-of! f)
     (audit-effects! f)
@@ -328,6 +342,7 @@
   (define sources (cons *scanning* *inline-evidence*))
   (define kinds (map caar (apply append (map effects-direct sources))))
   (define calls (apply append (map effects-calls sources)))
+  (define globals (apply append (map effects-globals sources)))
   (define edges (map effect-call-target calls))
   (define (admits? kind) (memq kind kinds))
   (define (called? g)
@@ -347,12 +362,19 @@
       [(call_indirect return_call_indirect)
        (and (eq? (cadr w) fn-table) (exists sigdef? edges))]
       [(global.get global.set)
-       (and (admits? 'frame) (eq? (gvar-lib (cadr w)) runtime))]
+       (or (and (admits? 'frame) (eq? (gvar-lib (cadr w)) runtime))
+           (exists (lambda (p)
+                     (and (eq? (cdr p) (cadr w))
+                          (or (eq? (car p) 'with-saved)
+                              (eq? (car p) (if (eq? op 'global.get)
+                                               'read 'set!)))))
+                   globals))]
       [(throw) (admits? 'throw)]
       [(throw_ref)
        (or (admits? 'throw)
            (and (pair? edges)
                 (or (admits? 'frame) (admits? 'release)
+                    (assq 'with-saved globals)
                     (exists (lambda (e)
                               (member '(#f . cleanup) (effect-call-loans e)))
                             calls))))]

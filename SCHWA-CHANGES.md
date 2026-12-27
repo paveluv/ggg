@@ -11,9 +11,118 @@ nominal handles and checked callbacks (M5C), scoped slice parameters
 the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
-of linear handles and checked opaque records. See the
+of linear handles, checked opaque records and drawing scopes. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Drawing scope
+
+The [checked client](examples/drawing.schwa) and both compilers
+reproduce the [independent WAT](tests/reference-drawing.wat) byte for
+byte. The renderer is a separate zero-argument entry reading a clip
+word and two coordinates. The caller installs a world for that call
+and restores the incoming one. The 168-byte module has an 11-byte
+renderer and a 44-byte caller. Three local snapshots suffice. The
+result stays on the operand stack during restoration. The nonthrowing
+path adds no handler, heap storage, descriptor, runtime flag or call.
+
+### Design and evidence
+
+- The [first experiment](tests/drawing.mjs) keeps one saved clip word
+  in a private linear handle. Two nested `with-cleanup` scopes restore
+  on early return. The module is 178 bytes including the private
+  acquisition and disposal functions. It has a different contract
+  from the three-field reference. Both compilers reject a double
+  consumption and an attempt to close the outer scope first.
+- For three fields, [with-saved](schwa-manual/language.md#drawing-scopes)
+  expresses a linear record with a fixed operation on exit. The library
+  names only its own mutable numeric globals. A client cannot name the
+  record or its inverse. Direct restoration cannot throw. This avoids
+  a general first-class product and a new calling convention.
+- Both compilers check exported macro expansions in the caller. The
+  instruction audit tracks the exact global and read/write direction
+  even through inlining. The contract exposes `read` and `write`.
+  A potentially throwing body keeps the existing exception path.
+  Traps bypass cleanup under the checked host contract. Both session
+  engines reject an incompatible effect edit without replacing the old
+  function. The self-hosted session also rechecks macro edits.
+- [Transform](ggg/transform.schwa) now exposes only `with-transform`.
+  Clip and translation scopes also restore on crossed exits. The
+  [unit tests](tests/units.schwa) exercise real record state, argument
+  order, a branch across three kinds of scopes and a nested return.
+  The low-level clip pair still serves split UI calls. Ordinary code
+  retains handlers. Tailwind grew 63,458 → 63,550 bytes (+92).
+
+### Turntable
+
+The [CPU client](examples/turntable.schwa) uses Studio's 60 frames at
+20 fps. The [timeline](examples/lib/timeline.schwa) lends a fresh
+camera per frame and publishes the heading in whole degrees only on
+completion. The movie lives in the caller's buffer. Rendering a GIF
+or checking GPU and host behavior is outside this test.
+
+The [tests](tests/turntable.mjs) check every sample, skip the duplicate
+endpoint and interrupt frame 3 on 17,000 calls. A nonzero outer world
+returns intact. Completed frames are replaced, the interrupted frame
+and the rest of the previous movie survive. Returning the camera or
+its element fails in both compilers. The current `S4000` explains the
+scalar requirement but omits the lifetime of the camera.
+
+One agent received only the client and interface. All three edits
+worked with both compilers. It doubled the motion using time, returned
+the index before publishing frame 3 and changed the import to an
+alternate implementation. The alternate calls both helpers directly
+instead of inlining. This is a small interface exercise. It gives no
+comparative result about agent performance.
+
+### Cost against the pre-drawing build
+
+Baseline `b9c6a4c`. Compiler source under `schwa/` grew by 108 lines.
+Static data grew from 143,888 to 144,032 bytes.
+
+| Metric | Before | Drawing | Change |
+|---|---:|---:|---:|
+| Core bytes | 382,889 | 384,423 | +1,534 (+0.40%) |
+| REPL bytes | 333,038 | 334,569 | +1,531 (+0.46%) |
+| Tool backend bytes | 394,947 | 396,488 | +1,541 (+0.39%) |
+| Self-build requests | 1,241,325 | 1,244,689 | +3,364 |
+| Requested bytes | 39,259,983 | 39,364,120 | +104,137 |
+| Rounded bytes | 39,680,144 | 39,785,248 | +105,104 |
+| Peak arena bytes | 40,805,912 | 40,842,632 | +36,720 |
+
+On the same frozen compiler sources the [arena probe](tools/compiler-arena.mjs)
+recorded unchanged request count and peak, with 24 extra rounded
+bytes. Tailwind used 6,272 more rounded bytes, crossing one more
+32 KiB chunk to 8,267,848 bytes. The
+[mission probe](schwa-review/check-mission.mjs)
+kept the repeated-layout series at 517, 705, 809, 915, 1,020, 1,126
+and 1,338 bytes at depths 1, 4, 6, 8, 10, 12 and 16.
+
+[Fresh builds](tools/compiler-growth.mjs) used three warmup pairs and
+61 alternating pairs per CPU. [Fixed builds](schwa-review/cleanup-cost.mjs)
+used 101 pairs on the frozen compiler input with a cached Wasm module
+and fresh instances. Both emitted the previous 382,889 bytes. Node
+26.14.0 ran on a Threadripper PRO 9965WX. Other verification overlapped
+some runs. Small changes in these timings are within run variation.
+
+| Input | CPU | Median ms, before → after | Change | p95 ms, before → after |
+|---|---:|---:|---:|---:|
+| Self | 9 | 134.51 → 133.58 | −0.69% | 136.57 → 136.19 |
+| Self | 3 | 130.20 → 129.47 | −0.56% | 137.71 → 137.19 |
+| Fixed | 9 | 45.498 → 45.649 | +0.33% | 50.532 → 49.796 |
+| Fixed | 3 | 48.808 → 48.138 | −1.37% | 54.750 → 54.517 |
+| Tailwind | 9 | 57.98 → 57.99 | +0.02% | 59.83 → 59.86 |
+| Tailwind | 3 | 55.93 → 56.20 | +0.48% | 57.76 → 57.38 |
+| Tiny | 9 | 19.65 → 19.76 | +0.58% | 21.12 → 20.89 |
+| Tiny | 3 | 19.12 → 19.20 | +0.41% | 21.73 → 20.64 |
+
+Both self and fixed medians stayed within the growth review targets.
+The core remains 4,421 bytes below E2. Since M0, it grew 39,243 bytes
+(+11.37%). In a separate 61-pair run on CPU 9 against M0, median
+self-build fell 143.92 → 139.97 ms (−2.75%). Tailwind and tiny grew
+2.73% and 1.00% cumulatively. Retain the
+[scheduled inspection](schwa-review/ROADMAP.md#scheduled-compiler-cost-work)
+of temporary allocations and emitted handlers.
 
 ## Compiler cost before drawing
 

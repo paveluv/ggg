@@ -7,7 +7,7 @@
   (import (ggg base) (ggg heap) (ggg atoms) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
-  (export checked-name! checked-definition! checked-body
+  (export checked-public? checked-name! checked-definition! checked-body
           checked-expression checked-number inline-body
           check-public! slice-form resource-type local-owner bad-package scalar?
           owner-field? bad-owner plan-release!
@@ -140,11 +140,11 @@
              (form-id? (second x)) (= (form-atom (second x)) w-i32))
         (+ 1 mut) 0)))
 
-(func (public? [f (@ fn)]) -> i32
+(func (checked-public? [f (@ fn)] [host i32]) -> i32
   (for (i 0 (fn.params f))
     (let ([t (^ (+ ((@ i32) (fn.param-types f)) i))])
-      (when (or (at-type? t) (nominal? t)) (return 0))))
-  (not (or (at-type? (fn.result f)) (nominal? (fn.result f)))))
+      (when (or (and host (at-type? t)) (nominal? t)) (return 0))))
+  (not (or (and host (at-type? (fn.result f))) (nominal? (fn.result f)))))
 
 (func (refuse [form (@? form)] [line i32] [message (@ str)]) -> never
   (observing (see-rule "S4000") (see-rejected (i32 form)))
@@ -167,18 +167,20 @@
   (when (or (and (>= w w-checked) (<= w w-each-view))
             (and (>= w w-with-frame) (<= w w-effects))
             (and (>= w w-new-owned) (<= w w-@own?))
-            (one-of w w-call w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
+            (one-of w w-with-saved w-call w-^ w-if-some w-is?
+                    w-case-is w-wrap w-unwrap))
     (let ([id (sym w)])
       (refuse id line
               (join-text "S4000: reserved checked operation "
                          (form-name (sure c-forms) id))))))
 
 (func (checked-definition! [form (@? form)] [line i32])
-  ;; Libraries cannot reach client globals or reenter the host.
+  ;; A library may hide scalar state. Its macros are checked at use.
   (unless (or (lib.module (sure c-lib)) (headed? form w-func)
+              (headed? form w-macro) (headed? form w-var)
+              (and (headed? form w-handle) (= (form-length form) 4))
               (and (headed? form w-layout) (rest form) (after form)))
-    (refuse form line
-      "S4000: checked libraries define functions and scalar layouts only"))
+    (refuse form line "S4000: unsupported checked library definition"))
   (when (rest form)
     (let ([head (if (and (headed? form w-func) (= (second form) (sym w-inline))
                          (after form)) (third form) (second form))]
@@ -186,6 +188,13 @@
       (when (form-id? name) (checked-name! (form-atom name) line))))
   (case (form-atom (first form))
     [(w-macro w-handle) (return)]
+    [(w-var)
+     (when (and (not (lib.module (sure c-lib))) (= (form-length form) 4)
+                (scalar? (third form))
+                (or (= (form-kind (third (rest form))) kind-int)
+                    (and (one-of (form-atom (third form)) w-f32 w-f64)
+                         (= (form-kind (third (rest form))) kind-float))))
+       (return))]
     [(w-alias)
      (when (and (= (form-length form) 3) (simple-type? (third form)))
        (return))]
@@ -283,7 +292,7 @@
      (when (and (= (form-length form) 3) (form-id? (third form)))
        (let ([d (lib-ref c-lib (form-atom (third form)))])
          (when (and (is? fn d) (= (def.lib (sure d)) c-lib)
-                    (public? (sure-is fn d)))
+                    (checked-public? (sure-is fn d) 1))
            (return))))])
   (refuse form line "S4000: definition outside the checked subset"))
 
@@ -1697,6 +1706,20 @@
          (set! ended 1)
          (values (pair head code) none))]
       [(w-offset-of w-function) (values x none)]
+      [(w-with-saved)
+       (unless (and args (second x) (form-list? (second x)) (after x))
+         (oops "S6002: expected (with-saved (global ...) body ...)"))
+       (let ([names (second x)])
+         (while names
+           (let ([id (first names)]
+                 [d (if (form-id? id) (definition id) none)])
+             (unless (and (is? gvar d) (not (find vars id)))
+               (oops "S6002: save distinct, private numeric globals"))
+             (global-effect! (sure d) op))
+           (set! names (rest names))))
+       (let ([before (risk)] [(code p) (sequence (after x) vars)])
+         (values (pair (if (= before (risk)) (private "with-saved") head)
+                       (pair (second x) code)) p))]
       [(w-with-frame) (values (region x vars) none)]
       [(w-frame-zeroed) (values none (zeroed x vars))]
       [(w-new) (construct x vars 0)]
@@ -1770,6 +1793,12 @@
          (when-is (f field (definition (first (first args))))
            (return (values (store-field f x vars) none))))
        (let ([b (if args (find vars (first args)) none)])
+         (when (and (not b) (= op w-set!) (= (form-length x) 3)
+                    (form-id? (second x)))
+           (when-is (g gvar (definition (second x)))
+             (global-effect! g op)
+             (return (values (row head (second x) (scalar (third x) vars))
+                             none))))
          (when (and b (local.proof (sure b))
                     (evidence.resource (sure (local.proof (sure b)))))
            (linear-error x))
@@ -1868,6 +1897,9 @@
        (return (values x (local.proof b))))
      (let ([d (definition x)])
        (when (and (not d) (= (form-atom x) w-none))
+         (return (values x none)))
+       (when (is? gvar d)
+         (global-effect! (sure d) 0)
          (return (values x none)))
        (unless (and (is? konst d) (= (def.lib (sure d)) (base-lib)))
          (outside x))

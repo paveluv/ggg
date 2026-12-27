@@ -1,0 +1,21 @@
+(library (examples lib drawing) (checked)
+  (export with-world clip-word origin-x origin-y))
+
+(var clip i32 0)
+(var ox f32 0.0)
+(var oy f32 0.0)
+
+(func inline (clip-word) -> i32 (effects read) clip)
+(func inline (origin-x) -> f32 (effects read) ox)
+(func inline (origin-y) -> f32 (effects read) oy)
+
+;; Evaluate all three arguments in the incoming world.
+(func inline (enter! [bits i32] [x f32] [y f32]) (effects write)
+  (set! clip bits)
+  (set! ox x)
+  (set! oy y))
+
+(macro (with-world (bits x y) body ...)
+  (with-saved (clip ox oy)
+    (enter! bits x y)
+    body ...))

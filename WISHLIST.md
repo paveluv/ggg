@@ -483,6 +483,12 @@ worked out once, which would be the same bytes as the `cond`.
 
 ## Undone on every way out
 
+**Status on schwa/checked.**
+[Drawing scopes](schwa-manual/language.md#drawing-scopes)
+now restore state on supported early exits and exceptions. Use
+`with-frame` for temporary storage and `with-saved` for numeric
+globals. The following describes the original problem.
+
 What is set for a while and must be set back, the frame's top or a
 library's current arena, is set back by hand at each way out: after
 the body, before each `return`, and in a `catch_all` that throws on.

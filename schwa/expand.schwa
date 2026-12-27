@@ -5983,8 +5983,8 @@
     (set! (label.probe l) probing)
     l))
 
-;; A frame marker occupies the control stack at its lexical depth.
-;; Its key is a restore call, never an identifier a jump could name.
+;; A cleanup marker occupies the control stack at its lexical depth.
+;; Its key is a restore form, never an identifier a jump could name.
 ;; A transfer evaluates its operands first. The restores leave those
 ;; values on the Wasm stack, in place for the jump or tail call.
 (func (unwind! [stop (@? label)] [jump (@? instr)])
@@ -6036,6 +6036,42 @@
                   (form-id? (form-car (form-cdr v))))
              (and (= (form-length r) 2) (form-id? v))))))
 
+;; Only this lowering can name the snapshot. Its inverse is a row of
+;; assignments, so it cannot transfer control during another exit.
+(func (ex-saved [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
+  (let ([rest (form-cdr form)] [fs (sure c-forms)])
+    (unless (and rest (form-cdr rest) (form-car rest)
+                 (form-list? (form-car rest)))
+      (oops "S6002: expected (with-saved (global ...) body ...)"))
+    (let ([seen (map-of c-who i32)] [fields (form-car rest)]
+          [restore (form-cons fs (form-symbol fs w-begin) none 0)]
+          [end restore] [first (@? instr) none] [last (@? instr) none]
+          [scope vars])
+      (while fields
+        (let ([id (form-car fields)])
+          (unless (form-id? id) (oops "S6002: expected a global"))
+          (let ([(b d whose) (resolve id vars)])
+            (unless (and (is? gvar d) (gvar.mutable (sure-is gvar d))
+                         (= (def.lib (sure d)) whose)
+                         (one-of (gvar.type (sure-is gvar d))
+                                 t-i32 t-i64 t-f32 t-f64)
+                         (not (map-get seen (i32 d) 0)))
+              (oops "S6002: save distinct, private numeric globals"))
+            (map-put! seen (i32 d) 1))
+          (let ([v (form-ident fs (name-atom "saved") 0)]
+                [put (form-cons fs (form-symbol fs w-set!) (list2 id v 0) 0)]
+                [step (form-cons fs put none 0)])
+            (set! (values first last scope)
+                  (let-one (list2 v id 0) scope first last))
+            (form-set-cdr! end step)
+            (set! end step)))
+        (set! fields (form-cdr fields)))
+      (let ([n (protected-body (form-car form) restore (form-cdr rest)
+                               scope hint)]
+            [(a b) (row-join first last (node.first n) (node.last n))])
+        (when facts (leave-scope! vars))
+        (node-new (node.type n) a b)))))
+
 ;; Protect exceptional propagation with the same restore. Put all
 ;; body forms in a single begin so none can become a handler here.
 (func (ex-frame [form (@? form)] [vars (@? binding)] [hint i32]) -> (@ node)
@@ -6044,24 +6080,29 @@
                  (>= (form-length (form-car rest)) 2)
                  (valid-restore? (form-car rest)))
       (oops "S6002: use with-frame for frame cleanup"))
-    (let ([restore (form-car rest)] [l (label-new restore 0 0)]
-          [fs (sure c-forms)]
-          [tried (form-cons fs (form-symbol fs w-begin) (form-cdr rest) 0)]
-          [clause (list2 (form-symbol fs w-catch_all) restore 0)])
-      (set! (label.vars l) vars)
-      (set! labels l)
-      (let ([x (form-cons fs (form-car form) (list2 tried clause 0) 0)]
-            [id (form-car form)]
-            [n (if (and (= (form-kind id) kind-ident) (not (form-expn id))
-                        (lib.checked (sure (base-lib))))
-                   (ex-body (form-cdr rest) vars hint)
-                   (ex-try x vars hint))])
-        (set! labels (label.next l))
-        (when (= (node.type n) t-never) (return n))
-        (set! n (materialize n hint))
-        (let ([(a b) (stmt-row (ex restore vars 0) "frame-scope")]
-              [(first last) (row-join (node.first n) (node.last n) a b)])
-          (node-new (node.type n) first last))))))
+    (protected-body (form-car form) (form-car rest) (form-cdr rest)
+                    vars hint)))
+
+(func (protected-body [id (@? form)] [restore (@? form)] [body (@? form)]
+                      [vars (@? binding)] [hint i32]) -> (@ node)
+  (let ([l (label-new restore 0 0)])
+    (set! (label.vars l) vars)
+    (set! labels l)
+    (let ([n (if (and (= (form-kind id) kind-ident) (not (form-expn id))
+                      (lib.checked (sure (base-lib))))
+               (ex-body body vars hint)
+               (let ([fs (sure c-forms)]
+                     [tried (form-cons fs (form-symbol fs w-begin) body 0)]
+                     [clause (list2 (form-symbol fs w-catch_all) restore 0)]
+                     [x (form-cons fs (form-symbol fs w-frame-scope)
+                                   (list2 tried clause 0) 0)])
+                 (ex-try x vars hint)))])
+      (set! labels (label.next l))
+      (when (= (node.type n) t-never) (return n))
+      (set! n (materialize n hint))
+      (let ([(a b) (stmt-row (ex restore vars 0) "frame-scope")]
+            [(first last) (row-join (node.first n) (node.last n) a b)])
+        (node-new (node.type n) first last)))))
 
 ;; A block can be left from anywhere inside it, including from a
 ;; try_table. A jump back to a loop contributes no exit path.
@@ -9691,6 +9732,7 @@
         [(w-throw) (ex-throw form vars)]
         [(w-try) (ex-try form vars hint)]
         [(w-frame-scope) (ex-frame form vars hint)]
+        [(w-with-saved) (ex-saved form vars hint)]
         [(w-rethrow) (ex-rethrow)]
         [(w-check) (ex-check form vars hint)]
         [(w-table.get w-table.set w-table.size w-table.grow w-table.fill)

@@ -1230,6 +1230,16 @@
              (and (ident? head) (ident-expn head))
              *serial* (make-eq-hashtable) '() '()))
 
+;; A source macro always has a name. Only the compiler can generate
+;; these identifiers, even in an ordinary library with a macro named
+;; checked. Each binder receives an independent expansion identity.
+(define (private-in name lib)
+  (set! *serial* (+ *serial* 1))
+  (make-ident name (make-expn #f lib #f *serial* (make-eq-hashtable) '() '())))
+
+(define (compiler-private? id)
+  (and (ident? id) (ident-expn id) (not (expn-macro (ident-expn id)))))
+
 ;; Returns the identifier that a template's symbol is in a use of its
 ;; macro: one for each name, so that eq? tells whether two are the same.
 (define (expn-ident e name)
@@ -4661,6 +4671,42 @@
          (append (stmt-forms n 'frame-scope) (loop (cdr ls))))]
       [else (loop (cdr ls))])))
 
+;; Only a global's defining code may save it. In a macro that is
+;; the library of the identifier, even in a differently named import.
+;; Never fall back to the use site or through a shadowing local.
+(define (saved-global id vars)
+  (and (id? id) (not (assq id vars))
+       (let* ([lib (if (ident? id) (expn-lib (ident-expn id)) (base-lib))]
+              [g (lib-ref lib (id-name id))])
+         (and (gvar? g) (eq? (gvar-lib g) lib) (gvar-mutable? g)
+              (memq (gvar-type g) '(i32 i64 f32 f64)) g))))
+
+;; Evaluate the globals once in declaration order. Both the snapshots
+;; and the restore plan are private, so the body cannot alter either.
+(define (saved-state form vars)
+  (unless (and (pair? (cdr form)) (pair? (cddr form))
+               (list? (cadr form)) (pair? (cadr form)))
+    (schwa-error "S6002: expected (with-saved (global ...) body ...)"))
+  (let ([seen (make-eq-hashtable)] [home (base-lib)])
+    (let* ([bindings
+            (map (lambda (id)
+                   (let ([g (saved-global id vars)])
+                     (when (or (not g) (hashtable-contains? seen g))
+                       (schwa-error
+                         "S6002: save distinct, private numeric globals"))
+                     (hashtable-set! seen g #t)
+                     (when (lib-checked? home) (global-effect! g 'with-saved))
+                     (list (private-in 'saved home) id)))
+                 (cadr form))]
+           [restore
+            (cons (private-in 'begin home)
+                  (map (lambda (b) (list 'set! (cadr b) (car b))) bindings))])
+      (values bindings restore))))
+
+(define-special (with-saved form vars hint)
+  (let-values ([(bindings restore) (saved-state form vars)])
+    (ex `(let ,bindings (frame-scope ,restore ,@(cddr form))) vars hint)))
+
 ;; A throwing restore on a jump could run twice. A module-local
 ;; restore is synthesized only by the checked pass, which records
 ;; a no-throw, no-host constraint on the designated cleanup call.
@@ -4668,8 +4714,7 @@
   (and (ident? id) (ident-expn id)
        (let ([lib (expn-lib (ident-expn id))] [d (lookup id)])
          (and lib (fn? d) (eq? (def-lib d) lib)
-              (or (and (lib-checked? lib)
-                       (eq? (expn-macro (ident-expn id)) 'checked))
+              (or (and (lib-checked? lib) (compiler-private? id))
                   (and (or (named? id 'region-restore!)
                            (named? id 'owned-free!))
                        (eq? lib (hashtable-ref *libs*
@@ -4683,9 +4728,8 @@
 (define (restore-form? form)
   (let ([id (car form)])
     (cond
-      ;; Only the checked pass can emit a nested release plan.
-      [(and (checked-private? id) (named? id 'begin)
-            (lib-checked? (expn-lib (ident-expn id)))) #t]
+      ;; Composite releases and saved globals emit private sequences.
+      [(and (compiler-private? id) (named? id 'begin)) #t]
       [(not (frame-restore? id)) #f]
       [(and (named? id 'owned-free!)
             (eq? (expn-lib (ident-expn id))
@@ -4696,7 +4740,7 @@
                    (named? (car p) 'i32) (ident? (cadr p))
                    (or (integer? size)
                        (and (list? size) (= (length size) 2)
-                            (checked-private? (car size))
+                            (compiler-private? (car size))
                             (eq? (cadr p) (cadr size)))))))]
       [else (and (= (length form) 2) (id? (cadr form)))])))
 
@@ -6595,7 +6639,7 @@
   (let ([d (and (pair? (cdr form)) (id? (cadr form)) (lookup (cadr form)))])
     (cond
       [(fn? d) (ex-call-of d (cddr form) vars)]
-      [(and d (checked-private? (cadr form)) (slot-of d))
+      [(and d (compiler-private? (cadr form)) (slot-of d))
        => (lambda (sig) (ex-call-through sig (cddr form) vars #f))]
       [else (schwa-error "call: it is (call function operand ...)")])))
 

@@ -206,6 +206,16 @@ add('checked', [], 'Select the checked subset for the module.',
     failure: 'S4000 for unsupported operations or a declaration ' +
       'shadowing a checked operation.',
   });
+add('with-saved', [['globals', 'syntax'], body],
+  'Save numeric globals in order, then evaluate the body once.',
+  '(with-saved (x) (set! x 42) x)', 42, {
+    signature: '(with-saved (global ...) body ...)',
+    exampleContext: '(var x i32 0)',
+    mutations: 'Restore on every crossing, innermost first. Traps bypass it.',
+    constraints: 'Use distinct mutable numeric globals from this library. ' +
+      'Checked code requires read and write effects.',
+    failure: 'S6002 for a local, duplicate or foreign target.',
+  });
 const frames = {
   ...checked, hostContract, exampleContext: '(layout point [x i32] [y i32])',
   constraints: 'Only the innermost region accepts allocations. Its name, ' +

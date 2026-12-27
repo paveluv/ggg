@@ -1,0 +1,11 @@
+(module (examples drawing) (checked)
+  (import (examples lib drawing)))
+
+(func (sample) -> f32 (effects read)
+  (+ (f32 (clip-word)) (* (origin-x) (origin-y))))
+
+(func (draw [bits i32] [x f32] [y f32]) -> f32 (effects read write)
+  (with-world (bits x y) (sample)))
+
+(expose "draw" draw)
+(expose "sample" sample)

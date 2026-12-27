@@ -1,13 +1,10 @@
 # Schwa after M6E3B
 
-**The second checked library is complete.** One reader accepts
-a frame object or a live heap owner of the same opaque type.
-The [compiler cost review](../SCHWA-CHANGES.md#compiler-cost-before-drawing)
-is complete. The next pilot is a drawing scope with cleanup on early exits.
-Revisit recursive streams and finalizers after the library exercises. See
-the [mission](../MISSION.md),
+**The [drawing scope](#drawing-scope) CPU pilot is complete.**
+The next review separates the case for recursion from the need for
+finalization in a real stream. See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [library measurements](../SCHWA-CHANGES.md#second-checked-library).
+and [measurements](../SCHWA-CHANGES.md#drawing-scope).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -17,7 +14,7 @@ and [library measurements](../SCHWA-CHANGES.md#second-checked-library).
 | Linear loans done | Unify record and handle permissions | 98-byte WAT |
 | Second library done | Share one point reader | 643-byte WAT |
 | Cost review done | Share compiler work | 382,889 bytes, same WAT |
-| Drawing scope | Protect cleanup through exits | No manual restoration |
+| Drawing scope done | Protect cleanup through exits | 168-byte WAT |
 | Stream | Justify recursion and disposal separately | Real obligations |
 | CPU default | Make unchecked boundaries explicit | Audited application |
 
@@ -265,8 +262,9 @@ invalid inputs.
 
 In the first pilot,
 [library functions](../schwa-manual/language.md#checked-libraries)
-took no ownership. Both pilots prohibit retaining views, naming
-ambient globals and declaring global storage or host functions. The
+took no ownership. Libraries cannot retain views, name client globals
+or declare host functions. Drawing adds private numeric globals with
+literal initializers and checks exported macros at each use. The
 [tool](../tests/checked-tool.mjs) shows parameter permissions, inferred
 and published effects, source of the bound, escape and ambient access.
 [Edit tests](../tests/library-session.mjs) cover both session engines
@@ -392,22 +390,39 @@ before adding another container or profile. Keep the few trusted
 operations needed to allocate, initialize and publish a buffer. A macro
 that merely hides unchecked accesses would move the problem.
 
-**Use a drawing scope to test the boundary.** The existing
-[transform](../ggg/transform.schwa#L106) saves a clip word and two
-coordinates and pops after the user body. An early return can skip
-that pop. Have the library own a linear saved state and consume it on
-each crossed exit. Try a private scalar handle for a single saved word
-first. For all three values, test a linear record carried in locals
-against direct WAT before accepting any heap box. Reject double restore
-and wrong nesting. Linearity alone cannot enforce last-in-first-out
-order. Keep the push and pop private to the scoped operation.
+### Drawing scope
 
-Then use Studio’s turntable as the client. Change only camera motion.
-Verify that an early exit restores the previous world, a reference into
-a frame cannot escape, and the movie survives. The client should see
-frames, time and camera position. Keep rendering, formats and host I/O
-in the libraries. Start with a CPU simulation of the lifetime boundary.
-Checking all of Studio also requires separate host and GPU work.
+**Complete for the CPU pilot.** The
+[one-word trial](../tests/drawing.mjs) uses a private linear handle
+with `with-cleanup`. A handle ensures one consumption. Keeping both
+operations and the saved binding private prevents the client from
+choosing which scope to close. The trial needs calls to the acquisition
+and disposal functions.
+
+The [checked drawing library](../examples/lib/drawing.schwa) uses a
+narrower operation for scalar state. `(with-saved (clip ox oy) body ...)`
+binds a single anonymous linear record in three Wasm locals. There is
+no source operation for opening it, passing it on or restoring it by
+hand. This provides nesting by construction. Keep `with-cleanup` for
+resources that require a consuming function. Neither operation knows
+about drawing.
+
+The [checked client](../examples/drawing.schwa) matches the independent
+[168-byte WAT](../tests/reference-drawing.wat). The normal path uses
+direct saves and restores. Effects determine whether a handler is
+required. The [ordinary transform](../ggg/transform.schwa) now uses
+the same exit handling. Its public push and pop have retired.
+`with-clip` and `with-translation` now protect their own state too.
+Two ordinary UI libraries still use a cross-function clip pair.
+Revisit them when replacing their split begin/end interfaces.
+
+The [turntable](../examples/turntable.schwa) follows Studio's frame
+and time conventions. Its [tests](../tests/turntable.mjs) change just
+the camera, exit before publishing a frame, preserve the existing
+movie and reject escaping camera references. See the
+[measurements](../SCHWA-CHANGES.md#drawing-scope) and
+[scope contract](../schwa-manual/language.md#drawing-scopes).
+Host I/O, encoding and GPU review remain separate work.
 
 ## 5. Reopen recursion and finalization separately
 
@@ -467,11 +482,11 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-The [cost review](../SCHWA-CHANGES.md#compiler-cost-before-drawing)
-puts the core at 382,889 bytes. That is 10,374 below the point pilot,
-5,955 below E2 and 10.92% above M0. In 61 pairs against M0, median
-self-build time fell 1.69%. Keep the existing 5,000-byte growth
-reference from E2 and compare the drawing scope directly to this build.
+[After drawing](../SCHWA-CHANGES.md#drawing-scope) the core is
+384,423 bytes, 4,421 below E2 and 11.37% above M0. In 61 pairs
+against M0, median self-build time fell 2.75%. Keep the existing
+5,000-byte growth reference from E2 and compare the next change
+directly to the drawing build.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -519,4 +534,7 @@ for comparative claims.
    Measure the distribution across examples before adding any special
    case. For large builds, profile instruction traversal after the
    linker changes. Require unchanged names, diagnostics and complete
-   client modules in both experiments.
+   client modules in both experiments. Tailwind crossed one more 32 KiB
+   chunk with the drawing macros. Profile scope expansion and emitted
+   handlers on the same sources before changing their representation.
+   Preserve the exact global and direction in the instruction audit.

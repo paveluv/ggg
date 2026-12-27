@@ -127,6 +127,37 @@ async function transitive(want, s) {
   await want('(run)', '7');
 }
 
+async function drawing(want) {
+  await want('(d:clip-word)', '0');
+  const body = '(d:with-world (n 2.0 3.0) (return (d:clip-word)))';
+  const run = '(func (draw [n i32]) -> i32';
+  await want(`${run} (effects read write) ${body})`, /defined draw/);
+  await want('(draw 8)', '8');
+  await want('(d:clip-word)', '0');
+  await want(`${run} (effects read) ${body})`, /S6003/);
+  await want('(draw 7)', '7');
+  await want('(d:clip-word)', '0');
+  await want('(d:with-world (1 2.0 3.0) (set! clip 2))', /S4000/);
+  await want('(d:clip-word)', '0');
+}
+
+// A macro change can invalidate a previous use even if all signatures
+// still match. A rejected body must not replace the working expansion.
+async function savedEdits(want, s) {
+  const rule = expr => `(macro (peek n)
+    (with-saved (x) (set! x n) ${expr}))`;
+  const state = library('world', '(var x i32 5)\n' + rule('x'));
+  const edit = expr => s.in(state + ' ' + rule(expr));
+  await want(s.load(state), /loaded /);
+  await want('(func (run) -> i32 (effects read write) (peek 11))',
+             /defined run/);
+  await want('(run)', '11');
+  await want(edit('(+ x 2)'), /recompiled: run/);
+  await want('(run)', '13');
+  await want(edit('(i32.load x)'), /S4000/);
+  await want('(run)', '13');
+}
+
 async function reload(want, s) {
   await want(buffer, /defined words/);
   await want(`${pure} (p:peek xs))`, /defined client/);
@@ -145,11 +176,14 @@ async function reload(want, s) {
 try {
   library('ops', initial);
   for (const open of [wasm, chezSession]) {
+    const scope = '(import (prefix (examples lib drawing) d:))';
+    await test(open([...checked, scope]), drawing);
     await test(open([...checked, '(import (prefix (examples lib words) w:))']),
                imports);
   }
   await test(wasm(checked), edits);
   await test(wasm(checked), transitive);
+  await test(wasm(checked), savedEdits);
   await test(wasm([...checked, `(import (prefix ${lib} p:))`]), reload);
 } finally {
   rmSync(dir, { recursive: true, force: true });

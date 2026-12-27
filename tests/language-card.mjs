@@ -237,6 +237,16 @@ ${checkedDescription('new').exampleContext}
 ${examples(checkedDescription, ['with-frame', 'frame-zeroed', 'new'])}
 \`\`\`
 
+Inside a library, \`with-saved\` captures private numeric globals in locals.
+The result is evaluated before restoration. Crossed scopes restore
+inside out on returns, supported branches and exceptions. A Wasm trap
+bypasses cleanup. See [drawing scopes](language.md#drawing-scopes).
+
+\`\`\`scheme
+${description('with-saved').exampleContext}
+${examples(description, ['with-saved'])}
+\`\`\`
+
 Each linear value must be consumed once on every completing path.
 The prelude macro \`with-owned\` adds \`free!\` to each binding.
 A general cleanup accepts one value and cannot throw or call the host.

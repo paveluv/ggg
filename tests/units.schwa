@@ -3370,6 +3370,51 @@
   (set! gfx-scale 1.0)
   (gfx-begin))
 
+;; The return value sees the inner group before either restore runs.
+(func (leave-two-groups) -> i32
+  (with-transform (10.0 20.0 0.0 1.0)
+    (origin-is! 3.0 4.0)
+    (let ([inner extra-top])
+      (with-transform (2.0 3.0 0.0 1.0 2.0)
+        (return (= clip-bits (bit-or (shl inner 8) rec-grouped)))))))
+
+(test groups-restore-clip-and-origin
+  (gfx-begin)
+  (block done
+    (with-translation (1.0 2.0)
+      (with-clip (0.0 0.0 4.0 4.0)
+        (with-transform (2.0 3.0 0.0 1.0)
+          (br done)))))
+  (check (= clip-bits 0))
+  (check (= gfx-ox 0.0))
+  (check (= gfx-oy 0.0))
+  (with-clip (0.0 0.0 90.0 80.0)
+    (origin-is! 7.0 8.0)
+    (let ([was clip-bits] [order 0])
+      (check (!= was 0))
+      (with-transform ((begin (set! order (+ (* order 10) 1)) 10.0)
+                       (begin (set! order (+ (* order 10) 2)) 20.0)
+                       (begin (set! order (+ (* order 10) 3)) 0.0)
+                       (begin (set! order (+ (* order 10) 4)) 1.0))
+        (check (= order 1234))
+        (origin-is! 3.0 4.0)
+        (let ([outer clip-bits])
+          (with-transform (2.0 3.0 0.0 1.0 2.0)
+            (check (!= clip-bits outer))
+            (check (= gfx-ox 0.0))
+            (check (= gfx-oy 0.0)))
+          (check (= clip-bits outer))
+          (check (= gfx-ox 3.0))
+          (check (= gfx-oy 4.0))))
+      (check (= clip-bits was))
+      (check (= gfx-ox 7.0))
+      (check (= gfx-oy 8.0))
+      (check (leave-two-groups))
+      (check (= clip-bits was))
+      (check (= gfx-ox 7.0))
+      (check (= gfx-oy 8.0))))
+  (gfx-begin))
+
 ;; A group's clips go from the innermost out, each a box of the group
 ;; that it was said in; the clip around the first group is its row's own.
 (test clips-of-groups

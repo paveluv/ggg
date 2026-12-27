@@ -1,0 +1,29 @@
+(library (examples lib timeline) (checked) (layer 1)
+  (import (examples lib drawing))
+  (export animation viewpoint! sample))
+
+;; CPU stand-in for Studio's renderer. One pixel records camera heading
+;; in whole degrees. Only the completed sample goes into the movie.
+(func inline (viewpoint! [camera (mut (slice i32))] [turns f64])
+  (effects write)
+  (set! (^ (slice-at camera 0)) (i32 (nearest (* 360.0 turns)))))
+
+(func inline (sample [movie (slice i32)] [frame i32]) -> i32 (effects read)
+  (^ (slice-at movie frame)))
+
+;; Frame numbers start at zero. Time is in seconds. The last frame falls
+;; short of one turn so the animation loops without repeating its start.
+(macro (animation output count fps (camera frame time turns) body ...)
+  (let ([n count] [rate fps] [i 0])
+    (unless (and (> n 0) (> rate 0)) (unreachable))
+    (let ([movie (mut (slice i32)) (slice-prefix output n)])
+      (each (pixel movie)
+        (with-frame (r)
+          (let ([camera (frame-zeroed r i32 1)]
+                [frame i] [time (/ (f64 i) (f64 rate))]
+                [turns (/ (f64 i) (f64 n))])
+            (inc! i)
+            (with-world (0 0.0 0.0)
+              body ...
+              (set! (^ pixel) (sample camera 0))))))
+      n)))

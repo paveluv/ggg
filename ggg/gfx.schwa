@@ -69,16 +69,6 @@
         [words (i16x8.narrow_i32x4_s mixed mixed)])
     (i64-u (i32x4.extract_lane 0 (i8x16.narrow_i16x8_u words words)))))
 
-;; (with-translation (x y) form ...) draws the forms with the origin
-;; moved to (x, y). It is a form, not a function taking one, so it costs
-;; two locals and no call.
-(macro (with-translation (x y) body ...)
-  (let ([ox gfx-ox]
-        [oy gfx-oy])
-    (origin-is! (dev-x x) (dev-y y))
-    body ...
-    (origin-is! ox oy)))
-
 ;;; ---------------------------------------------------------------- clips
 ;;; What is drawn is kept within a box, a clip: the shader draws none of
 ;;; a record's pixels outside it. A clip is a row of four floats in the
@@ -90,15 +80,14 @@
 (hook (clip-in-group [x f32] [y f32] [w f32] [h f32]) (nop))
 
 ;; Keeps what is drawn within the box x, y, w, h, and within the clip
-;; that there was: returns that one, for clip-pop. The box's edges are
-;; put on whole device pixels. Where the extras have no room the clip
-;; is left as it was.
-(func (clip-push [x f32] [y f32] [w f32] [h f32]) -> i32
+;; that there was. The box's edges are put on whole device pixels.
+;; Where the extras have no room the clip is left as it was.
+(func (clip! [x f32] [y f32] [w f32] [h f32])
   (let ([was clip-bits]
         [row (shr-u was 8)])
     (when (bit-and was rec-grouped)
       (clip-in-group x y w h)
-      (return was))
+      (return))
     (let ([x0 (max (extra-f32 row) (nearest (dev-x x)))]
           [y0 (max (extra-f32 (+ row 1)) (nearest (dev-y y)))])
       (when (<= (+ extra-top 4) extra-most)
@@ -108,7 +97,12 @@
         (extra-f32! (max x0 (min (extra-f32 (+ row 2))
                                  (nearest (dev-x (+ x w))))))
         (extra-f32! (max y0 (min (extra-f32 (+ row 3))
-                                 (nearest (dev-y (+ y h))))))))
+                                 (nearest (dev-y (+ y h))))))))))
+
+;; The UI kit and plots still begin and end clips in separate calls.
+(func inline (clip-push [x f32] [y f32] [w f32] [h f32]) -> i32
+  (let ([was clip-bits])
+    (clip! x y w h)
     was))
 
 ;; Puts back the clip that clip-push returned.
@@ -117,9 +111,9 @@
 
 ;; (with-clip (x y w h) form ...) draws the forms within the box.
 (macro (with-clip (x y w h) body ...)
-  (let ([was (clip-push x y w h)])
-    body ...
-    (clip-pop was)))
+  (with-saved-clip
+    (clip! x y w h)
+    body ...))
 
 ;;; ---------------------------------------------------------------- shapes
 

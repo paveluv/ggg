@@ -1135,6 +1135,11 @@ is found where it is read (9.1).
 
 ## 8.1 `with-frame`, and forms that can't be left early (593 bytes)
 
+**Update on schwa/checked.** The implemented
+[drawing scopes](schwa-manual/language.md#drawing-scopes)
+restore on supported early exits and exceptions. The proposed
+`with-undo` restriction below is historical.
+
 ```scheme
 (let ([mark (frame-mark)]                      ; ggg/json.schwa:337
       [said ((@ u8) (frame-alloc n))])

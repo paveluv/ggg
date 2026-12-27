@@ -51,6 +51,15 @@ assert.equal(make.returns, '(@own segment)');
 const [deposit] = ask(0, 'describe', linear, 'deposit');
 assert.deepEqual(deposit.checkedEffects, ['alloc', 'read', 'write', 'release']);
 
+const drawing = 'examples/drawing.schwa';
+const [scope] = ask(0, 'describe', drawing, 'with-world');
+assert.equal(scope.definition.source, null);
+assert.equal(scope.signature, '(with-world (bits x y) body ...)');
+assert.deepEqual(ask(0, 'describe', drawing, 'draw')[0].checkedEffects,
+                 ['read', 'write']);
+const [save] = ask(0, 'describe', drawing, 'with-saved');
+assert.match(save.failure, /S6002/);
+
 const points = 'examples/point.schwa';
 const [point] = ask(0, 'describe', points, 'point');
 assert.equal(point.opaque, true);

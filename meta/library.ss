@@ -331,12 +331,12 @@
   (define (give! name)
     (let* ([d (hashtable-ref (lib-scope lib) name #f)]
            [out (cond
-                  [(or (not d) (not (lib-checked? lib))
-                       (checked-fn? d) (opaque-layout? d)) d]
+                  [(or (not d) (not (lib-checked? lib)) (opaque-layout? d)
+                       (and (macro? d) (macro-lib d)
+                            (lib-checked? (macro-lib d)))
+                       (and (checked-fn? d) (checked-public? d #f))) d]
                   [(layout-def? d) (make-opaque-layout d)]
-                  [else
-                   (schwa-error
-                    "S4000: export a checked function or layout")])])
+                  [else (schwa-error "S4000: private checked definition")])])
       (when out (hashtable-set! (lib-exports lib) name out))
       out))
   (let ([d (give! name)])

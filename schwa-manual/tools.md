@@ -155,6 +155,16 @@ bound can be wider. The library has no ambient access to client
 globals and cannot retain a slice, recorded as `ambientAccess` and
 `sliceEscape` both set to `none`. Inspect `params` for each permission.
 
+Library functions can also read or write their own private numeric
+globals. Those effects appear in the same lists. For a
+[drawing scope](language.md#drawing-scopes), inspect the public
+macro pattern and the effects of a concrete use.
+
+```sh
+./schwa-tool describe examples/drawing.schwa with-world --jsonl
+./schwa-tool describe examples/drawing.schwa draw --jsonl
+```
+
 For [opaque records](language.md#opaque-records), try
 
 ```sh

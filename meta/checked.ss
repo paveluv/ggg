@@ -131,9 +131,6 @@
   (let* ([p (hashtable-ref *field-places* op #f)]
          [t (and p (place-of (cdr p)))])
     (and (slot-modes t) t)))
-(define (checked-private? id)
-  (and (ident? id) (ident-expn id)
-       (eq? (expn-macro (ident-expn id)) 'checked)))
 (define (bad-package)
   (schwa-error "S6006: invalid existential record"))
 
@@ -142,7 +139,7 @@
 (define (check-slot! id field sig f)
   (let* ([l (car (hashtable-ref *field-places* field #f))]
          [ps (and (fn? f) (fn-views f))])
-    (unless (and (checked-private? id) (not (package-prefix? l))
+    (unless (and (compiler-private? id) (not (package-prefix? l))
                  ps (eq? (fn-lib f) (sigdef-lib sig))
                  (equal? (fn-result f) (sigdef-result sig))
                  (equal? (map cdr ps)
@@ -341,13 +338,20 @@
 (define (checked-name! name)
   (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                      slice-at slice-at? each each-view ^ if-some is?
-                     case-is wrap unwrap effects with-frame frame-zeroed new
-                     new-owned with-cleanup free! pack unpack call
-                     @mut @own @own? borrow
+                     case-is wrap unwrap effects with-frame with-saved
+                     frame-zeroed new new-owned with-cleanup free! pack unpack
+                     call @mut @own @own? borrow
                      exists fn allocation-size allocation-source
                      vec-of with-view with-view! vec-count vec-reserve!
                      vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
     (schwa-error "S4000: reserved checked operation ~a" name)))
+
+;; Only libraries share opaque places. Linear handle signatures stay
+;; private to the library implementing their protocol.
+(define (checked-public? f host?)
+  (define (allowed? t) (not (or (and host? (place? t)) (nominal? t))))
+  (and (allowed? (fn-result f))
+       (for-all (lambda (p) (allowed? (cdr p))) (fn-params f))))
 
 (define (checked-definition! form inline?)
   (define library? (not (lib-module? *lib*)))
@@ -356,14 +360,13 @@
   (define (plain-field? f)
     (and (list? f) (= (length f) 2)
          (not (memq (car f) '(sub exists))) (numeric? (cadr f))))
-  (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
-  (unless (or (not library?) (eq? (car form) 'func)
+  (unless (or (not library?) (memq (car form) '(func macro var))
+              (and (eq? (car form) 'handle) (= (length form) 4))
               (and (eq? (car form) 'layout) (>= (length form) 3)))
-    (schwa-error
-     "S4000: checked libraries define functions and scalar layouts only"))
+    (schwa-error "S4000: unsupported checked library definition"))
   ;; Reserve checked operations at the declaration, before resolving
   ;; calls, tail calls or macro uses. Locals remain independent.
   (when (pair? (cdr form))
@@ -372,6 +375,12 @@
   (when (and (memq (car form) '(buffer data)) (>= (length form) 3))
     (check-storage! (caddr form)))
   (case (car form)
+    [(var)
+     (unless (and library? (= (length form) 4)
+                  (numeric? (caddr form)) (real? (cadddr form))
+                  (or (memq (caddr form) '(f32 f64))
+                      (and (integer? (cadddr form)) (exact? (cadddr form)))))
+       (outside))]
     [(buffer)
      (when (and (>= (length form) 3) (token-type (caddr form)))
        (bad-linear))
@@ -475,9 +484,7 @@
                   (symbol? (caddr form))
                   (let ([f (lookup (caddr form))])
                     (and (fn? f) (eq? (fn-lib f) *lib*)
-                         (public? (fn-result f))
-                         (for-all (lambda (p) (public? (cdr p)))
-                                  (fn-params f)))))
+                         (checked-public? f #t))))
        (outside))]
     [(macro handle) (void)]
     [else (outside)]))
@@ -584,10 +591,6 @@
         (when (and (eq? (car v) loop-id) (not (memq name (cdr v))))
           (set-cdr! v (cons name (cdr v))))
         (loop (car rest) (cdr rest)))))
-  (define (private-in name lib)
-    (set! *serial* (+ *serial* 1))
-    (make-ident name (make-expn 'checked lib #f *serial*
-                                (make-eq-hashtable) '() '())))
   (define (private name) (private-in name home))
   (define (runtime name)
     (private-in name (hashtable-ref *libs* '(meta checked-runtime) #f)))
@@ -1274,6 +1277,14 @@
             `(let ([,mark (,(runtime 'region-mark))])
                ,(if (= before hazards) (note 'frame x scope #f #f)
                     scope))))))
+  (define (with-saved x vars)
+    (let-values ([(bindings restore) (saved-state x vars)])
+      (let* ([before hazards] [forms (sequence (cddr x) vars)])
+        (carry forms
+          (lambda (code)
+            (let ([scope (cons* 'frame-scope restore code)])
+              `(let ,bindings ,(if (= before hazards)
+                                  (note 'frame x scope #f #f) scope))))))))
   (define (zeroed x vars)
     (unless (and (= (length x) 4) (named? (caddr x) 'i32)) (outside))
     (check-region! (cadr x) vars)
@@ -1646,6 +1657,7 @@
       (case head
         [(offset-of function) x]
         [(with-frame) (region x vars)]
+        [(with-saved) (with-saved x vars)]
         [(frame-zeroed) (zeroed x vars)]
         [(vec-of) (new-owner x vars)]
         [(with-view) (vector-view x vars 'shared)]
@@ -1723,6 +1735,10 @@
                  (not (eq? head 'local.tee)))
             (write-field x vars head)]
            [(and (pair? (cdr x)) (resource-id (cadr x) vars)) (bad-linear)]
+           [(and (eq? head 'set!) (= (length x) 3) (saved-global (cadr x) vars))
+            => (lambda (g)
+                 (global-effect! g head)
+                 (list head (cadr x) (scalar (caddr x) vars)))]
            [else
             (unless (and (pair? (cdr x)) (id? (cadr x))
                          (let ([p (assq (cadr x) vars)])
@@ -1802,6 +1818,9 @@
                    (schwa-error "S6005: linear value already consumed"))
                  (if (resource? v) v (access v vars)))])]
            [(and (not d) (named? x 'none)) x]
+           [(and (gvar? d) (eq? d (saved-global x vars)))
+            (global-effect! d 'read)
+            x]
            [(and (konst? d) (eq? (konst-lib d) home))
             (let ([bytes (hashtable-ref *data-sizes* d #f)])
               (cond

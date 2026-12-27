@@ -39,7 +39,7 @@
 (library (ggg transform)
   (layer 45)
   (import (ggg base) (ggg math) (ggg record) (ggg gfx))
-  (export with-transform transform-push transform-pop))
+  (export with-transform))
 
 ;; A group's row is a clip's, and after it where a place (x, y) of the
 ;; group is on the screen, in device pixels, by six numbers,
@@ -60,17 +60,14 @@
 
 ;;; ---------------------------------------------------------------- groups
 
-;; Begins a group: what is drawn from here on is about an origin at (x,
-;; y), turned and sized. Returns what transform-pop puts back. Where the
-;; extras have no room for its row, the group is only moved.
-(func (transform-push [x f32] [y f32] [angle f32] [across f32] [down f32])
-  -> i32
+;; Where the extras have no room for a group's row, it is only moved.
+(func (transform! [x f32] [y f32] [angle f32] [across f32] [down f32])
   (let ([was clip-bits]
         [row (shr-u was 8)]
         [px (dev-x x)]
         [py (dev-y y)])
     (origin-is! px py)
-    (when (> (+ extra-top row-words) extra-most) (return was))
+    (when (> (+ extra-top row-words) extra-most) (return))
     (let ([(s c) (sin-cos angle)]
           [na (* c across)] [nb (* s across)]
           [nc (- (* s down))] [nd (* c down)]
@@ -94,25 +91,21 @@
       (extra-f32! (+ (* a px) (* c py) e))
       (extra-f32! (+ (* b px) (* d py) f))
       (extra! clip)
-      (origin-is! 0.0 0.0))
-    was))
+      (origin-is! 0.0 0.0))))
 
-;; Ends a group, by what transform-push returned and where the origin
-;; was before it.
-(func (transform-pop [was i32] [ox f32] [oy f32])
-  (clip-pop was)
-  (origin-is! ox oy))
+;; Evaluate the four arguments in order, using the last one twice.
+(func inline (uniform-transform! [x f32] [y f32] [angle f32] [scale f32])
+  (transform! x y angle scale scale))
 
 (macro with-transform
   [(with-transform (x y angle scale) body ...)
-   (let ([k scale])
-     (with-transform (x y angle k k) body ...))]
+   (with-drawing-state
+     (uniform-transform! x y angle scale)
+     body ...)]
   [(with-transform (x y angle across down) body ...)
-   (let ([ox gfx-ox]
-         [oy gfx-oy]
-         [was (transform-push x y angle across down)])
-     body ...
-     (transform-pop was ox oy))])
+   (with-drawing-state
+     (transform! x y angle across down)
+     body ...)])
 
 ;; A clip in a group: the group's row again, with one more clip. Where
 ;; the extras have no room it is left as it was.

@@ -116,8 +116,8 @@ It cannot replay a skipped user cleanup.
 
 ### Checked libraries
 
-A checked library defines functions and [opaque records](#opaque-records).
-It can import checked libraries and re-export their functions and types.
+A checked library can export functions, [opaque records](#opaque-records)
+and hygienic macros. It can import and re-export checked definitions.
 Its layer defaults to zero.
 The usual [layer rules, filters and prefixes](#libraries-and-modules)
 apply. For example, change the client above to use
@@ -130,12 +130,16 @@ in a different library denotes a separate declaration.
   A shared `(slice i32)` permits reads. A `(mut (slice i32))` borrows
   exclusively. Both loans end when the call returns. Direct functions
   can also accept record places. Return a numeric scalar, one owned
-  record or no value. These rules apply to private helpers too.
-- The module declares global storage and any host functions. A library
-  can access its arguments and use private temporary storage. It cannot
-  access the client's globals by name, retain a borrow or reenter
-  the host. Both compilers check every dependency, including unused
-  functions. Imports between modes and checked `internals` imports fail.
+  record or no value. Private functions can also take and return local
+  linear handles. The handles and those functions stay private.
+- Modules declare buffers and host functions. A library can keep a
+  private numeric `var` with a literal initializer. Reading it or using
+  `set!` requires the corresponding effect. No library function may
+  name client globals, retain a borrow or reenter the host.
+- Both compilers check unused functions. They check macro expansions
+  in the caller, including the supplied body and private references
+  introduced by the macro. Imports between modes and checked
+  `internals` imports fail.
 - `export` makes a function available to Schwa clients. A module's
   `expose` gives the host a local entry with a scalar interface. Use a
   local wrapper like `sum` to establish the bounds before calling
@@ -160,6 +164,73 @@ change the implementation within its promise. Omit `(effects read)`
 to publish the inferred effects instead. A change to that summary is
 an interface change. Use [describe](tools.md#checking-a-prefix) to
 inspect both the current implementation and the public contract.
+
+### Drawing scopes
+
+A drawing operation can change the current world for the duration of
+a body. The [checked library](../examples/lib/drawing.schwa) exports
+`with-world` and three readers. Its private `enter!` takes an `i32`
+clip word and two `f32` coordinates. Arguments are evaluated once,
+left to right, in the incoming world.
+
+```scheme
+(func (draw [bits i32] [x f32] [y f32]) -> f32 (effects read write)
+  (with-world (bits x y) (sample)))
+```
+
+The [renderer](../examples/drawing.schwa) reads the current world
+through `clip-word`, `origin-x` and `origin-y`. A nested draw sees
+its own world. When it finishes, the caller sees its previous world,
+including when the body returns early.
+
+Inside the library, define the scope as a hygienic macro.
+
+```scheme
+(var clip i32 0)
+(var ox f32 0.0)
+(var oy f32 0.0)
+
+(macro (with-world (bits x y) body ...)
+  (with-saved (clip ox oy)
+    (enter! bits x y)
+    body ...))
+```
+
+- `(with-saved (g ...) body ...)` needs at least one distinct,
+  mutable numeric global and a nonempty body. Each name must belong
+  to the library where it was written. A local or duplicate target gives
+  `S6002`, as does a foreign target. Macro arguments retain their
+  original binding identities.
+- The compiler saves each field once in a private Wasm local. Together
+  the locals hold one linear snapshot. The body has no way to name,
+  move, discard or restore it. The compiler consumes the snapshot by
+  restoring all its fields on each completing path out of the scope.
+  Other changes such as appending drawing records persist.
+- The result or outgoing operands are evaluated before restoration.
+  Each transfer restores only the scopes it leaves, innermost first.
+  The same [exit rules as frames](#frame-regions) cover returns,
+  branches, loop exits, tail calls and exceptions. A trap bypasses
+  cleanup. Discard the instance under the checked host contract.
+- A checked save needs both `read` and `write`. The generated stores
+  cannot throw. A checked body proved free of exceptions and host
+  calls needs no handler. The [complete WAT](../tests/reference-drawing.wat)
+  uses three locals, direct global operations and one renderer call.
+  Ordinary CPU code may also use `with-saved`. It keeps a handler.
+
+For a larger example, the [turntable](../examples/turntable.schwa)
+owns movie storage. Its [timeline](../examples/lib/timeline.schwa)
+supplies the temporary camera, frame index, seconds and fraction of a
+turn. Only a completed frame publishes a sample. The camera and its
+elements expire with the frame. Returning the numeric heading is safe.
+
+```scheme
+(animation movie 60 20 (camera frame time turns)
+  (viewpoint! camera turns))
+```
+
+For two revolutions in three seconds use
+`(viewpoint! camera (/ (* time 2.0) 3.0))`. This CPU example records
+whole degrees. The actual graphics library remains ordinary Schwa.
 
 ### Opaque records
 
@@ -1415,9 +1486,9 @@ to its next turn: a `for` counts first, and a walk takes its step. They
 are jumps, the bytes of a `(block ...)` and a `(br ...)` written by
 hand, and a loop with neither has no block for them. One that is in no
 loop is refused, and so is one in a `(loop name ...)` of your own, which
-is left by its name. A jump out of a form that puts something back after
-its body (`with-clip`, `with-translation`, `with-transform`) skips that,
-as a `br` or a `return` does: leave the loop after it.
+is left by its name. A jump out of `with-clip`, `with-translation` or
+`with-transform` restores the [drawing state](#drawing-scopes) of each
+scope it leaves.
 
 A block named `break` or `continue` is an ordinary block, even in a
 macro. `(br break)` goes to the label in scope. `(break)` exits the
