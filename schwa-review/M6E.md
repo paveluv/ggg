@@ -329,6 +329,10 @@ outside M6E2. Ordinary layouts keep their existing rules.
 
 ## M6E3. Composing owners and destroying packages
 
+The [mission review](ROADMAP.md) proposes a narrower E3B, checked
+libraries before finalizers and earlier whole-module WAT comparisons.
+The following sections record the original gates for comparison.
+
 An owned field moves a linear obligation into a record. Accessing
 that field lends the child. Destruction discharges the obligations
 inside a value. Deallocation returns the bytes to their allocator.
