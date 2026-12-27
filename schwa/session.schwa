@@ -661,7 +661,10 @@
     (when (is? structdef d) (def-kept! d u))
     (for (i 0 (vec-count names))
       (def-kept! ((@ def) (map-get defs (vec-i32 names i) 0)) u))
-    (unless (is? structdef d) (def-kept! d u))
+    (when-is (l layout-def d)
+      (def-kept! l u)
+      (when (layout-def.helper l)
+        (def-kept! ((@ def) (map-get defs (layout-def.helper l) 0)) u)))
     (set! (defined.to p) (vec-count (sure c-session-defs)))
     p))
 
@@ -715,7 +718,14 @@
           ;; a function that is as it was keeps what its body used
           (unless (and (= d (session-def.old e)) (= (def.kind d) def-fn))
             (set! (def.uses d) (i32 (words-copy looked))))
-          (hook-of! u (session-def.old e) d))))
+          (hook-of! u (session-def.old e) d)
+          ;; Replacing a composite may shrink the release or remove
+          ;; the layout altogether. Forget its helper transactionally.
+          (when-is (old layout-def (session-def.old e))
+            (when (and (layout-def.helper old)
+                       (not (and (is? layout-def d)
+                                 (layout-def.helper (sure-is layout-def d)))))
+              (lib-forget! (layout-def.helper old)))))))
     (when again
       ;; what the unit made before and makes no more
       (let ([defs (lib.defs (sure session))]
@@ -1193,10 +1203,11 @@
        (cond
          [(not
            (and (same-call? (sure-is fn old) new)
-                (= (fn.inline (sure-is fn old)) (fn.inline new))))
+                (= (fn.inline (sure-is fn old)) (fn.inline new))
+                ;; An omitted exception handler relies on this bound.
+                (form-equal? (fn.bound (sure-is fn old)) (fn.bound new))))
           0]
-         [(and (form-equal? (fn.bound (sure-is fn old)) (fn.bound new))
-               (same-params? (fn.param-names (sure-is fn old))
+         [(and (same-params? (fn.param-names (sure-is fn old))
                              (fn.param-names new)
                              (fn.params new))
                (form-equal? ((@? form) (fn.body (sure-is fn old)))

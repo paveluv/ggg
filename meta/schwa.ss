@@ -9339,7 +9339,8 @@
     (layout-fields! name self fields
                     (if base (layout-def-size base) 0)
                     (if base (layout-def-align base) 1)
-                    (if base (base-fields! name self base) '()))))
+                    (if base (base-fields! name self base) '())))
+  (when (composite? self) (plan-release! self)))
 
 ;; Defines a field's word: the operator that `make` makes of the word
 ;; and the layout, how far into a record the field is, and the type of

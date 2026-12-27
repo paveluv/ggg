@@ -1,15 +1,15 @@
-# Schwa after M6E3A
+# Schwa after M6E3B
 
-**Proposed revision against [MISSION.md](../MISSION.md), at `df59115`.**
-Keep the work through E3A. Narrow [E3B](M6E.md#m6e3b-structural-destruction)
-to a cleanup repair first. Make the next language milestone a real
-checked library and its client. Revisit recursive streams and finalizers
-after that exercise.
+**E3B is implemented.** The [mission](../MISSION.md) makes the next
+language milestone a real checked library and its client. Revisit
+recursive streams and finalizers after that exercise. See the
+[E3B decisions](M6E.md#m6e3b-structural-destruction) and
+[measurements](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).
 
 | Order | Change | Exit test |
 |---|---|---|
-| Before E3B | Freeze direct and shared WAT targets | Two full modules |
-| E3B | Bound cleanup, remove redundant work | Small and deep cases pass |
+| Done | Freeze direct and shared WAT targets | 517 and 579 bytes |
+| E3B done | Bound cleanup, remove redundant work | Depth 16 passes |
 | First library | Import a checked slice kernel | Same 111 bytes |
 | Second library | Lend a point from either store | One reader works |
 | Drawing scope | Protect cleanup through exits | No manual restoration |
@@ -52,7 +52,8 @@ over cost. They can fail independently.
 From the repository root, with `out/schwac.wasm` and `out/repl.wasm`
 built, run `node schwa-review/check-mission.mjs`. The
 [probe](check-mission.mjs) compares the two compilers and both REPLs.
-The figures below measure emitted bytes, not execution time.
+The figures below are the historical E3A output sizes. The probe now
+also runs depth 16 and measures the bounded segment by default.
 
 ### One allocation can produce 155 KB of cleanup
 
@@ -69,11 +70,11 @@ case runs 10,000 times.
 | 10 | 38,499 | 38,977 |
 | 12 | 155,231 | 155,709 |
 
-The compiler [walks every possible path](../schwa/checked.schwa#L1286)
-through a small set of declarations. The
-[expansion test](../tests/expansion.mjs#L135) expects 16 levels to
-exhaust the 32,768 budget even in unused code.
-Raising the limit would allow a larger version of the same problem.
+E3A expanded every possible path and exhausted the inline budget
+at depth 16 even in unused code. The [expansion test](../tests/expansion.mjs)
+now requires success, including a reachable caller. The
+[probe](check-mission.mjs) produces 1,126 bytes at depth 12 and
+1,338 at depth 16. The caller and all reachable helpers are included.
 
 ### Scoped cleanup ignores a useful promise
 
@@ -88,11 +89,11 @@ return the expected results. The last two give `translate!` the bound
 | `with-owned` with explicit bounds | 101 | 751 |
 | Bind the result, `free!`, return the result | 57 | 707 |
 
-[Every call raises the exception risk](../schwa/effects.schwa#L99).
-The [scope](../schwa/checked.schwa#L1352) emits a handler and another
-copy of the cleanup even when the contracts exclude throws. The shorter
-version is itself checked. This demonstrates a cost of using the
-abstraction. Only an independent reference can establish exact WAT parity.
+E3A counted every call as a possible throw. With the verified bounds
+E3B reduces the scoped body to 53 bytes and the module to 703 bytes.
+The unbounded and manual variants retain their original sizes. The
+[independent WAT comparisons](../tests/release-parity.mjs) cover a
+direct and a shared release with the full allocator.
 
 ### The interface and the body answer different questions
 
@@ -105,7 +106,7 @@ abstraction. Only an independent reference can establish exact WAT parity.
 Both REPLs accept this. Change only the body of `inner` to
 `(^ (slice-at words 0))`. Both reject the edit at `outer` with
 `S6003` and correctly roll back to 42. Allowing reads in `outer` makes
-the edit succeed. A [private direct call](../schwa/effects.schwa#L208)
+the edit succeed. A [private direct call](../schwa/effects.schwa#L227)
 uses inferred effects even when the declaration allows more. This is
 safe inside the current closed module. A library client built against
 the declaration alone would have had to reject the first call.
@@ -125,6 +126,13 @@ replacing `(read-x p)` with `(point.x p)` returns 42. Extraction into a
 function should work without changing storage or adding a copy.
 
 ## 1. Repair cleanup before extending it
+
+**Complete.** The original acceptance criteria below apply to the
+finite ownership graph. Sharing starts at four descendant edges,
+counting repetitions. Named consuming actions suffice for the shared
+reference. Checked `func inline` stays with the library milestone.
+The [guard tests](../tests/cleanup-bounds.mjs) cover explicit bounds
+and edits. Inferred summaries alone still keep a handler.
 
 **E3B, first change.** Replace per-path expansion in both compilers.
 A layout already records its owned fields. Use those edges as the plan,
@@ -177,8 +185,8 @@ whole-module parity for a checked owner.
 
 Bring forward the library part of DESIGN sections 6C and 7A. The
 [loader](../schwa/build.schwa#L2900) and
-[session](../schwa/session.schwa#L2392) currently refuse checked imports.
-The [checker](../schwa/checked.schwa#L1739) also relies on definitions
+[session](../schwa/session.schwa#L2405) currently refuse checked imports.
+The [checker](../schwa/checked.schwa#L1765) also relies on definitions
 belonging to one library. Removing the header restriction alone would
 leave the proof incomplete.
 
@@ -299,7 +307,7 @@ code generation and diagnostic tests.
 | Effects and verified upper bounds | Which effects an audio entry permits |
 
 Today the [vector operations](../schwa/checked.schwa#L1158) and the
-[audio profile](../schwa/effects.schwa#L355) have dedicated compiler
+[audio profile](../schwa/effects.schwa#L372) have dedicated compiler
 paths. Try a checked vector library and a named set of allowed effects
 before adding another container or profile. Keep the few trusted
 operations needed to allocate, initialize and publish a buffer. A macro
@@ -334,7 +342,7 @@ This argument still works for recursive *types*.
   use up to the longest constructible chain. An iterative reference
   must preserve observable ending and release order and account for
   any extra writes or space. Defer mutual recursion and link replacement.
-- **Defer E3C as written.** The [proposed hook](M6E.md#L494) clears
+- **Defer E3C as written.** The [proposed hook](M6E.md#L523) clears
   a scalar about to be freed. A callback with a mutable loan cannot
   consume a hidden linear field. Calling a hook once does not establish
   that a resource was settled. Try a checked consuming procedure and
@@ -380,13 +388,10 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-Keep the [recorded E3A baseline](../SCHWA-CHANGES.md#compiler-cost).
-The core is 390,848 bytes, up 2,004 from E2 and 13.23% from M0.
-The last two paired median self-build comparisons against M0 rose
-8.11% and 8.39%. These are existing measurements. The review probes
-measure output and behavior only.
-
-E3 has roughly 3 KB left of its original 5 KB growth target from E2.
+Use the [E3B baseline](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).
+The core is 391,404 bytes, up 2,560 from E2 and 13.39% from M0.
+Median self-build time grew 9.09% and 8.52% from M0 over two runs.
+The E3 budget has 2,440 bytes left of the original 5,000 from E2.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -399,3 +404,30 @@ exit and swap the implementation. Record whether they needed private
 source, how many edits succeeded and what the compiler failed to
 explain. Keep the larger held-out evaluation from DESIGN section 7B
 for comparative claims.
+
+## Scheduled compiler cost work
+
+1. **At the start of the checked library work**, profile call
+   checking before adding a second place to interpret effects. In
+   Schwa, `may-throw?` scans source clauses at each call while
+   `claims` decodes the same declarations for verification. Try
+   one validated summary per definition revision, shared with the
+   checker and the inspection backend. Distinguish a missing bound
+   from an explicitly empty one. Keep owner selectors, invalidation
+   and the independent instruction audit. Compare code bytes and
+   warm builds of call-heavy modules before accepting a cache.
+2. **Before enlarging the ownership graph**, measure deferring the
+   private release body until first use. Unused procedures already
+   disappear from the final module, but the checked compiler still
+   builds them. Keep validating every user definition and field,
+   including unreachable code. Compare the unused, deep and wide
+   cases in [cleanup-cost.mjs](cleanup-cost.mjs). The layouts-only
+   case currently costs an extra 44 microseconds at depth 12.
+   Test whether moving the three plan words off ordinary layouts
+   repays the extra code.
+3. **At the next size review**, measure a shared path for compiler
+   generated functions and their parameters. The current
+   `plan-release!` body is 291 bytes including the cost calculation.
+   Reuse existing construction only if it reduces bytes and work
+   without re-resolving source or changing session dependencies.
+   Keep both WAT comparisons and the cancellation tests as gates.

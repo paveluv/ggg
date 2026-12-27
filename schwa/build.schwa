@@ -1643,7 +1643,7 @@
     (when-some (b (package-base l))
       (unless (and c dest) (bad-package row line))
       (let ([p (sure (layout-def.package b))] [fields (layout-def.names b)])
-        (for (j 0 2)
+        (for (j 0 (if (package.source p) 2 1))
           (let ([f (sure (if j (package.source p) (package.bytes p)))])
             (for (i 0 (vec-count fields))
               (when (= (vec-i32 fields i) (def.atom f))
@@ -2198,7 +2198,7 @@
     (layout-in-hand! 0)
     (any-names! none)
     (when-some (p (layout-def.package (sure l)))
-      (unless (and slots (package.bytes p) (package.source p))
+      (unless (and slots (package.bytes p))
         (bad-package form line)))
     ;; Padding can cross the limit even if the final field fits.
     (set! at (* most (/u (+ at (- most 1)) most)))
@@ -2213,6 +2213,7 @@
                  (circular? (sure l) (form-atom name) (map-of c-who i32) 0))
         (bad-owner form line))
       (lib-define! (form-atom name) (sure l) line)
+      (when (layout-def.children (sure l)) (plan-release! (sure l) line))
       (when-some (was was)
         (let ([now (lib-ref c-lib (form-atom name))]
               [names (layout-def.names (sure l))])

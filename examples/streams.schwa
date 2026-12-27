@@ -6,8 +6,7 @@
   (exists S)
   [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
   [rewind (fn [s (mut (@ S))] (effects read write))]
-  [bytes allocation-size]
-  [who allocation-source])
+  [bytes allocation-size])
 
 (layout counter (sub stream) [value i32])
 (layout stepper (sub stream) [value i32] [step i32] [start i32])
@@ -41,9 +40,11 @@
       [value n] [step step] [start n])))
 
 (func (stream-turn! [s (mut (@ stream))]) -> i32
+  (effects read write)
   (unpack (p s) (call (stream.turn p) p)))
 
 (func (stream-rewind! [s (mut (@ stream))])
+  (effects read write)
   (unpack (p s) (call (stream.rewind p) p)))
 
 (func (run) -> i32

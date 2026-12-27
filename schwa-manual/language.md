@@ -311,10 +311,12 @@ Use `tag` with numeric payloads and `try`, `catch`, `catch_all`,
 `throw` and `rethrow` for [exceptions](#exceptions). A handler outside
 the region runs after cleanup, even when evaluating an outgoing
 operand threw. A handler starts without earlier bounds proofs.
-An allocating frame needs no exception handler if its body contains
-no user calls, `throw` or `rethrow`. The normal exits still restore
-the mark. A call keeps the handler even if today's callee never
-throws, since a session can change the callee.
+An allocating frame needs no exception handler when its body cannot
+throw. A call qualifies when its verified `effects` declaration excludes
+both `throw` and `host`. This applies to functions, hooks, signatures and
+existential slots. The arguments and all exit operands must qualify too.
+An unannotated call retains the handler because a later edit may change
+the body. Normal exits always restore the mark.
 
 In ordinary code, import `(ggg base)` to use `with-frame` with the
 existing frame allocator, as in
@@ -481,8 +483,10 @@ writes an acknowledgement when the body exits.
   until cleanup. No registered value can move or escape.
 - Evaluate the outgoing value, then call the crossed cleanups in
   reverse order on fallthrough, return, jumps and Schwa exceptions.
-  This includes failure of a later initializer. Traps bypass cleanup.
-  `no-checks` excludes allocation, release and cleanup calls.
+  This includes failure of a later initializer. The same rules as for
+  frames determine when each scope needs an exception handler. Traps
+  bypass cleanup. `no-checks` excludes allocation, release and cleanup
+  calls.
 - Both continuing `if` arms must agree on the remaining obligations.
   Loops, blocks, handlers, short-circuit expressions and matches
   preserve the incoming manual obligations. Settle any local ones
@@ -531,8 +535,25 @@ may be absent.
 - `free!` releases present children in reverse field declaration order,
   then releases the parent. `with-owned` does the same on each exit.
   This adds `read` to the heap's `release write` effects. A nullable
-  child uses one word and zero represents absence. Each expanded
-  child counts toward the inline limit, with up to 128 nested edges.
+  child uses one word and zero represents absence. Release supports
+  at most 128 nested ownership edges.
+- The compiler expands up to three child links directly, counting
+  nested and repeated links. At four it shares a private procedure
+  for that layout. Each expanded link counts toward the inline limit.
+  A call to shared code leaves its body out of the caller.
+
+To share a small release across exits, name a consuming procedure.
+For the segment above, the following spelling calls `dispose` on
+both the normal and exceptional paths.
+
+```scheme
+(tag (lost))
+(func (dispose [s (own segment)]) (free! s))
+(func (visit [s (own segment)] [fail i32]) -> i32
+  (with-cleanup ([p s dispose])
+    (when fail (throw lost))
+    (point.x (segment.start p))))
+```
 
 ### Checked existential records
 
@@ -545,8 +566,7 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
 (layout predicate
   (exists E)
   [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
-  [bytes allocation-size]
-  [who allocation-source])
+  [bytes allocation-size])
 
 (layout threshold (sub predicate) [limit i32])
 
@@ -559,7 +579,7 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
       [test (function predicate.test above)]
       [limit n])))
 
-(func (accepts? [f (@ predicate)] [x i32]) -> i32
+(func (accepts? [f (@ predicate)] [x i32]) -> i32 (effects read)
   (unpack (p f) (call (predicate.test p) x p)))
 
 (func (run [n i32] [x i32]) -> i32
@@ -577,9 +597,11 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   effects must fit the bound. Ordinary fields can hold numbers or
   non-linear handles. Common fields can also own records. Prefix
   fields are immutable, even before packing.
-- Reserve one `allocation-size` and one `allocation-source` field.
-  The compiler stores the concrete byte size and private heap ID 1.
-  These are readable `i32` fields. Choose their names and order.
+- Reserve one `allocation-size` field. It holds the concrete byte
+  size before the heap rounds up to a multiple of eight. The single
+  private heap needs no allocator identifier. If you also declare
+  `[who allocation-source]`, it occupies one word at that position
+  and holds 1. Both metadata fields are read-only `i32` values.
   No frame, buffer, static row or embedded record can hold a package
   or a concrete implementation.
 - `pack` consumes the concrete owner. `unpack` borrows a named
@@ -1392,10 +1414,10 @@ It never shortens a loop or silently drops an inline body.
 | `unroll count` | 4,096 | Turns of one `unroll` |
 | `unroll` | 262,144 | All turns and pairs copied substituting the index |
 | `macro` | 1,048,576 | Matching and constructing macro output |
-| `inline` | 32,768 | Inline body expansions, including retries |
-| `work` | 2,097,152 | Expression visits, including constant folding |
+| `inline` | 32,768 | Inline expansions, retries and expanded child links |
+| `work` | 2,097,152 | Expression visits and planned ownership edges |
 | `macro depth` | 200 | Simultaneous macro uses, including definitions |
-| `inline depth` | 128 | Simultaneous inline calls |
+| `inline depth` | 128 | Inline call depth or owned links in a release path |
 
 An empty `unroll` body still costs one unit per turn. Macros count
 calls, pattern pairs, storage for repetitions, template elements,

@@ -107,9 +107,28 @@
     (unless (find (flow.seed g) kind owner)
       (set! (flow.seed g) (add (flow.seed g) kind owner via none)))))
 
+(func (declared [d (@ def)]) -> (@? form)
+  (if-is (s sig d) (then (sig.bound s)) (else (fn.bound (sure-is fn d)))))
+
+;; Only a checked declaration survives an arbitrary body edit.
+;; An unknown target or a host call still needs a handler.
+(func (may-throw? [d (@ def)]) -> i32
+  (let ([b (declared d)])
+    (unless b (return 1))
+    (let ([xs (rest b)])
+      (while xs
+        (when (and (form-id? (first xs))
+                   (one-of (form-atom (first xs)) w-throw (name-atom "host")))
+          (return 1))
+        (set! xs (rest xs)))))
+  0)
+
 (func (invoke! [d (@ def)] [x (@? form)]) -> (@ invocation)
+  (when (may-throw? d) (inc! (flow.risk (current))))
+  (edge! d x))
+
+(func (edge! [d (@ def)] [x (@? form)]) -> (@ invocation)
   (let ([g (current)] [e (mem-new c-who invocation)])
-    (inc! (flow.risk g))
     (set! (invocation.name e) (def.atom d))
     (set! (invocation.site e) x)
     (set! (invocation.loans e) none)
@@ -121,11 +140,11 @@
 ;; A registered cleanup is an ordinary call for effect propagation.
 ;; Its target may never throw, even after a same-signature edit.
 ;; Reserve the bit above the effect names for the IR audit alone.
-(func (cleanup! [e (@ invocation)])
-  (let ([g (current)])
-    (dec! (flow.risk g))
+(func (cleanup! [d (@ def)] [x (@? form)]) -> (@ invocation)
+  (let ([g (current)] [e (edge! d x)])
     (set! (flow.mask g) (bit-or (flow.mask g) (shl 1 fx-end)))
-    (lend! e -2 0)))
+    (lend! e -2 0)
+    e))
 
 ;; Active lexical loans constrain ambient effects only. Explicit
 ;; parameters have already been borrowed, from left to right.
@@ -161,9 +180,7 @@
            (string-of "S6003: invalid effects for " (str (word (def.atom d))))))
 
 (func (claims [d (@ def)]) -> (@? cause)
-  (let ([bound (if-is (s sig d) (then (sig.bound s))
-                      (else (fn.bound (sure-is fn d))))]
-        [list (@? cause) none])
+  (let ([bound (declared d)] [list (@? cause) none])
     (unless bound (return none))
     (let ([items (rest bound)])
       (while items

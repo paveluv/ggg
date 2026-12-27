@@ -16,17 +16,17 @@ function examples() {
   // The WAT uses explicit table indices, addresses and sizes. Compare
   // behavior across different concrete layouts, both receiver positions
   // and enough calls to exhaust a leaking heap many times over.
-  words.set([1, 2, 20, 1, 40], 4);
+  words.set([1, 2, 16, 40], 4);
   assert.equal(s.run(), 83);
   assert.equal(s.run(), oracle.turn(16) + oracle.turn(16));
   for (let i = 0; i < 12000; i++) {
     const n = Math.imul(i, 0x9e3779b9);
     const step = [0, 1, -7, -2147483648, 2147483647][i % 5];
-    words.set(step ? [3, 4, 28, 1, n, step, n] : [1, 2, 20, 1, n], 4);
+    words.set(step ? [3, 4, 24, n, step, n] : [1, 2, 16, n], 4);
     oracle.turn(16);
     oracle.rewind(16);
     assert.equal(s.restart(n, step), oracle.turn(16));
-    env.set([1, 16, 1, n], 4);
+    env.set([1, 12, n], 4);
     const x = i % 3 ? step : n;
     assert.equal(f.run(n, x), test.accepts(16, x));
   }
@@ -72,6 +72,7 @@ ${payload}
   (pack box (new-owned cell
     [tag 7] [get (function box.get read-cell)] [value n])))
 `;
+const compact = shifted.replace('[who allocation-source] ', '');
 const entry = expr => `
 (func (run [n i32]) -> i32 ${expr})
 (expose "run" run)`;
@@ -140,6 +141,14 @@ function release() {
   assert.equal(e.run(0), 2017);
   assert.equal(e.run(3), 2020);
 
+  // Dropping the source word must shrink both the prefix and the
+  // allocation, preserving dispatch and the original size on release.
+  const small = instantiate(build(compact + entry(`
+  (with-owned ([s (make n)])
+    (unpack (p s)
+      (+ (* 100 (box.bytes p)) (box.tag p) (call (box.get p) p))))`)));
+  assert.equal(small.run(3), 1610);
+
   // A consuming operand must run once even if the allocator loads
   // metadata from its result. Also exercise cleanup on a slot throw.
   const once = entry('(free! (make (begin (inc! n) n))) n');
@@ -153,6 +162,7 @@ function release() {
       (unpack (p s) (call (box.get p) p)))
     (catch (lost x) (+ x 1)))`)));
   for (let i = 0; i < 12000; i++) {
+    assert.equal(small.run(i), 1607 + i);
     assert.equal(f.run(i), i + 1);
     assert.equal(g.run(i), i + 1);
   }
@@ -181,7 +191,7 @@ function diagnostics() {
     '(fn [p (@? E)] -> i32 (effects))',
   ]) reject(base.replace(slot, field));
   for (const metadata of [
-    '', '[bytes allocation-size]', '[who allocation-source]',
+    '', '[who allocation-source]',
     meta + ' [more allocation-size]', meta + ' [heap allocation-source]',
   ]) reject(base.replace(meta, metadata));
   reject(ready + '(layout indirect (sub cell) [x i32])');
@@ -278,6 +288,8 @@ function diagnostics() {
   (set! (${owner}.${field} p) 7))`);
     }
   }
+  reject(compact + `
+(func (bad [p (mut (@ cell))]) (set! (cell.bytes p) 4))`);
   reject(shifted + `
 (func (bad [p (mut (@ cell))]) (set! (cell.tag p) 4))`);
 

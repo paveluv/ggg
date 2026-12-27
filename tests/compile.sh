@@ -382,3 +382,6 @@ node tests/existential-session.mjs
 node schwa-review/check-m6e.mjs
 node tests/composite.mjs
 node tests/composite-session.mjs
+node tests/destruction.mjs
+node tests/release-parity.mjs
+node tests/cleanup-bounds.mjs

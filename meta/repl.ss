@@ -338,6 +338,11 @@
 ;; functions their places in the table. Returns the functions and the
 ;; rest of what it made that runs. The functions are still to be built.
 (define (define-part! form source)
+  (define (remove-old! name d)
+    (when (eq? (hashtable-ref (lib-defs session) name #f) d)
+      (hashtable-delete! (lib-defs session) name)
+      (hashtable-delete! (lib-scope session) name)
+      (set! *session-defs* (cons (list name d #f) *session-defs*))))
   (let ([before (length *session-defs*)]
         [hooks (length *hooks-filled*)])
     (ready-hook! form)
@@ -354,21 +359,16 @@
                            (and (fn? d) (fn-body d) (not (fn-import d))
                                 (not (only-written-out? d))))
                          (map caddr made)))])
-      ;; A removed field is a changed definition too. Invalidate
-      ;; offset-of and restore the old field on a rejected edit.
+      ;; Remove obsolete fields and helpers in the same transaction.
+      ;; A rejected edit restores them together with the old layout.
       (for-each
        (lambda (e)
          (let ([old (cadr e)])
            (when (layout-def? old)
-             (for-each
-              (lambda (op)
-                (let ([name (op-name op)])
-                  (when (eq? (hashtable-ref (lib-defs session) name #f) op)
-                    (hashtable-delete! (lib-defs session) name)
-                    (hashtable-delete! (lib-scope session) name)
-                    (set! *session-defs*
-                          (cons (list name op #f) *session-defs*)))))
-              (hashtable-ref *layout-ops* old '())))))
+             (let ([f (release-helper (composite? old))])
+               (when f (remove-old! (fn-name f) f)))
+             (for-each (lambda (op) (remove-old! (op-name op) op))
+                       (hashtable-ref *layout-ops* old '())))))
        made)
       ;; a function of the session's is called through its place, and
       ;; one that is defined again takes the place of the last
@@ -428,7 +428,9 @@
                                   (memq (cadr s) (cdr o))))
                  sources)))
   (define (function? s)
-    (and (not (bodies-elsewhere? s))
+    ;; A private release function depends only on its layout.
+    (and (not (headed-by? (car s) '(layout)))
+         (not (bodies-elsewhere? s))
          (exists (lambda (n)
                    (let ([d (hashtable-ref (lib-defs session) n #f)])
                      (and d (fn? d) (fn-body d) #t)))
@@ -487,6 +489,7 @@
             (not (and (fn? old) (fn? new) (not (inline? old))
                       (not (inline? new)) (not (written-out? old))
                       (equal? (fn-import old) (fn-import new))
+                      (equal? (effects-of old) (effects-of new))
                       (equal? (signature-of old) (signature-of new)))))))
    *session-defs*))
 

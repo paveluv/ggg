@@ -15,10 +15,12 @@
   (inc! (point.x p) by))
 
 (func (translate! [s (mut (@ segment))] [by i32])
+  (effects read write)
   (shift! (segment.start s) by)
   (if-some (p (segment.end s)) (shift! p by)))
 
 (func (last-known [s (@ segment)]) -> i32
+  (effects read)
   (if-some (p (segment.end s))
     (point.x p)
     (point.x (segment.start s))))

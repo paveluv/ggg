@@ -1,6 +1,6 @@
 # M6E. Existential records and ownership
 
-**Implemented through M6E3A.** The [linear example](../examples/linear.schwa)
+**Implemented through M6E3B.** The [linear example](../examples/linear.schwa)
 uses linear handles, owned records and explicit scoped cleanup.
 [Streams](../examples/streams.schwa) and a
 [predicate](../examples/predicate.schwa) use existential records.
@@ -126,9 +126,9 @@ linear value is fine. There is no general handle borrowing API yet.
    an acquisition that never returned.
 2. Evaluate the outgoing value first. Run every crossed cleanup in
    reverse order on fallthrough, return, jump or Schwa exception.
-   Use the existing frame exit machinery. Guard a body that can
-   throw or call user code, since an edit can change a callee.
-   A simple body needs no handler. Cleanup emits direct calls with
+   Use the existing frame exit machinery. Keep a handler for a
+   possibly throwing body, including calls without a declaration.
+   See E3B for verified effect bounds. Cleanup emits direct calls with
    no runtime stack of actions, registration flags or second pointer.
 3. Check both `if` arms from the same binding state. Compare only
    continuing paths at the join, including the implicit empty else.
@@ -178,7 +178,7 @@ exercise replacement, rollback and heap exhaustion.
 ## M6E2. Existential surface
 
 The [checked stream](../examples/streams.schwa) has two operations
-and two concrete layouts. The 20-byte counter and 28-byte stepper
+and two concrete layouts. The 16-byte counter and 24-byte stepper
 share the same dispatchers. Here is the counter path.
 
 ```scheme
@@ -186,8 +186,7 @@ share the same dispatchers. Here is the counter path.
   (exists S)
   [turn   (fn [s (mut (@ S))] -> i32 (effects read write))]
   [rewind (fn [s (mut (@ S))] (effects read write))]
-  [bytes allocation-size]
-  [who allocation-source])
+  [bytes allocation-size])
 
 (layout counter (sub stream) [value i32])
 
@@ -206,9 +205,11 @@ share the same dispatchers. Here is the counter path.
     (pack stream c)))
 
 (func (stream-turn! [s (mut (@ stream))]) -> i32
+  (effects read write)
   (unpack (p s) (call (stream.turn p) p)))
 
 (func (stream-rewind! [s (mut (@ stream))])
+  (effects read write)
   (unpack (p s) (call (stream.rewind p) p)))
 
 (func (run) -> i32
@@ -285,8 +286,8 @@ covers competing loans, and `S6003` covers false effect bounds.
 
 Both layout kinds allow numeric fields and non-linear handles.
 E3A also permits owned children in the common prefix. Each
-prefix requires at least one callback and exactly one size and source
-field. Those words are readable and sealed. Implementations must be
+prefix requires at least one callback and exactly one size field.
+The optional source word is also readable and sealed. Implementations must be
 direct sublayouts and heap allocated. Each callback takes one or more
 witness borrows, optionally interleaved with numeric parameters, and
 returns a number or no value. Only shared loans can be repeated in
@@ -302,8 +303,7 @@ signature information. There is no special method invocation rule.
 (layout predicate
   (exists E)
   [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
-  [bytes allocation-size]
-  [who allocation-source])
+  [bytes allocation-size])
 
 (layout threshold (sub predicate) [limit i32])
 
@@ -316,7 +316,7 @@ signature information. There is no special method invocation rule.
       [test (function predicate.test above)]
       [limit n])))
 
-(func (accepts? [f (@ predicate)] [x i32]) -> i32
+(func (accepts? [f (@ predicate)] [x i32]) -> i32 (effects read)
   (unpack (p f)
     (call (predicate.test p) x p)))
 ```
@@ -329,9 +329,9 @@ outside M6E2. Ordinary layouts keep their existing rules.
 
 ## M6E3. Composing owners and destroying packages
 
-The [mission review](ROADMAP.md) proposes a narrower E3B, checked
-libraries before finalizers and earlier whole-module WAT comparisons.
-The following sections record the original gates for comparison.
+The [mission review](ROADMAP.md) moved the first whole-module WAT
+comparisons into E3B. Checked libraries come next. Treat the later
+finalization and recursive layout proposals as deferred.
 
 An owned field moves a linear obligation into a record. Accessing
 that field lends the child. Destruction discharges the obligations
@@ -437,8 +437,7 @@ fallthrough, early exits and exceptions. Traps still bypass cleanup.
 One declaration can mention an earlier layout many times. Charge
 every expanded child against the M2 inline budget (32,768 per build
 or statement) and limit nesting to 128 edges. This also polls for
-cancellation. Repeated subtrees can still inflate code before the
-limit. E3B should replace unbounded duplication with shared helpers.
+cancellation. E3B shares large subtrees before expansion.
 
 See [the tests](../tests/composite.mjs),
 [session tests](../tests/composite-session.mjs)
@@ -446,30 +445,60 @@ and [measurements](../SCHWA-CHANGES.md).
 
 ### M6E3B. Structural destruction
 
-*Proposed.* Derive a destruction plan once per layout. Keep a small
-direct sequence when profitable. Share code for recursive or repeated
-subtrees. An optional self link such as `[below (own? stream)]` can
-then terminate at `none`. Keep the same acyclic construction and
-loan rules. Reject cycles of mandatory ownership without a finite
-base case. Destruction order follows reverse declaration order,
-independent of the order chosen for initialization.
+**Implemented in both compilers.** Use each completed layout's
+reverse list of owned fields as the release plan. For each child
+edge, include the child even when its value may be absent. A leaf
+has zero cost and depth. Compute the following once per revision.
 
-Keep allocation metadata explicit and driven by the allocator ABI.
-For now E3A retains E2's mandatory size and source words. E3B may
-omit `allocation-source` for a statically known allocator, including
-the single private heap. If declared, preserve its exact position
-and value. The current allocator still needs `allocation-size` for
-a dynamically sized record. Require an explicit source for a choice
-of allocators. Trust no new allocator implicitly. Instrument actual
-order, identity, original extent and exactly-once release.
+```text
+weight(T) = min(4, sum over fields f of (1 + weight(child(f))))
+depth(T)  = max(0, max over fields f of (1 + depth(child(f))))
+```
 
-Measure stack depth for long chains. A recursive routine is the
-initial reference. Compare iterative alternatives only with equivalent
-ending and release order. Include their stores and auxiliary space.
+Saturate the sum at every addition. Count repeated fields separately
+but never visit the child's descendants to recompute its cost.
+At weights zero through three, generate the release directly. At
+four, create a private checked procedure taking one `(own T)` and
+executing `(free! p)`. Only the root of its own body expands directly.
+All callers, including other generated procedures, use ordinary calls.
+Both the effect graph and instruction audit see them. The linker
+removes unreachable procedures. The bound on release depth remains
+128, independent of where calls split the work.
+
+Each large layout emits at most one body. Each immediate edge expands
+at most three additional edges or calls a shared body. Each release
+site, counting crossed exits, emits a call or at most three links.
+Thus the number of generated release operations grows at most linearly
+with declarations, owned fields and sites. Runtime work still follows
+each live owner. The generated procedures add direct calls on large
+paths. The threshold is a code size policy, with no optimality claim.
+
+For a small release, use `with-owned` for direct code. To share a
+small body across multiple exits, pass a named consuming procedure
+to `with-cleanup`. Both choices reproduce the corresponding
+[whole-module WAT targets](../tests/release-parity.mjs). No new
+surface form was needed.
+
+`with-frame` and `with-cleanup` omit exceptional cleanup when no
+operation in the protected body can throw. Check the declaration of
+each function, hook, signature and slot. An explicit bound excluding
+`throw` and `host` permits this optimization. Unannotated calls keep
+the handler. Evaluate the risk of arguments, later acquisitions and
+exit operands independently. Replacing or removing a bound invalidates
+the callers even if the machine signature stays unchanged. Validate
+the new bodies and table entries before committing a session edit.
+
+`allocation-size` stores the original concrete extent. With one
+private heap, `allocation-source` is optional. When requested, the
+compiler stores 1 in the declared position. This changes neither the
+ownership rules nor the runtime ABI. The
+[traced heap test](../tests/destruction.mjs) checks addresses,
+sizes and release order on six paths. See the
+[measurements](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).
 
 ### M6E3C. Existential finalization
 
-*Proposed.* Designate a compiler-only `on-destroy` slot. It settles
+*Deferred.* Designate a compiler-only `on-destroy` slot. It settles
 implementation-specific obligations before structural destruction.
 This spelling separates that work from allocation policy. A record
 without such obligations needs no callback. The following example
@@ -503,6 +532,7 @@ assumes E3B and keeps an explicit source to show the full ABI.
     (pack stream c)))
 
 (func (stream-turn! [s (mut (@ stream))]) -> i32
+  (effects read write)
   (unpack (p s)
     (call (stream.turn p) p)))
 
@@ -600,9 +630,10 @@ explicit-source example and the network records have these layouts.
 | `came`, `goes` | absent | 32, 56 |
 | First byte after prefix | 20 | 80 |
 
-With `who`, the counter needs 24 bytes. Under E3B's proposed
-single-source specialization, omitting `who` leaves a 16-byte
-prefix and a 20-byte counter before allocator rounding. The existing
+In this proposed recursive example, keeping `who` needs 24 bytes
+for the counter. Omitting `who` leaves a 16-byte prefix and a
+20-byte counter before allocator rounding. The implemented stream
+above has no `below` link and occupies four fewer bytes. The existing
 [stream](../ggg/net/stream.schwa#L104) occupies 80 bytes and the
 complete [TCP record](../ggg/net/tcp.schwa#L37) 176. A checked port
 using those same fields should still occupy 80 and 176 bytes.
@@ -707,9 +738,9 @@ destruction remains a separate M6E4 gate.
    checks reordering, changed permissions, indirect effects and
    rollback. See the [compiler cost report](../SCHWA-CHANGES.md).
 3. **Destruction and composition.** E3A implements owned fields,
-   child loans and finite release. E3B adds shared, recursive
-   destruction and allocator specialization. E3C adds restricted
-   finalization. E3D reviews the safety and cost of the combination.
+   child loans and finite release. E3B adds sharing, handler removal
+   and optional heap identification. Revisit recursion, finalization
+   and their cost after the library milestones in the roadmap.
 4. **Erasure.** Build both positive examples with both compilers.
    Require the dynamic dispatchers to match the target bodies byte
    for byte. Compare allocation, construction, moves, nested cleanup

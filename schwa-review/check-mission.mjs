@@ -65,11 +65,10 @@ function kernel() {
 function segment() {
   const path = 'examples/composite.schwa';
   const source = readFileSync(path, 'utf8');
-  const original = compile(path);
-  const bounded = source.slice(source.indexOf('\n'))
-    .replace('(func (translate! [s (mut (@ segment))] [by i32])',
-             '$& (effects read write)')
-    .replace('(func (last-known [s (@ segment)]) -> i32', '$& (effects read)');
+  const annotated = compile(path);
+  const bounded = source.slice(source.indexOf('\n'));
+  const original = build(bounded.replace('  (effects read write)', '')
+                                .replace('  (effects read)', ''));
   assert.ok(bounded.includes('(effects read write)'));
   assert.ok(bounded.includes('(effects read)'));
   const manual = bounded.replace('(with-owned ([s ', '(let ([s ')
@@ -77,7 +76,6 @@ function segment() {
              '(let ([result (last-known s)]) (free! s) result)))');
   assert.ok(manual.includes('(free! s)'));
   assert.ok(!manual.includes('with-owned'));
-  const annotated = build(bounded);
   for (const [name, bytes] of [
     ['scoped', original], ['scoped with bounds', annotated],
     ['explicit with bounds', build(manual)],
@@ -89,7 +87,7 @@ function segment() {
     }
     sizes(name, bytes);
   }
-  console.log('Scoped modules identical?', original.equals(annotated));
+  assert.ok(annotated.length < original.length);
 }
 
 function session(name, input) {
@@ -109,7 +107,7 @@ function session(name, input) {
 
 try {
   kernel();
-  for (const depth of [1, 4, 6, 8, 10, 12]) repeated(depth);
+  for (const depth of [1, 4, 6, 8, 10, 12, 16]) repeated(depth);
   segment();
   session('Direct effect bound and replacement', `
 (buffer words i32 1)
@@ -129,8 +127,10 @@ try {
 (with-frame (r) (let ([p (new r point [x 42])]) (point.x p)))
 (with-frame (r) (let ([p (new r point [x 42])]) (read-x p)))
 `);
-  session('Inline definition and single-heap package without source', `
+  session('Checked inline definition', `
 (func inline (plus-one [a i32]) -> i32 (+ a 1))
+`);
+  session('Single-heap package without source', `
 (layout source (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))] [bytes allocation-size])
 42

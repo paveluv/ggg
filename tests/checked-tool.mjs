@@ -30,7 +30,9 @@ for (const [field, mark, offset] of [['start', '', 0], ['end', '?', 4]]) {
 const streams = 'examples/streams.schwa';
 const [stream] = ask(0, 'describe', streams, 'stream');
 assert.equal(stream.existential, true);
-assert.equal(stream.sizeBytes, 16);
+assert.equal(stream.sizeBytes, 12);
+assert.equal(ask(0, 'describe', streams, 'counter')[0].sizeBytes, 16);
+assert.equal(ask(0, 'describe', streams, 'stepper')[0].sizeBytes, 24);
 const [turn] = ask(0, 'describe', streams, 'stream.turn');
 assert.equal(turn.offsetBytes, 0);
 assert.equal(turn.slot, 'stream.turn');

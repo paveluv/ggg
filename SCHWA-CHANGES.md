@@ -9,10 +9,174 @@ rows and checked zero initialization (M5A), sealed sums (M5B),
 nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
 the M6 review changes (M6R), effects (M6D), linear resources and
-explicit cleanup (M6E1), existential records (M6E2) and owned fields
-(M6E3A). See the
+explicit cleanup (M6E1), existential records (M6E2), owned fields
+(M6E3A) and bounded cleanup (M6E3B). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## M6E3B. Bounded cleanup
+
+Both compilers implement [structural destruction](schwa-review/M6E.md)
+for finite ownership layouts. The baseline is E3A at `874beef`.
+The [roadmap](schwa-review/ROADMAP.md) defers recursive ownership
+types and finalizers until after checked libraries.
+
+### What changed
+
+- Count owned edges once per layout revision in reverse declaration
+  order. Add a child's cached weight plus one for each field, capping
+  each sum at four. Expand at most three edges inline. Larger layouts
+  get one private checked function. The linker retains only reachable
+  code. Planning uses the work budget and actual child expansions use
+  the inline budget. Keep the 128-edge depth limit and cancellation.
+- Use the ordinary call graph and instruction audit for helpers.
+  Replacing, shrinking or repeating a layout also updates its helper
+  in a session. A failed change rolls both back.
+- Omit the exception handler around a protected body with no possible
+  throw. A call qualifies with a verified explicit bound excluding
+  `throw` and `host`. Each argument, later initializer and exit operand
+  is checked independently. Changing the declaration invalidates
+  existing callers. Calls relying on inference retain their guard.
+- On the one private heap, omit `allocation-source` unless requested.
+  A declared source still reads 1. Keep `allocation-size` for the
+  original concrete extent. The [stream](examples/streams.schwa)
+  prefix shrank from 16 to 12 bytes. Counter and stepper allocations
+  after rounding fell from 24 and 32 to 16 and 24 bytes. With the
+  new layout and declared dispatcher bounds, the stream module went
+  from 930 to 864 bytes and the predicate from 601 to 568.
+
+### Checks against WAT and runtime behavior
+
+The [release comparisons](tests/release-parity.mjs) assemble the
+[private heap](tests/reference-release-heap.wat) with each caller.
+These are complete modules including construction, actual allocation,
+release, caller, memory and names. The caller targets were written
+before the lowering change. The allocator fragment was aligned with
+the existing E3A ABI. Both compilers match every byte.
+
+| Checked spelling | E3A bytes | E3B bytes | WAT bytes |
+|---|---:|---:|---:|
+| Direct `with-owned`, bounded callee | 549 | 517 | 517 |
+| Named `with-cleanup`, two exits | 579 | 579 | 579 |
+
+The second case requests sharing explicitly. Automatic helper
+selection on larger graphs has a separate growth test. Each WAT case
+runs 12,000 normal calls. The shared case also runs 12,000 exceptions.
+Each call must leave one full free interval. A separate
+[instrumented build](tests/destruction.mjs) records addresses and
+unrounded sizes. It checks one release per owner in reverse field
+order across six paths, including branch, failed acquisition and a
+throw while evaluating a return operand.
+
+[Session edits](tests/composite-session.mjs) cross the sharing
+threshold both ways under a parent which stays shared. The
+[guard tests](tests/cleanup-bounds.mjs) include late throws, direct
+and indirect bounds, hooks, existential slots, rejection of an
+invalid target and repeated full-frame allocations. An understated
+release bound fails even when only a generated function reads memory.
+
+The [segment](examples/composite.schwa) now declares both dispatch
+bounds. Its scoped caller fell from 101 to 53 bytes and the whole
+module from 751 to 703. Manual binding followed by `free!` needs
+57 and 707 bytes. Without the bounds it still takes 101 and 751.
+The original 43-byte disposal comparison and 420-byte stream probe
+continue to pass.
+
+### Cleanup scaling
+
+The [mission probe](schwa-review/check-mission.mjs) allocates one
+root with two empty optional children. Each level refers twice to
+the preceding layout. Counts include all helpers and names. E3B
+retains a 42-byte direct body at depth one. At depth two the first
+shared body costs 106 bytes. Subsequent bodies in this series cost
+38 each. The explicit `dispose` wrapper costs six bytes.
+
+| Levels | E3A module bytes | E3B module bytes |
+|---:|---:|---:|
+| 1 | 517 | 517 |
+| 4 | 966 | 705 |
+| 6 | 2,502 | 809 |
+| 8 | 9,793 | 915 |
+| 10 | 38,977 | 1,020 |
+| 12 | 155,709 | 1,126 |
+| 16 | inline limit | 1,338 |
+| 32 | over budget | 2,186 |
+
+The [expansion tests](tests/expansion.mjs) cover successful depth
+128, rejected 129 and a genuine 32,768-expansion overflow. A cancelled
+helper expansion publishes no file. The depth-16 test uses shorter
+function names and produces 1,336 bytes.
+
+Run `node schwa-review/cleanup-cost.mjs PATH-TO-E3A 61` from the new
+tree with both compilers built. On CPU 11, alternate the order after
+five warmups. Use a fresh instance of each cached Wasm module and
+time its main function, including file I/O. These are compilation
+times in milliseconds. The wide case has two levels of 64 fields.
+The repeated case has 32 release sites at depth six. The unused
+case keeps a dead disposal definition at depth twelve.
+
+| Input | Output bytes, old → new | Median ms | p95 ms |
+|---|---:|---:|---:|
+| Small | 517 → 517 | 0.361 → 0.355 | 0.438 → 0.407 |
+| Deep | 155,709 → 1,126 | 238.585 → 0.544 | 249.285 → 0.630 |
+| Wide | 81,696 → 2,985 | 51.452 → 0.624 | 52.261 → 1.779 |
+| Repeated | 77,628 → 1,475 | 55.388 → 0.478 | 55.869 → 0.866 |
+| Unused | 62 → 62 | 236.544 → 0.393 | 245.916 → 0.490 |
+
+A second 61-pair run added the same twelve levels with no release
+in the source. Both emitted 62 bytes. The median grew from 0.256 to
+0.300 ms (+44 microseconds, about 17%), with p95 0.297 → 0.366 ms.
+This is a real cost to investigate. The compilers check generated
+bodies even if no user function needs one. In that run the deep case
+took 236.706 → 0.523 ms, and the small case 0.357 → 0.358 ms.
+
+### Compiler measurements
+
+| Metric | E3A | E3B | Change |
+|---|---:|---:|---:|
+| Core bytes | 390,848 | 391,404 | +556 |
+| REPL bytes | 340,709 | 341,370 | +661 |
+| Tool backend bytes | 402,463 | 403,015 | +552 |
+| Self-build arena requests | 1,314,856 | 1,316,544 | +1,688 |
+| Requested bytes | 40,990,883 | 41,079,268 | +88,385 |
+| Peak arena bytes | 42,406,144 | 42,571,496 | +165,352 |
+
+The 556 bytes comprise 484 code, 48 names, 20 data and four function
+entries. Static memory rose 32 bytes to 143,520. Net growth in
+`schwa/` and `meta/` was 93 lines. The [arena probe](tools/compiler-arena.mjs)
+on fixed E3A input saw unchanged request count, 1,476 more bytes
+requested and 32,768 more bytes of peak capacity. The three extra
+words per layout account for those requests growing in size.
+
+[Fresh Node processes](tools/compiler-growth.mjs) on a Threadripper
+PRO 9965WX, Node 26.14.0, warm files, three warmups and 61 alternating
+pairs per run. Each compiler rebuilt its own tree byte for byte.
+Some runs overlapped other tests. Read the small changes as a range.
+
+| Input | CPU | Median ms, old → new | Change | p95 ms, old → new |
+|---|---:|---:|---:|---:|
+| Self | 3 | 156.78 → 156.90 | +0.08% | 164.79 → 165.84 |
+| Self | 9 | 148.19 → 149.32 | +0.76% | 149.86 → 151.58 |
+| Tailwind | 3 | 56.78 → 56.75 | −0.05% | 58.02 → 57.98 |
+| Tailwind | 9 | 58.00 → 58.03 | +0.05% | 59.02 → 59.69 |
+| Tiny | 3 | 19.65 → 19.79 | +0.72% | 21.49 → 21.08 |
+| Tiny | 9 | 19.72 → 19.83 | +0.57% | 21.21 → 21.77 |
+
+On fixed E3A compiler source the warm median was 59.240 → 59.193 ms
+and p95 64.903 → 65.235 ms with equal bytes. Fresh Chez bootstraps
+on CPU 5 over 31 alternating pairs took 797.94 → 801.23 ms at the
+median (+0.41%) and 805.99 → 808.01 ms at p95.
+
+**Cumulative review.** Since E2 the core grew 2,560 bytes (+0.66%).
+One 61-pair run on CPU 7 gave +0.15% median self-build, +0.23%
+Tailwind and +0.17% tiny, inside the E3 review targets. Since M0
+the core grew from 345,180 bytes by 46,224 (+13.39%), above the 5%
+review threshold. Median self-build rose 9.09% and 8.52% against
+M0 on CPUs 3 and 9 respectively. The p95 increases were 11.59% and
+8.74%. The
+[scheduled work](schwa-review/ROADMAP.md#scheduled-compiler-cost-work)
+targets repeated effect decoding, unused helper expansion and the
+representation of release plans. Keep the checks and WAT controls.
 
 ## M6E3A. Owned fields and child loans
 

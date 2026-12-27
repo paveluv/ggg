@@ -132,38 +132,62 @@ build(calls(128, false));
 build(calls(129, false), 'inline depth (128)', 'level0 <- level1');
 build(calls(20, true), 'inline (32768)', 'level');
 
-// One declaration can refer to the same child type twice. Bound the
-// generated destruction tree, including in an unused function.
-function composite(levels, width) {
+// Many possible ownership paths, few distinct layouts. Emit one bounded
+// release per shared subtree and none at all for unreachable disposal.
+function composite(levels, width, { used = true, rows = false } = {}) {
   let s = '(layout t0 [v i32])\n';
+  if (rows) s += '(layout cell [x (own? t0)] [y (own? t0)] [z (own? t0)])\n';
   for (let i = 1; i <= levels; i++) {
-    const fields = Array.from({ length: width },
-      (_, j) => `[c${j} (own? t${i-1})]`);
+    const fields = Array.from({ length: width }, (_, j) => {
+      const child = rows && j ? 'cell' : 't' + (i - 1);
+      return `[c${j} (own? ${child})]`;
+    });
     s += `(layout t${i} ${fields.join(' ')})\n`;
   }
-  return s + `(func (end [p (own t${levels})]) (free! p))\n` + body('(nop)');
+  const target = 't' + levels;
+  const empty = Array.from({ length: width }, (_, j) => `[c${j} none]`);
+  s += `(func (end [p (own ${target})]) (free! p))\n`;
+  return s + body(used ? `(end (new-owned ${target} ${empty.join(' ')}))`
+                       : '(nop)');
 }
-build(composite(128, 1), null, null, ' (checked)');
-build(composite(129, 1), 'inline depth (128)', 'free!', ' (checked)');
-build(composite(16, 2), 'inline (32768)', 'free!', ' (checked)');
 
-// Signal once while the body is being copied. A cancelled file build
-// must not be retried as an ordinary error or publish a module.
-writeFileSync(input, '(module (out expansion))\n' + exact);
-writeFileSync(output, 'stale');
-let polls = 0;
-let message;
-const instance = nodeInstance(new WebAssembly.Module(readFileSync(compiler)),
-  [input, output], undefined, {
-    compiler: { cancelled: () => ++polls === 32 },
-    host: { log: (at) => { message = at; } },
-  });
-assert.equal(instance.main(), 1);
-assert.equal(polls, 32);
-assert.equal(existsSync(output), false);
-const bytes = new DataView(instance.memory.buffer);
-const n = bytes.getUint32(message, true);
-const said = new TextDecoder().decode(
-  new Uint8Array(bytes.buffer, message + 4, n));
-assert.match(said, /test: expansion cancelled\n  expanding unroll/);
+const checked = ' (checked)';
+const plain = build(body('(nop)'), null, null, checked);
+const unused = build(composite(16, 2, { used: false }), null, null, checked);
+assert.deepEqual(unused, plain);
+for (const [depth, width] of [[128, 1], [16, 2], [32, 2], [2, 64]]) {
+  const wasm = build(composite(depth, width), null, null, checked);
+  assert.ok(wasm.length < 512 + 128 * depth * width, wasm.length);
+  const e = new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
+  for (let i = 0; i < 12000; i++) e.test();
+}
+build(composite(129, 1), 'inline depth (128)', 'free!', checked);
+
+// Here every row owns one predecessor and 65 cells. Each cell has three
+// direct children. Even with sharing, 126 * (1 + 65 * 4) exceeds 32,768.
+build(composite(126, 66, { rows: true }), 'inline (32768)', 'free!', checked);
+
+// Signal once while the body is being copied or cleanup generated. A
+// cancelled file build must not be retried or publish a module.
+function cancel(source, limit, expected, mode = '') {
+  writeFileSync(input, `(module (out expansion)${mode})\n` + source);
+  writeFileSync(output, 'stale');
+  let polls = 0;
+  let message;
+  const instance = nodeInstance(new WebAssembly.Module(readFileSync(compiler)),
+    [input, output], undefined, {
+      compiler: { cancelled: () => ++polls === limit },
+      host: { log: (at) => { message = at; } },
+    });
+  assert.equal(instance.main(), 1);
+  assert.equal(polls, limit);
+  assert.equal(existsSync(output), false);
+  const bytes = new DataView(instance.memory.buffer);
+  const n = bytes.getUint32(message, true);
+  const said = new TextDecoder().decode(
+    new Uint8Array(bytes.buffer, message + 4, n));
+  assert.match(said, expected);
+}
+cancel(exact, 32, /test: expansion cancelled\n  expanding unroll/);
+cancel(composite(16, 64), 16, /release't\d+: expansion cancelled/, checked);
 console.log(`${count} expansion cases agree and file cancellation works`);

@@ -4,12 +4,12 @@
 
 (library (schwa checked)
   (layer 20)
-  (import (ggg base) (ggg heap) (schwa observe) (schwa words)
+  (import (ggg base) (ggg heap) (ggg atoms) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
   (export checked-definition! checked-body checked-expression checked-number
           check-public! slice-form resource-type bad-package scalar?
-          owner-field? bad-owner
+          owner-field? bad-owner plan-release!
           construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
@@ -1283,10 +1283,35 @@
         (set! (evidence.source v) (construction.last c))
         (values (pair (sym w-let) tail) v)))))
 
-;; Only previously complete layouts can be children. Each edge
-;; expands one release, charged like an inline call even for a DAG
-;; whose written declarations are much smaller than the output.
-(func (release-tree [l (@ layout-def)] [id (@? form)] [depth i32]) -> (@ form)
+;; Children are complete. Count edges, including repeated children,
+;; saturating at four. A large release gets one private checked function
+;; with the ordinary body (free! p). Only its own root expands directly.
+(func (plan-release! [l (@ layout-def)] [line i32])
+  (while-some (e (layout-def.children l) (owned-field.next e))
+    (expression-work!)
+    (let ([t (field.type (owned-field.field e))]
+          [child ((@ layout-def) (nth-layout t))])
+      (set! (layout-def.depth l)
+            (max (layout-def.depth l) (+ 1 (layout-def.depth child))))
+      (set! (layout-def.weight l)
+            (min 4 (+ (layout-def.weight l) 1 (layout-def.weight child))))))
+  (when (and (= (layout-def.weight l) 4) (<= (layout-def.depth l) 128))
+    (let ([atom (name-atom (string-of "release'"
+                            (str (atom-str (sure c-atoms) (def.atom l)))))]
+          [names (mem-new c-who (@ form))] [types (mem-new c-who i32)]
+          [p (sym (name-atom "p"))] [body (row (row (sym w-free!) p))])
+      (set! (^ names) p)
+      (set! (^ types) (at-like (at-of (i32 l) 0 0 0 0) 7 0))
+      (set! (layout-def.helper l) atom)
+      (lib-define! atom (fn-new atom line 1 (i32 names) (i32 types) 0
+                                (i32 body)) line))))
+
+(func (release-tree [l (@ layout-def)] [id (@? form)]) -> (@ form)
+  (let ([atom (layout-def.helper l)])
+    (when (and atom (!= atom (def.atom (sure cur-fn))))
+      (let ([f (sure (lib-ref (def.lib l) atom))])
+        (drop (cleanup! f id))
+        (return (row (definition-id f) id)))))
   (let ([p (layout-def.package l)] [links (layout-def.children l)]
         [tmp (if (and (or p links) (not (form-id? id)))
                  (private "release") none)]
@@ -1299,7 +1324,6 @@
         [call (row (runtime "owned-free!") (row (private "i32") obj) bytes)])
     (when links
       (effect! fx-read -1 w-free!)
-      (when (>= depth 128) (expansion-limit "inline depth" 128))
       (let ([start (row (private "begin"))] [last start])
         (while-some (edge links (owned-field.next edge))
           (inline-work!)
@@ -1307,7 +1331,7 @@
                 [key (private "child")]
                 [b (row key (row (definition-id f) obj))]
                 [child ((@ layout-def) (nth-layout t))]
-                [drop (release-tree child key (+ 1 depth))]
+                [drop (release-tree child key)]
                 [step (row (if (at-maybe? t)
                                (row (sym w-if-some) b drop (row (sym w-nop)))
                                (row (sym w-let) (row b) drop)))])
@@ -1321,7 +1345,9 @@
   (unless (= (resource-mode t) 3) (linear-error id))
   (effect! fx-release -1 w-free!)
   (effect! fx-write -1 w-free!)
-  (release-tree ((@ layout-def) (nth-layout t)) id 0))
+  (let ([l ((@ layout-def) (nth-layout t))])
+    (when (> (layout-def.depth l) 128) (expansion-limit "inline depth" 128))
+    (release-tree l id)))
 
 (func (disposer [b (@? form)] [vars (@? local)] [id (@ form)] [t i32])
   -> (@ form)
@@ -1331,10 +1357,8 @@
   (when-is (f fn (definition (third b)))
     (when (and (= (def.lib f) (base-lib)) (= (fn.params f) 1)
                (= (^ ((@ i32) (fn.param-types f))) t) (not (fn.result f)))
-      (let ([e (invoke! f b)])
-        (loans! e vars)
-        (cleanup! e)
-        (return (row (definition-id f) id)))))
+      (loans! (cleanup! f b) vars)
+      (return (row (definition-id f) id))))
   (linear-error b))
 
 ;; Each successful acquisition protects the next one. A scoped

@@ -175,8 +175,12 @@
 
 ;; A composite is heap-only. Every stored place in one is an owning
 ;; link. Retain that distinction after lowering own and own? to @ and @?.
+;; A marker during field validation becomes the plan once offsets
+;; are known. Only complete layouts may be children.
+(define-record-type release-plan (fields links cost depth helper))
 (define *composites* (make-weak-eq-hashtable))
 (define (composite? l) (hashtable-ref *composites* l #f))
+(define (release-helper plan) (and plan (release-plan-helper plan)))
 (define (child-field? t) (or (clause? t 'own) (clause? t 'own?)))
 (define (check-storage! t)
   (cond
@@ -200,13 +204,13 @@
        (and (or (not (package-of t)) (package-prefix? t)
                 (not (eq? (layout-def-name (layout-base t))
                           (layout-def-name l))))
-            (or (not (composite? t))
-                (for-all
-                 (lambda (f)
-                   (let ([of (place-of (field-place f))])
-                     (or (not (place? of))
-                         (older? (place-of of) (+ depth 1)))))
-                 (hashtable-ref *layout-ops* t '()))))]))
+            (let ([plan (composite? t)])
+              (or (not plan)
+                  (for-all
+                   (lambda (f)
+                     (older? (place-of (place-of (field-place f)))
+                             (+ depth 1)))
+                   (release-plan-links plan)))))]))
   (define (data-field f)
     (let* ([t (cadr f)] [d (field-word t)])
       (cond
@@ -272,7 +276,7 @@
        (when (or base (and (pair? (cdr fields)) (eq? (caadr fields) 'sub)))
          (bad-package))
        (let ([result (map-in-order transform (cdr fields))])
-         (unless (and bytes source slot?) (bad-package))
+         (unless (and bytes slot?) (bad-package))
          (register (make-package l bytes source))
          result))]
     [(package-of base)
@@ -291,6 +295,28 @@
           (unless (child-field? t) (check-storage! t))))
       fields)
      (if (composite? l) (map-in-order data-field fields) fields)]))
+
+;; The field operators are in reverse declaration order. A child
+;; already has its complete plan, so shared subtrees cost one lookup
+;; per link. Saturate before counting the next occurrence.
+(define (plan-release! l)
+  (define cost 0)
+  (define depth 0)
+  (define (link? f)
+    (let ([of (place-of (field-place f))])
+      (and (place? of)
+           (let ([p (composite? (place-of of))])
+             (expansion-charge! 3 1)
+             (set! cost (min 4 (+ cost 1 (if p (release-plan-cost p) 0))))
+             (set! depth (max depth (+ 1 (if p (release-plan-depth p) 0))))
+             #t))))
+  (let* ([links (filter link? (hashtable-ref *layout-ops* l '()))]
+         ;; A quote separates Schwa forms, even inside a name.
+         [f (and (= cost 4) (<= depth 128)
+                 (make-fn* (sym "release'" (layout-def-name l))
+                           (list (list 'p 'own l)) #f '((free! p)) #f #f))])
+    (when f (def! (fn-name f) f))
+    (hashtable-set! *composites* l (make-release-plan links cost depth f))))
 
 (define (checked-definition! form)
   (define (public? t) (not (or (place? t) (nominal? t))))
@@ -492,10 +518,14 @@
   (define home (base-lib))
   (define slices (and *cur-fn* (fn-views *cur-fn*)))
   (define asserted? #f)
-  ;; A mark needs an exceptional path if the body can call code
-  ;; outside the private runtime or contains an explicit throw.
+  ;; Only declared bounds survive an edit to a callee's body.
+  ;; Count each operand and each acquisition in its own scope.
   (define hazards 0)
   (define (hazard!) (set! hazards (+ hazards 1)))
+  (define (call-hazard! d)
+    (let ([bound (effects-of d)])
+      (when (or (not bound) (assq 'throw bound) (assq 'host bound))
+        (hazard!))))
   (define formals '())
   (define (formal v)
     (let ([p (assq v formals)]) (and p (cdr p))))
@@ -664,7 +694,7 @@
              (let ([a (scalar (car args) vars)])
                (cons a (operands (cdr modes) (cdr args) vars)))]))
         (unless (= (length modes) (length (cddr x))) (bad-package))
-        (hazard!)
+        (call-hazard! sig)
         (cost 'call x
               (cons* 'call (private (sigdef-name sig)) (resource-code v)
                      (operands modes (cddr x) vars))))))
@@ -1040,7 +1070,7 @@
         [else
          (let ([arg (scalar (car args) vars)])
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]))
-    (hazard!)
+    (call-hazard! f)
     (let* ([ps (and (fn? f) (fn-views f))]
            [args (cond
                    [ps
@@ -1057,10 +1087,10 @@
   ;; lexical environment keyed by the same identifiers as the expander.
   ;; A direct constructor already has a private local for its stores.
   ;; Extend that let around the continuation instead of copying the word.
-  (define (introduce v name k)
+  (define (introduce v k)
     (let* ([code (resource-code v)]
            [ctor? (eq? (resource-mode v) 'constructed)]
-           [bs (if ctor? (cadr code) (list (list (private name) code)))]
+           [bs (if ctor? (cadr code) (list (list (private 'owned) code)))]
            [writes (if ctor? (list-head (cddr code) (- (length code) 3))
                        '())])
       (carry (k (caar bs))
@@ -1130,9 +1160,8 @@
                       made))
                   (when (and t (not (eq? t type))) (bad-linear))
                   (if (eq? (resource-mode v) 'constructed)
-                      (wrap bs (introduce v (id-name name)
-                                 (lambda (id) (bound id '()))))
-                      (let ([id (private (id-name name))])
+                      (wrap bs (introduce v (lambda (id) (bound id '()))))
+                      (let ([id (private 'linear)])
                         (bound id (cons (list id (resource-code v)) bs)))))]
                [(and bare? (token-type a)) (bad-linear)]
                [(proof? init)
@@ -1292,9 +1321,11 @@
            fields)
           (set! fields
                 (append fields
-                        (list
-                         (list (package-bytes pkg) (layout-def-size layout))
-                         (list (package-source pkg) 1))))))
+                        (list (list (package-bytes pkg)
+                                    (layout-def-size layout)))
+                        (if (package-source pkg)
+                            (list (list (package-source pkg) 1))
+                            '())))))
       (when (or (sealed-tag layout) (pair? (layout-params layout))
                 (zero? (layout-def-size layout)))
         (row-error layout "expected a fixed layout"))
@@ -1362,36 +1393,39 @@
         (if owned?
             (make-resource l (append init (list p)) 'constructed)
             (scoped l p (list init))))))
-  ;; The field operators are already in reverse declaration order.
-  ;; Only composite layouts can contribute owned links. Lower each
-  ;; once and charge it like an inline, including under a cleanup.
-  (define (release t code depth)
+  ;; Emit a shared body just once, at its own definition. The same
+  ;; call is valid for explicit disposal and for a scope's restoration.
+  (define (release t code)
+    (let* ([plan (composite? t)] [f (release-helper plan)])
+      (when (and plan (> (release-plan-depth plan) 128))
+        (limit-hit "inline depth" 128))
+      (cond
+        [(and f (not (eq? f *cur-fn*)))
+         (effect-call! f '() '((#f . cleanup)))
+         (list (private (fn-name f)) code)]
+        [else (direct t code plan)])))
+  (define (direct t code plan)
     (let* ([pkg (and (package-prefix? t) (package-of t))]
-           [many? (composite? t)]
-           [id (if (or (id? code) (not (or pkg many?))) code
-                   (private 'object))]
+           [id (if (or (id? code) (not (or pkg plan))) code
+                   (private 'release))]
            [size (if pkg
                      (list (private (sym (layout-def-name t) "."
                                          (package-bytes pkg))) id)
                      (layout-def-size t))]
            [free `(,(runtime 'owned-free!) (i32 ,id) ,size)])
       (define (child f)
-        (when (>= depth 128) (limit-hit "inline depth" 128))
         (expansion-charge! 2 1)
         (let* ([of (place-of (field-place f))]
                [p (private 'child)]
                [get (list (private (op-name f)) id)]
-               [drop (release (place-of of) p (+ depth 1))])
+               [drop (release (place-of of) p)])
           (if (place-maybe? of)
               `(if-some (,p ,get) ,drop (nop))
               `(let ([,p ,get]) ,drop))))
-      (when (or pkg many?) (effect! 'read #f 'free!))
-      (let ([body (if many?
-                      (let ([links
-                             (filter (lambda (f)
-                                       (place? (place-of (field-place f))))
-                                     (hashtable-ref *layout-ops* t '()))])
-                        `(,(private 'begin) ,@(map child links) ,free))
+      (when (or pkg plan) (effect! 'read #f 'free!))
+      (let ([body (if plan
+                      `(,(private 'begin)
+                        ,@(map child (release-plan-links plan)) ,free)
                       free)])
         (if (eq? code id) body `(let ([,id ,code]) ,body)))))
   (define (dispose! v)
@@ -1399,7 +1433,7 @@
       (unless (layout-def? t) (bad-linear))
       (effect! 'release #f 'free!)
       (effect! 'write #f 'free!)
-      (release t (resource-code v) 0)))
+      (release t (resource-code v))))
   ;; The designated consumer receives this exact binding on every exit.
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
@@ -1425,7 +1459,7 @@
             (unless (and (list? b) (= (length b) 3) (id? (car b)))
               (bad-linear))
             (let ([v (take! (value (cadr b) vars) vars)])
-              (introduce v (id-name (car b))
+              (introduce v
                 (lambda (id)
                   (let* ([p (bind (resource-type v) id 'auto)]
                          [restore (if (named? (caddr b) 'free!)
@@ -1604,7 +1638,7 @@
                                 (or (fn-views f) '())))
                 (bad-linear))
               (when (or (fn-views f) (loaned? vars)) (lifetime))
-              (hazard!)
+              (call-hazard! f)
               (let ([args (body (cddr x) vars)])
                 (effect-call! f '() (loan-stack vars))
                 (linear-exit!)

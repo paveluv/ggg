@@ -1826,7 +1826,9 @@
   [family (@? layout-def)]              ; the family it is a kind of
   [sum (@? sum-def)]                    ; a family's sum
   [package (@? package)]                ; only on a prefix with a witness
-  [children (@? owned-field)])          ; owned fields, last to first
+  [children (@? owned-field)]           ; owned fields, last to first
+  [depth i32] [weight i32]              ; height and capped release cost
+  [helper i32])                         ; private release function atom
 
 (func (package-base [l (@ layout-def)]) -> (@? layout-def)
   (when-some (b (layout-def.base l))

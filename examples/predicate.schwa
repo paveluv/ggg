@@ -4,8 +4,7 @@
 (layout predicate
   (exists E)
   [test (fn [x i32] [env (@ E)] -> i32 (effects read))]
-  [bytes allocation-size]
-  [who allocation-source])
+  [bytes allocation-size])
 
 (layout threshold (sub predicate) [limit i32])
 
@@ -19,6 +18,7 @@
       [limit n])))
 
 (func (accepts? [f (@ predicate)] [x i32]) -> i32
+  (effects read)
   (unpack (p f) (call (predicate.test p) x p)))
 
 (func (run [n i32] [x i32]) -> i32

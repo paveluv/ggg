@@ -62,6 +62,17 @@ for (const flags of [[], ['--chez']]) {
 (run)
 `, [43, 43, 43, 43, 43, 44], [6003, 6003, 6006, 6006]);
 
+  // Losing the source word moves the payload. Removing the size is
+  // invalid, and rollback must retain the compact construction.
+  check(flags, `
+${header.replace(' [who allocation-source]', '')}
+(run)
+${header.replace('[bytes allocation-size] ', '')}
+(run)
+${header}
+(run)
+`, [42, 42, 42], [6006]);
+
   // Swapping declarations, widening bounds, changing receiver rights
   // or substituting slots must all recheck the existing construction.
   const swapped = header.replace('[get ' + slot + '] [also ' + slot + ']',
