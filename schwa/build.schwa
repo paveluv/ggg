@@ -42,7 +42,7 @@
   (export build-roots! build-file check-file! check-rest! compiler-begin!
           session-lib import!
           import-named library-file header-layer! export! load-library!
-          form-said clause? checked-header? library-path
+          form-said clause? checked-header? checked-profiles library-path
           library-folder! mistakes-said! mistakes-text stopped
           define-form! definition-begins! own-names! sums-later! sums-whole!
           name<? in-folder folder-count layer-may-import? each-of
@@ -2961,33 +2961,38 @@
        (= (form-kind (form-car c)) kind-symbol)
        (= (form-atom (form-car c)) word)))
 
-;; In this pilot the complete interface is a single checked module.
-;; Scan before handling imports, including on session reload.
+;; Decide the mode before resolving imports. Only a module publishes a
+;; host entry or carries an audio profile.
 (func (checked-header? [clauses (@? form)] [module i32] [line i32]) -> i32
-  (let ([rest clauses])
+  (let ([rest clauses] [safe 0])
     (while rest
-      (when (clause? (form-car rest) w-checked)
-        (unless (and module (= clauses rest)
-                     (not (form-cdr (form-car rest))))
-          (observing (see-rule "S4000"))
-          (fail-at c-path line
-                   "S4000: checked needs a single module without imports"))
-        (let ([tail (form-cdr rest)])
-          (while tail
-            (let ([p (form-car tail)])
-              (unless (clause? p w-profile)
-                (fail-at c-path line
-                  "S4000: checked needs a single module without imports"))
-              (unless (and (form-list? p) (= (form-length p) 3)
-                           (form-id? (form-car (form-cdr p)))
-                           (= (form-car (form-cdr (form-cdr p)))
-                              (form-symbol (sure c-forms) w-audio)))
-                (fail-at c-path line
-                         "S6003: expected (profile function audio)")))
-            (set! tail (form-cdr tail))))
-        (return 1))
-      (set! rest (form-cdr rest))))
-  0)
+      (let ([p (form-car rest)])
+        (cond
+          [(and (= clauses rest) (clause? p w-checked) (not (form-cdr p)))
+           (set! safe 1)]
+          [(and safe module (clause? p w-profile))
+           (unless (and (form-list? p) (= (form-length p) 3)
+                        (form-id? (form-car (form-cdr p)))
+                        (= (form-car (form-cdr (form-cdr p)))
+                           (form-symbol (sure c-forms) w-audio)))
+             (fail-at c-path line "S6003: expected (profile function audio)"))]
+          [(or (clause? p w-checked)
+               (and safe (not (or (clause? p w-import)
+                                  (and (not module)
+                                       (or (clause? p w-export)
+                                           (clause? p w-layer)))))))
+           (observing (see-rule "S4000"))
+           (fail-at c-path line "S4000: invalid checked header")]))
+      (set! rest (form-cdr rest)))
+    safe))
+
+(func (checked-profiles [clauses (@? form)]) -> (@? form)
+  (let ([out (@? form) none])
+    (while clauses
+      (when (clause? (form-car clauses) w-profile)
+        (set! out (form-cons (sure c-forms) (form-car clauses) out 0)))
+      (set! clauses (form-cdr clauses)))
+    out))
 
 ;; Reads what a header says of its library's layer, and checks what it
 ;; holds: a library says its layer once, and a module's top file has
@@ -2997,9 +3002,9 @@
 (func (header-layer! [l (@ lib)] [clauses (@? form)] [line i32])
   (when (checked-header? clauses (lib.module l) line)
     (set! (lib.checked l) 1)
-    (set! (lib.profiles l) (form-cdr clauses))
+    (set! (lib.profiles l) (checked-profiles clauses))
     (observing (see-checked))
-    (return))
+    (set! clauses (form-cdr clauses)))
   (let ([said 0]
         [exports 0])
     (while clauses
@@ -3020,7 +3025,8 @@
                  (set! (lib.layer l) (i32 (form-int-value (form-car n)))))
                (set! n (form-cdr n))))]
           [(clause? c w-export) (when (form-cdr c) (set! exports 1))]
-          [(clause? c w-import) (nop)]
+          [(or (clause? c w-import) (and (lib.checked l)
+                                     (clause? c w-profile))) (nop)]
           [(and (clause? c w-uninterruptible) (not (form-cdr c))
                 (not (lib.module l)))
            (set! (lib.uninterruptible l) 1)]
@@ -3049,6 +3055,7 @@
                   (string-of "a module's top file exports nothing: no "
                              "library imports it, and what the host is "
                              "given, expose gives")))]
+      [(and (lib.checked l) (= said 0)) (set! (lib.layer l) 0)]
       [(= said 0)
        (fail-at c-path line
                 (string-of "a library says its layer, (layer n): what has "
@@ -3161,6 +3168,10 @@
 ;; Gives a library's code a name that an import brings. Two imports may
 ;; not give one name two meanings, but as gives-way? says.
 (func (import-name! [l (@? lib)] [atom i32] [given (@? def)] [line i32])
+  (when (and l (lib.checked (sure l)))
+    (checked-name! atom line)
+    (when (schwas? atom)
+      (fail-at c-path line "S4000: reserved import name")))
   (let ([old (lib-ref l atom)]
         ;; what a library loaded open has under the name now
         [d (if-some (g given) (then (open-now g)) (else none))])
@@ -3318,6 +3329,10 @@
     (let ([from (load-library! name line)]
           [table (if (= kind w-internals) (lib.defs from) (lib.exports from))]
           [listed (vec-of c-who i32)])
+      (when (or (!= (lib.checked l) (lib.checked from))
+                (and (lib.checked l) (= kind w-internals)))
+        (fail-at (lib.path l) line
+                 "S4000: import requires matching checked modes and exports"))
       ;; what is in a module's top file is for no other file, but a test
       ;; may look into that as it does into a library
       (when (and (lib.module from) (!= kind w-internals))
@@ -3388,6 +3403,9 @@
                           (str (form-said name))
                           ", which it neither defines nor imports"
                           (str (meant name wants-any none)))))
+    (when (and (lib.checked l)
+               (not (and (is? fn d) (lib.checked (sure (def.lib (sure d)))))))
+      (fail-at c-path line "S4000: export a checked function"))
     (map-put! (lib.exports l) (form-atom name) (i32 d))
     (when (one-of (def.kind (sure d)) def-layout def-struct)
       (let ([names (if (= (def.kind (sure d)) def-layout)
@@ -3895,8 +3913,9 @@
             (frame-back! mark)))))
     (checking-rest! 0)
     (when (vec-count (sure said)) (throw stopped))
-    (for (k 0 (vec-count (sure c-libs)))
-      (let ([l ((@ lib) (vec-i32 (sure c-libs) k))])
+    ;; Publish dependencies before checking any client's connections.
+    (for (k 0 (vec-count (sure c-loaded)))
+      (let ([l ((@ lib) (vec-i32 (sure c-loaded) k))])
         (when (lib.checked l) (verify-effects! l none 0))))
     (vec-count rest)))
 
@@ -3943,10 +3962,14 @@
         (fail "S4000: a checked session has no child"))
       (when (checked-header? imports (not above) 0)
         (set! (lib.checked l) 1)
-        (set! (lib.profiles l) (form-cdr imports))
+        (when above (fail "S4000: checked needs a root session"))
+        (set! (lib.profiles l) (checked-profiles imports))
         ;; A later statement can open a frame. Give private helpers
         ;; a shared piece now, without importing any names.
         (runtime! (load-meta "checked-runtime"))
+        (each-of imports w-import (spec)
+          (import! l spec 0 0)
+          (in-lib! l))
         (set! imports none))
       (while imports
         (let ([form (form-car imports)])

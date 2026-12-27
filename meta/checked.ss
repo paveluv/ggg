@@ -1,5 +1,8 @@
-;;; meta/checked.ss — the closed, checked CPU subset. Every load needs
+;;; meta/checked.ss — the checked CPU subset. Every load needs
 ;;; a bounded index, either from a lookup or from a walk.
+
+(define (checked-fn? f)
+  (and (fn? f) (fn-lib f) (lib-checked? (fn-lib f))))
 
 (define (checked-scalar? x)
   (and (id? x)
@@ -318,23 +321,30 @@
     (when f (def! (fn-name f) f))
     (hashtable-set! *composites* l (make-release-plan links cost depth f))))
 
-(define (checked-definition! form)
+(define (checked-name! name)
+  (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
+                     slice-at slice-at? each each-view ^ if-some is?
+                     case-is wrap unwrap effects with-frame frame-zeroed new
+                     new-owned with-cleanup free! pack unpack call own?
+                     exists fn allocation-size allocation-source
+                     vec-of with-view with-view! vec-count vec-reserve!
+                     vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
+    (schwa-error "S4000: reserved checked operation ~a" name)))
+
+(define (checked-definition! form inline?)
+  ;; Library and inline functions share a numeric and slice interface.
+  (define restricted? (or inline? (not (lib-module? *lib*))))
   (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
+  (when (and restricted? (not (eq? (car form) 'func)))
+    (schwa-error "S4000: checked libraries define functions only"))
   ;; Reserve checked operations at the declaration, before resolving
   ;; calls, tail calls or macro uses. Locals remain independent.
   (when (pair? (cdr form))
     (let* ([head (cadr form)] [name (if (pair? head) (car head) head)])
-      (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
-                         slice-at slice-at? each each-view ^ if-some is?
-                         case-is wrap unwrap effects with-frame frame-zeroed new
-                         new-owned with-cleanup free! pack unpack call own?
-                         exists fn allocation-size allocation-source
-                         vec-of with-view with-view! vec-count vec-reserve!
-                         vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
-        (schwa-error "S4000: reserved checked operation ~a" name))))
+      (checked-name! name)))
   (when (and (memq (car form) '(buffer data)) (>= (length form) 3))
     (check-storage! (caddr form)))
   (case (car form)
@@ -408,7 +418,8 @@
                            (pair? (cdr tail)))
                       (cddr tail)
                       tail)]
-            [type? (if (eq? (car form) 'host-func)
+            [view? (if restricted? slice-mode view-mode)]
+            [type? (if (or restricted? (eq? (car form) 'host-func))
                        (lambda (x) (memq x '(i32 i64 f32 f64)))
                        (lambda (x)
                          (when (and (not (eq? (car form) 'func))
@@ -422,7 +433,7 @@
                                (and (list? p) (= (length p) 2)
                                     (or (type? (cadr p))
                                         (and (eq? (car form) 'func)
-                                             (view-mode (cadr p))))))
+                                             (view? (cadr p))))))
                              (cdadr form))
                     (or (null? tail) (not (eq? (car tail) '->))
                         (and (pair? (cdr tail))
@@ -1027,6 +1038,7 @@
   ;; compile-time loan survives while checking subsequent arguments.
   (define (call x vars f)
     (define outer-pending pending)
+    (define first-view #f)
     (define (operands ps args vars i mapping)
       (cond
         [(null? ps)
@@ -1064,9 +1076,13 @@
          (let* ([v (view (car args) vars)]
                 [p (borrow v (cdar ps) vars)]
                 [pair `(values ,(at p (proof-offset p)) ,(extent p))])
-           (cons (car (capture v (list pair)))
-                 (operands (cdr ps) (cdr args) (cons (cons #f p) vars)
-                           (+ i 1) mapping)))]
+           ;; Hoist only the first capture. Its arguments can now
+           ;; borrow both ABI words without reordering other effects.
+           (let ([first? (and (= i 0) (inline? f))])
+             (when first? (set! first-view v))
+             (cons (if first? pair (car (capture v (list pair))))
+                   (operands (cdr ps) (cdr args) (cons (cons #f p) vars)
+                             (+ i 1) mapping))))]
         [else
          (let ([arg (scalar (car args) vars)])
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]))
@@ -1080,7 +1096,8 @@
                     (let ([args (body (cdr x) vars)])
                       (effect-call! f '() (loan-stack vars))
                       args)])]
-           [code (cost 'call x (cons (car x) args))]
+           [call (cost 'call x (cons (car x) args))]
+           [code (if first-view (car (capture first-view (list call))) call)]
            [type (and (fn? f) (linear-result f))])
       (if type (make-resource type code 'fresh) code)))
   ;; Keep scalar bindings flat. Views and elements live only here, in a
@@ -1630,7 +1647,7 @@
                      (cons* (car x) (cadr x) (body (cddr x) vars))))))]
            [(return_call)
             (let ([f (lookup (cadr x))])
-              (unless (and (fn? f) (eq? (fn-lib f) home)) (outside))
+              (unless (checked-fn? f) (outside))
               (when (or result (linear-result f)
                         (exists (lambda (p)
                                   (or (linear-handle? (cdr p))
@@ -1721,7 +1738,8 @@
                    (read-field x vars d slot))]
              [(macro? d)
               (in-macro d (value (macro-expand d x) vars))]
-             [(and (or (fn? d) (sigdef? d)) (eq? (def-lib d) home))
+             [(and (or (fn? d) (sigdef? d)) (def-lib d)
+                   (lib-checked? (def-lib d)))
               (call x vars d)]
              [(or (memq head alike-ops)
                   (memq head '(begin drop return select nop unreachable

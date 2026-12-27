@@ -375,6 +375,8 @@ node tests/effects.mjs
 node tests/effects-session.mjs
 node tools/sessions.mjs tests/fixtures/checked-session.schwa '(checked)'
 node tests/checked-session.mjs
+node tests/checked-library.mjs
+node tests/library-session.mjs
 node tests/linear.mjs
 node tests/linear-session.mjs
 node tests/existential.mjs

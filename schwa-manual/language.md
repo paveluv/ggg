@@ -23,20 +23,32 @@ writes them for the GPU as well ([shaders.md](shaders.md)).
 
 ## Checked prefix pilot
 
-A `(checked)` module can sum a prefix without accepting an address
-from its caller. This is the complete
-[prefix sum](../examples/prefix-sum.schwa).
+The [client](../examples/prefix-sum.schwa) owns the buffer. It checks
+the length and lends a view to a [library](../kernels/words.schwa).
 
 ```scheme
-(module (examples prefix-sum) (checked))
+(module (examples prefix-sum) (checked)
+  (import (kernels words)))
+
 (buffer words i32 4096)
 
 (func (sum [n i32]) -> i32
-  (let ([s 0] [xs (slice-prefix words n)])
-    (each (p xs) (inc! s (^ p)))
-    s))
+  (total (slice-prefix words n)))
 
 (expose "sum" sum)
+```
+
+The library knows the length in elements. It cannot name the client's
+buffer or retain the view.
+
+```scheme
+(library (kernels words) (checked)
+  (export total))
+
+(func inline (total [xs (slice i32)]) -> i32 (effects read)
+  (let ([s 0])
+    (each (p xs) (inc! s (^ p)))
+    s))
 ```
 
 The caller supplies an `i32` count. Both −1 and 4097 trap before any
@@ -59,7 +71,8 @@ in order. The sum wraps like `i32.add`. See
   ends the innermost walk. Both release the current element and
   restore any [frames](#frame-regions) crossed by the transfer.
 
-Use `(checked)` first, optionally followed by
+Use `(checked)` first. A module can follow it with
+[imports](#checked-libraries) and
 [audio profiles](#checked-effects-and-audio-profiles).
 Exposed functions take scalar parameters and return a scalar or
 no value. Internal functions can also pass and return
@@ -72,7 +85,7 @@ including [checked vectors](#checked-vectors). The scalar types are
 `let`, `begin`, `if`, `select`, `return`, `drop` and local updates.
 Expression macros must expand into supported forms. The compiler checks
 both branches and unused functions. It accepts reviewed numeric
-host functions. It rejects library imports, raw addresses, raw loads
+host functions. It rejects unchecked imports, raw addresses, raw loads
 and stores, shared memory and the three-part `each`. Ordinary modules
 keep that walk.
 
@@ -100,6 +113,51 @@ After the entire stack unwinds, the checked REPL resets the private
 frame and heap. No address escapes and each new allocation initializes
 its contents. This preserves earlier writes to declared buffers.
 It cannot replay a skipped user cleanup.
+
+### Checked libraries
+
+A checked library defines functions. It may import checked libraries
+and export functions, including re-exports. Its layer defaults to zero.
+The usual [layer rules, filters and prefixes](#libraries-and-modules)
+apply. For example, change the client above to use
+`(import (prefix (only (kernels words) total) words:))` and call
+`(words:total (slice-prefix words n))`. The permission and effect
+checks follow the original declaration through aliases. The same name
+in a different library denotes a separate declaration.
+
+- Use numeric scalar parameters or [borrowed slices](#borrowing-slices).
+  A shared `(slice i32)` permits reads. A `(mut (slice i32))` borrows
+  exclusively. Both loans end when the call returns. Return one numeric
+  scalar or no value. These rules apply to private helpers too.
+- The module declares global storage and any host functions. A library
+  can access its arguments and use private temporary storage. It cannot
+  access the client's globals by name, consume a caller's owner, retain
+  a borrow, or reenter the host. Both compilers check every dependency,
+  including unused functions. Imports between modes and checked
+  `internals` imports fail.
+- `export` makes a function available to Schwa clients. A module's
+  `expose` gives the host a local entry with a scalar interface. Use a
+  local wrapper like `sum` to establish the bounds before calling
+  a library.
+- Choose `func inline` to expand the body at a direct call. Plain
+  `func` passes a view as a base and element count. Neither needs a
+  descriptor, wrapper allocation or permission flag. Checked inline
+  functions in modules have the same parameter and result restrictions.
+  Argument evaluation stays left to right, once each. The public
+  contract applies to both code shapes.
+
+For example, a library could export the following function.
+
+```scheme
+(func inline (inner) -> i32 (effects read) 42)
+```
+
+A client calling it in `(func (outer) -> i32 (effects) (inner))`
+gets `S6003` even though today's body reads nothing. The library can
+change the implementation within its promise. Omit `(effects read)`
+to publish the inferred effects instead. A change to that summary is
+an interface change. Use [describe](tools.md#checking-a-prefix) to
+inspect both the current implementation and the public contract.
 
 ### Subviews and indexed reads
 
@@ -220,7 +278,7 @@ the element count. No descriptor or permission flag is passed.
   [declared bound](#checked-effects-and-audio-profiles) applies to
   all buffers. `no-checks` still rejects calls.
 - Views and element places cannot escape through results, records,
-  callback signatures or exports. Passing a raw pair of integers
+  callback signatures or host entries. Passing a raw pair of integers
   in place of a slice fails with `S4000`.
 
 A temporary store destination fixes the address without taking a
@@ -647,8 +705,11 @@ sets an upper bound. `(effects)` means none of the listed operations.
 Local arithmetic and local assignment need no effect. Inference follows
 direct calls through recursion, including tail calls. It checks both
 arms of a conditional, macro expansions and unused definitions before
-optimization. A direct call uses the effects actually inferred even if
-the function allows more.
+optimization. A direct call within the defining file uses inferred
+effects even if the function allows more. Calls across a
+[checked library](#checked-libraries) boundary use the declared bound
+when present, including calls through a callback or an inline expansion.
+An omitted bound publishes the inferred summary.
 
 ```scheme
 (signature (adjust [n i32]) -> i32 (effects))

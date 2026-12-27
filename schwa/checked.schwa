@@ -1,4 +1,4 @@
-;;; A closed CPU module. Resolve lexical identities and expand macros
+;;; Checked CPU code. Resolve lexical identities and expand macros
 ;;; before admitting operations to the ordinary expander. Only this
 ;;; pass may issue a load, store or the base and count of a call.
 
@@ -7,7 +7,8 @@
   (import (ggg base) (ggg heap) (ggg atoms) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
-  (export checked-definition! checked-body checked-expression checked-number
+  (export checked-name! checked-definition! checked-body
+          checked-expression checked-number inline-body
           check-public! slice-form resource-type bad-package scalar?
           owner-field? bad-owner plan-release!
           construction new-fields! init-field!))
@@ -135,22 +136,25 @@
           (record-type? t)
           (and (= kind w-func) (= (resource-mode (resource-type t)) 3)))))
 
+(func (checked-name! [w i32] [line i32])
+  (when (or (and (>= w w-checked) (<= w w-each-view))
+            (and (>= w w-with-frame) (<= w w-effects))
+            (and (>= w w-new-owned) (<= w w-own?))
+            (one-of w w-call w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
+    (let ([id (sym w)])
+      (refuse id line
+              (string-of "S4000: reserved checked operation "
+                         (str (form-name (sure c-forms) id)))))))
+
 (func (checked-definition! [form (@? form)] [line i32])
-  ;; A declaration must mean the same thing to an ordinary call, a
-  ;; tail call and describe. Locals have their own namespace.
+  ;; Libraries cannot reach client globals or reenter the host.
+  (unless (or (lib.module (sure c-lib)) (at-head form w-func))
+    (refuse form line "S4000: checked libraries define functions only"))
   (when (rest form)
-    (let ([head (second form)]
+    (let ([head (if (and (at-head form w-func) (= (second form) (sym w-inline))
+                         (after form)) (third form) (second form))]
           [name (if (= (form-kind head) kind-pair) (first head) head)])
-      (when (form-id? name)
-        (let ([w (form-atom name)])
-          (when (or (and (>= w w-checked) (<= w w-each-view))
-                    (and (>= w w-with-frame) (<= w w-effects))
-                    (and (>= w w-new-owned) (<= w w-own?))
-                    (= w w-call)
-                    (one-of w w-^ w-if-some w-is? w-case-is w-wrap w-unwrap))
-            (refuse name line
-                    (string-of "S4000: reserved checked operation "
-                               (str (form-name (sure c-forms) name)))))))))
+      (when (form-id? name) (checked-name! (form-atom name) line))))
   (case (form-atom (first form))
     [(w-macro w-handle) (return)]
     [(w-alias)
@@ -214,34 +218,41 @@
          (set! ps (rest ps))))
      (return)]
     [(w-func w-signature w-host-func w-hook w-impl)
-     (when (and (rest form) (= (form-kind (second form)) kind-pair))
-       (let ([params (rest (second form))] [tail (after form)]
-             [kind (form-atom (first form))])
-         (while params
-           (let ([p (first params)])
-             (unless (and (= (form-length p) 2)
-                          (or (checked-type? kind (second p))
-                              (and (= kind w-func)
-                                   (or (slice-form (second p))
-                                       (owner-form? (second p))
-                                       (resource-type (second p))))))
+     (let ([kind (form-atom (first form))]
+           [copy (and (= kind w-func) (rest form)
+                      (= (second form) (sym w-inline)))]
+           [simple (or copy (not (lib.module (sure c-lib))))])
+       (when copy (set! form (rest form)))
+       (when (and (rest form) (= (form-kind (second form)) kind-pair))
+         (let ([params (rest (second form))] [tail (after form)])
+           (while params
+             (let ([p (first params)])
+               (unless (and (= (form-length p) 2)
+                            (or (and (= kind w-func) (slice-form (second p)))
+                                (if simple (scalar? (second p))
+                                    (or (checked-type? kind (second p))
+                                        (and (= kind w-func)
+                                             (or (owner-form? (second p))
+                                                 (resource-type
+                                                  (second p))))))))
+                 (refuse form line
+                          "S4000: expected a checked value type")))
+             (set! params (rest params)))
+           (when (and tail (= (first tail) (sym w-->)))
+             (unless (and (rest tail)
+                          (if simple (scalar? (second tail))
+                              (checked-type? kind (second tail))))
                (refuse form line
-                        "S4000: expected a checked value type")))
-           (set! params (rest params)))
-         (when (and tail (= (first tail) (sym w-->)))
-           (unless (and (rest tail)
-                        (checked-type? kind (second tail)))
-             (refuse form line
-                      "S4000: expected a checked value type"))
-           (set! tail (after tail)))
-         (when (and tail (at-head (first tail) w-effects))
-           (when (and (= kind w-impl) (form-id? (first (second form))))
-             (fail-at c-path line
-               (string-of "S6003: invalid effects for "
-                          (str (form-name (sure c-forms)
-                                          (first (second form)))))))
-           (set! tail (rest tail)))
-         (unless (and tail (at-head (first tail) w-any)) (return))))]
+                        "S4000: expected a checked value type"))
+             (set! tail (after tail)))
+           (when (and tail (at-head (first tail) w-effects))
+             (when (and (= kind w-impl) (form-id? (first (second form))))
+               (fail-at c-path line
+                 (string-of "S6003: invalid effects for "
+                            (str (form-name (sure c-forms)
+                                            (first (second form)))))))
+             (set! tail (rest tail)))
+           (unless (and tail (at-head (first tail) w-any)) (return)))))]
     [(w-expose)
      (when (and (= (form-length form) 3) (form-id? (third form)))
        (let ([d (lib-ref c-lib (form-atom (third form)))])
@@ -1468,8 +1479,8 @@
 ;; Its snapshots and guards execute there, before later arguments.
 ;; Temporary loans stay live through the rest of this call only.
 (func (arguments [f (@ def)] [x (@? form)] [vars (@? local)]
-                 [witness (@? evidence)]) -> (@? form)
-  (let ([e (invoke! f x)]
+                 [witness (@? evidence)]) -> ((@? form) (@? evidence))
+  (let ([e (invoke! f x)] [lift (@? evidence) none]
         [n (if witness (sig.params (sure-is sig f))
                (fn.params (sure-is fn f)))]
         [types ((@ i32) (if witness (sig.param-types (sure-is sig f))
@@ -1486,7 +1497,7 @@
     (when (= at n)
       (let ([code (body args vars 0)])
         (loans! e vars)
-        (return code)))
+        (return (values code none))))
     (set! at 0)
     (while args
       (when (>= at n) (outside x))
@@ -1523,8 +1534,12 @@
           [mode
             (let ([v (borrow a vars mode)]
                   [base (address v (evidence.offset v))])
-              (set! code (capture v (row (sym w-values) base
-                                         (extent v))))
+              (set! code (row (sym w-values) base (extent v)))
+              ;; Only a leading view can move its snapshots around
+              ;; the call. No earlier operand may see a later write.
+              (if (and (not at) (not witness) (fn.inline (sure-is fn f)))
+                  (set! lift v)
+                  (set! code (capture v code)))
               (set! vars (remember vars (private "loan") v))
               (inc! at))]
           [else (set! code (scalar a vars))])
@@ -1536,7 +1551,7 @@
     (unless (= at n) (outside x))
     (set! pending previous)
     (loans! e vars)
-    (rest list)))
+    (values (rest list) lift)))
 
 ;; Hiding a concrete type changes only the proof. A direct constructor
 ;; can still share its private pointer with an enclosing binder.
@@ -1584,7 +1599,7 @@
                  (nominal? (evidence.resource (sure p))))
       (invalid-package x))
     (let ([v (sure p)] [s (nominal-def (evidence.resource v))]
-          [args (arguments s x vars (evidence.opening v))])
+          [(args unused) (arguments s x vars (evidence.opening v))])
       (cost vars x (pair (private "call")
                          (pair (definition-id s) (pair code args)))))))
 
@@ -1650,7 +1665,7 @@
        (when (and (= op w-br) (> (form-length args) 2)) (outside x))
        (when (= op w-return_call)
          (let ([d (definition (first args))])
-           (unless (and (is? fn d) (= (def.lib (sure d)) (base-lib)))
+           (unless (and (is? fn d) (lib.checked (sure (def.lib (sure d)))))
              (outside x))
            (when (loaned? vars) (lifetime x))
            (loans! (invoke! (sure d) x) vars)
@@ -1763,15 +1778,18 @@
                              w-unreachable w-i32 w-i64 w-f32 w-f64
                              w-i64-u w-f32-u)
                      (and (or (is? fn d) (is? sig d))
-                          (= (def.lib (sure d)) (base-lib))))
+                          (lib.checked (sure (def.lib (sure d))))))
            (outside x))
          (when (one-of op w-and w-or)
            (let ([before ended] [code (body args (fence vars -1) 0)])
              (set! ended before)
              (return (values (pair head code) none))))
-         (let ([code (pair head
-                           (if-is (f fn d) (then (arguments f x vars none))
-                                  (else (body args vars 0))))])
+         (let ([(tail lift) (if-is (f fn d)
+                              (then (arguments f x vars none))
+                              (else (values (body args vars 0)
+                                            ((@? evidence) 0))))]
+               [code (@ form) (pair head tail)])
+           (when-some (v lift) (set! code (sure (capture v code))))
            (when-is (s sig d) (loans! (invoke! s x) vars))
            (values (if (or (is? fn d) (is? sig d))
                        (cost vars x code)
@@ -1850,6 +1868,18 @@
     (let ([(code p) (sequence forms vars)])
       (exit! vars p forms)
       code)))
+
+;; Inline expansion must use the callee's lexical environment and
+;; types. Its physical instructions count in the caller's audit,
+;; while the source call stays behind its published contract.
+(func (inline-body [f (@ fn)] [source (@? form)]) -> (@? form)
+  (let ([caller (sure cur-fn)] [copy (mem-new c-who fn)])
+    (memory.copy copy f (size-of fn))
+    (in-fn! copy)
+    (let ([body (checked-body copy source)])
+      (in-fn! caller)
+      (audit-inline! copy)
+      body)))
 
 (func (checked-expression [form (@? form)]) -> (@? form)
   (start-effects! (sure cur-fn))

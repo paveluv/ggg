@@ -2660,6 +2660,14 @@
 ;; a shader's code.
 (func (by-offset! [made (@ node)] [to (@ node)] [from (@ node)] [a (@ node)]
                   [first i32])
+  ;; Only fold the displacement of a checked inline slice. Its base
+  ;; is immutable. Do not turn a dynamic bounds trap into a static
+  ;; error by treating that base as a literal in within-held!.
+  (when-some (i (node.first from))
+    (when (and (= (node.last from) i) (= (instr.op i) op-i32.const)
+               (instr.other i) code-lib (lib.checked (sure code-lib)))
+      (drop (stays! made))
+      (set! from (node-whole (i64-u (i32 (instr.a i)))))))
   (when (and (lit? from) (not (lit? to)) (= shading-now 0)
              (= (at-memdef (node.type made)) none))
     (when-some (r (some-or (node.held a)
@@ -8406,7 +8414,8 @@
     (unless (fn.alone (sure-is fn f)) (ref! (sure f)))
     (let ([t (signature-type (sure-is sig s))])
       ;; Every checked table assignment must satisfy its declared bound.
-      (when (and (nominal? t) (!= (def.lib (sure f)) (def.lib (sure s))))
+      (when (and (nominal? t)
+                 (not (lib.checked (sure (def.lib (sure f))))))
         (observing (see-rule "S5004"))
         (oops "S5004: callback outside the checked module"))
       (when (nominal? t) (table-entry! (sure s) (sure f)))
@@ -9372,8 +9381,10 @@
                (any-names! ((@? any-row) (fn.anys f)))
                (set! any-binding none)
                (try
-                 (materialize (ex-body ((@? form) (fn.body f)) inner want)
-                              want)
+                 (let ([source ((@? form) (fn.body f))])
+                   (when (lib.checked (sure (fn.body-lib f)))
+                     (set! source (inline-body f source)))
+                   (materialize (ex-body source inner want) want))
                  (catch (known-set k)
                    ;; what this added to the function is taken back, and
                    ;; the parameter is a variable

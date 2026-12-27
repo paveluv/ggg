@@ -134,17 +134,26 @@ The separate `checks` build option instruments memory use for debugging.
 ```sh
 ./build tool
 ./schwa-tool check examples/prefix-sum.schwa --jsonl
-./schwa-tool explain examples/prefix-sum.schwa --byte 161 --jsonl
+./schwa-tool describe examples/prefix-sum.schwa total --jsonl
+./schwa-tool explain examples/prefix-sum.schwa --byte 130 --jsonl
+./schwa-tool explain tests/fixtures/checked-walk.schwa --byte 169 --jsonl
 node tools/run.mjs out/schwac.wasm examples/prefix-sum.schwa out/sum.wasm
 ```
 
 The summary includes `checked` and, for a checked module, `hostContract`.
-Byte 161 selects `(^ p)`. Its `access` records the root `words`, the
-captured count, read permission, element width and the actual load offset.
-`guards` lists the prefix checks in evaluation order. `facts` includes
-the unit-step loop bound. Here the entry guard is `n <=u 4096` and the
-loop establishes `i <u n`. There are zero item guards. This layout gives
-`i32.load offset=16` and a 49-byte function body.
+Byte 130 selects `(slice-prefix words n)` in the client. Its `view`
+records the root `words` and the captured count. Its `guards` list
+contains one unsigned check, `n <=u 4096`. The caller is 49 bytes.
+For the equivalent local loop in the fixture, byte 169 selects `(^ p)`.
+Its `access` reports `i32.load offset=16` with zero item guards.
+The loop establishes `i <u n` on each iteration.
+
+For an imported function, `checkedEffects` describes the implementation.
+`publishedEffects` is the client's contract. `effectSource` is
+`declared` or `inferred`. Here both lists contain `read`. An explicit
+bound can be wider. The library has no ambient access to client
+globals and cannot retain a slice, recorded as `ambientAccess` and
+`sliceEscape` both set to `none`. Inspect `params` for each permission.
 
 For a function that [borrows slices](language.md#borrowing-slices),
 `describe` lists one parameter per source argument. Its `type` retains
@@ -259,8 +268,12 @@ permits it. Verify host behavior before narrowing a contract.
 Run `./build repl` and then `node tools/repl.mjs '(checked)'` to use the
 same subset at the terminal. Try `:load (examples prefix-sum)`, `(sum 0)`
 and `(sum -1)`. A session can load a module of the same mode only. The
-Chez session accepts checked statements with `--chez` and has no file
-loader. Add `'(profile render audio)'` after `'(checked)'` to check
+Chez session accepts checked statements with `--chez` and has no
+`:load` or `:in` commands. Both sessions accept imports at startup
+and as statements. For example, start with
+`node tools/repl.mjs '(checked)' '(import (kernels words))'`,
+then enter `(buffer words i32 4)` and `(total words)`.
+Add `'(profile render audio)'` after `'(checked)'` to check
 `render` as soon as it is defined. A complete file must define its
 profile entries. Edits recheck callers even when parameter and result
 types are unchanged. Failed edits leave earlier definitions and

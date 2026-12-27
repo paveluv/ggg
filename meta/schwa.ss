@@ -3745,7 +3745,7 @@
                                       [*any-names* (fn-anys f)]
                                       [*any-binding* #f])
                             (materialize
-                             (ex-body (fn-body f)
+                             (ex-body (inline-body f)
                                       (map (lambda (p w)
                                              (cons* (car p) w (cdr p)))
                                            params (vector-ref again 0))
@@ -6946,7 +6946,8 @@
       (not-a "" (caddr form) " is not a function" '(function) '()))
     (not-for-any! f "its value is not taken")
     (when (and (nominal? (signature-type sig))
-               (not (eq? (sigdef-lib sig) (fn-lib f))))
+               (not (eq? (sigdef-lib sig) (fn-lib f)))
+               (not (and (checked-fn? f) (not (lib-module? (fn-lib f))))))
       (schwa-error "S5004: callback outside the checked module"))
     (unless (or slot
                 (and (equal? (map cdr (fn-params f))
@@ -7618,15 +7619,19 @@
 ;; template writes, as if they were written there: their words mean what
 ;; they do in the library that uses the macro.
 (define (define-form! form)
-  (when (and *lib* (lib-checked? *lib*)) (checked-definition! form))
-  (let* ([head (and (pair? form) (list? form) (symbol? (car form))
+  (let* ([safe? (and *lib* (lib-checked? *lib*))]
+         [inline? (and safe? (clause? form 'func) (pair? (cdr form))
+                       (eq? (cadr form) 'inline))]
+         [form (if inline? (cons 'func (cddr form)) form)]
+         [head (and (pair? form) (list? form) (symbol? (car form))
                     (car form))]
          [definer (and head (hashtable-ref *definers* head #f))]
          [m (and head (not definer) (lookup head))])
+    (when safe? (checked-definition! form inline?))
     (cond
-      [definer (if (and *lib* (lib-checked? *lib*))
-                   (checked-define! form definer)
-                   (definer form))]
+      [definer (if safe? (checked-define! form definer) (definer form))
+               (when inline?
+                 (hashtable-set! *inline-fns* (lookup (caadr form)) #t))]
       [(eq? head 'begin) (for-each define-form! (cdr form))]
       [(eq? head 'inline)
        (schwa-error "~a: a function is defined inline with (func inline \
@@ -9181,6 +9186,14 @@
 ;; is past what memory has and stops the module. Not in another memory.
 ;; (by-offset! in schwa/expand.schwa)
 (define (by-offset! place to from a first?)
+  ;; A checked inline place is an immutable slice base. Use its
+  ;; constant address for this offset. A folded sum remains guarded
+  ;; by the slice check, even one past the caller's buffer.
+  (let ([x (node-wat from)])
+    (when (and (pair? x) (eq? (car x) 'i32.const) (number-name x)
+               *code-lib* (lib-checked? *code-lib*))
+      (stays! place)
+      (set! from (make-node (mod (cadr x) (expt 2 32)) 'lit))))
   (let ([w (node-wat to)]
         [held (and (lit? from) (not (lit? to))
                    (or (held-origin a)
@@ -9739,7 +9752,7 @@
         (fn-wat-set! f '())
         (fn-locals-set! f '())
         (fn-refs-set! f '()))
-      (if (and (fn-lib f) (lib-checked? (fn-lib f)))
+      (if (checked-fn? f)
           (checked-expand! f)
           (expand-fn-of! f))))
 
@@ -9773,7 +9786,7 @@
                           (cons* (car p) wat-name (cdr p))))
                       (fn-params f))]
            [result (fn-result f)]
-           [forms (if (and (fn-lib f) (lib-checked? (fn-lib f)))
+           [forms (if (checked-fn? f)
                       (checked-body (fn-body f) (fn-params f))
                       (fn-body f))]
            [body (ex-body forms vars (and (valued? result) result))])
@@ -9948,20 +9961,24 @@
         (when (< taken (length fns))
           (reach! (list-ref fns taken))
           (loop (+ taken 1)))))
-    ;; All definitions in a checked module must obey its contract,
-    ;; including unused ones. Their layouts must not reach the module.
-    (let ([top (def-lib (cdar *exports*))])
-      (when (and top (lib-checked? top))
-        (for-each
-         (lambda (f)
-           (unless (or (hashtable-ref reached f #f) (not (fn-body f)))
-             ;; Isolate layout changes, but enforce no-checks in
-             ;; the function body. Only erased arms suppress costs.
-             (probe (lambda ()
-                      (fluid-let ([*observed* #f]) (expand-fn! f))))))
-         (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
-               (filter fn? (vector->list (hashtable-values (lib-defs top))))))
-        (effect-check! top #f #f)))
+    ;; Check dependencies before clients, including unused imports.
+    ;; No code or storage from an unused body reaches the module.
+    (let ([top (def-lib (cdar *exports*))] [seen (make-eq-hashtable)])
+      (define (visit lib)
+        (unless (hashtable-contains? seen lib)
+          (hashtable-set! seen lib #t)
+          (for-each (lambda (e) (visit (cdr e)))
+                    (hashtable-ref *imports* lib '()))
+          (for-each
+           (lambda (f)
+             (unless (or (hashtable-ref reached f #f) (not (fn-body f)))
+               (probe (lambda ()
+                        (fluid-let ([*observed* #f]) (expand-fn! f))))))
+           (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
+                 (filter fn? (vector->list
+                              (hashtable-values (lib-defs lib))))))
+          (effect-check! lib #f #f)))
+      (when (and top (lib-checked? top)) (visit top)))
     (let ([tested (has-tests?)])
       (set! *exports*
             (remp (lambda (e)

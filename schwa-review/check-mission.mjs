@@ -30,8 +30,8 @@ function sizes(name, bytes) {
               bodies(bytes).map(b => b.length).join(' '));
 }
 
-// Exercise the proposed library's contract in one checked module today.
-// Keep the reference fixed when total moves into a checked library.
+// Keep the original two-function control alongside the imported walk.
+// tests/checked-library.mjs compares both import choices to complete WAT.
 function kernel() {
   const path = dir + '/words.wasm';
   const r = run('scheme', ['-q'], `(load "meta/load.ss")
@@ -57,6 +57,7 @@ function kernel() {
   for (const n of [-2147483648, -1, 4097, 2147483647]) {
     assert.throws(() => sum(n), WebAssembly.RuntimeError);
   }
+  sizes('imported inline', compile('examples/prefix-sum.schwa'));
   sizes('two functions', bytes);
   sizes('WAT reference', ref);
   assert.deepEqual(bytes, ref);
@@ -129,6 +130,7 @@ try {
 `);
   session('Checked inline definition', `
 (func inline (plus-one [a i32]) -> i32 (+ a 1))
+(plus-one 41)
 `);
   session('Single-heap package without source', `
 (layout source (exists T)

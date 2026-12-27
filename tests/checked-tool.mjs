@@ -51,7 +51,24 @@ const [summary] = ask(0, 'check', sum);
 assert.equal(summary.checked, true);
 assert.match(summary.hostContract, /between calls/);
 assert.match(summary.hostContract, /reentry/);
-const row = explain(sum, '(^ p)');
+const [total] = ask(0, 'describe', sum, 'total');
+assert.equal(total.definition.library, '(kernels words)');
+assert.equal(total.definition.kind, 'inline');
+assert.deepEqual(total.checkedEffects, ['read']);
+assert.deepEqual(total.publishedEffects, ['read']);
+assert.equal(total.effectSource, 'declared');
+assert.equal(total.params[0].mode, 'shared');
+assert.equal(total.sliceEscape, 'none');
+assert.equal(total.ambientAccess, 'none');
+assert.match(total.mutations, /Cannot write client storage/);
+assert.match(total.invalidation, /No argument is retained/);
+const view = explain(sum, '(slice-prefix words n)');
+assert.equal(view.guards[0].condition, 'n <=u 4096');
+assert.equal(view.functionBytes, 49);
+assert.equal(view.view.root.name, 'words');
+
+// Keep testing load evidence where the loop is part of the queried source.
+const row = explain('tests/fixtures/checked-walk.schwa', '(^ p)');
 assert.equal(row.function, 'sum');
 assert.equal(row.functionBytes, 49);
 assert.equal(row.type, 'i32');
@@ -117,6 +134,31 @@ const source = body => writeFileSync(file,
 (expose "f" f)
 `);
 try {
+  const pkg = dir.replace('/', ' ');
+  writeFileSync(dir + '/lib.schwa', `(library (${pkg} lib) (checked)
+  (export inner bump))
+(func inline (inner) -> i32 (effects read) 42)
+(func (bump [xs (mut (slice i32))]) (set! (^ (slice-at xs 0)) 2))`);
+  writeFileSync(file, `(module (${pkg} input) (checked)
+  (import (prefix (${pkg} lib) l:)))
+(func (f) -> i32 (l:inner))
+(expose "f" f)`);
+  const [inner] = ask(0, 'describe', file, 'l:inner');
+  assert.deepEqual(inner.checkedEffects, []);
+  assert.deepEqual(inner.publishedEffects, ['read']);
+  assert.equal(inner.effectSource, 'declared');
+  assert.equal(inner.definition.name, 'inner');
+  assert.deepEqual(ask(0, 'describe', file, 'f')[0].checkedEffects, ['read']);
+  const [bump] = ask(0, 'describe', file, 'l:bump');
+  assert.deepEqual(bump.checkedEffects, ['write']);
+  assert.deepEqual(bump.publishedEffects, ['write']);
+  assert.equal(bump.params[0].mode, 'exclusive');
+  assert.equal(bump.effectSource, 'inferred');
+  assert.match(bump.mutations, /exclusive slice/);
+  const caller = readFileSync(file, 'utf8');
+  writeFileSync(file, caller.replace(' (l:inner)', ' (effects) (l:inner)'));
+  assert.match(JSON.stringify(ask(1, 'check', file)), /S6003/);
+
   const [tone] = ask(0, 'describe', 'examples/tone.schwa', 'render');
   assert.deepEqual(tone.checkedEffects, ['read']);
   assert.equal(tone.effectsPartial, false);

@@ -1,16 +1,17 @@
 # Schwa after M6E3B
 
-**E3B is implemented.** The [mission](../MISSION.md) makes the next
-language milestone a real checked library and its client. Revisit
-recursive streams and finalizers after that exercise. See the
-[E3B decisions](M6E.md#m6e3b-structural-destruction) and
-[measurements](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).
+**First checked library complete.** The next pilot is a nominal point
+with a reader that accepts loans from frame and heap storage. Revisit
+recursive streams and finalizers after the library exercises. See
+the [mission](../MISSION.md),
+[E3B decisions](M6E.md#m6e3b-structural-destruction)
+and [library measurements](../SCHWA-CHANGES.md#first-checked-library).
 
 | Order | Change | Exit test |
 |---|---|---|
 | Done | Freeze direct and shared WAT targets | 517 and 579 bytes |
 | E3B done | Bound cleanup, remove redundant work | Depth 16 passes |
-| First library | Import a checked slice kernel | Same 111 bytes |
+| First library done | Import a checked slice kernel | 111 and 137 bytes |
 | Second library | Lend a point from either store | One reader works |
 | Drawing scope | Protect cleanup through exits | No manual restoration |
 | Stream | Justify recursion and disposal separately | Real obligations |
@@ -108,8 +109,10 @@ Both REPLs accept this. Change only the body of `inner` to
 `S6003` and correctly roll back to 42. Allowing reads in `outer` makes
 the edit succeed. A [private direct call](../schwa/effects.schwa#L227)
 uses inferred effects even when the declaration allows more. This is
-safe inside the current closed module. A library client built against
-the declaration alone would have had to reject the first call.
+safe inside a single module. A client importing `inner` from a checked
+library must reject the first call. The
+[contract tests](../tests/checked-library.mjs)
+cover that distinction through aliases, re-exports and callbacks.
 
 ### A reader can depend on where its argument was allocated
 
@@ -130,7 +133,7 @@ function should work without changing storage or adding a copy.
 **Complete.** The original acceptance criteria below apply to the
 finite ownership graph. Sharing starts at four descendant edges,
 counting repetitions. Named consuming actions suffice for the shared
-reference. Checked `func inline` stays with the library milestone.
+reference. The first checked library added `func inline`.
 The [guard tests](../tests/cleanup-bounds.mjs) cover explicit bounds
 and edits. Inferred summaries alone still keep a handler.
 
@@ -181,20 +184,18 @@ The [43-byte disposal comparison](../tests/composite.mjs#L23) uses
 probe](check-m6e.mjs) uses ordinary Schwa. Keep both. Neither proves
 whole-module parity for a checked owner.
 
-## 2. Make checked libraries the next language milestone
+## 2. Checked libraries
 
-Bring forward the library part of DESIGN sections 6C and 7A. The
-[loader](../schwa/build.schwa#L2900) and
-[session](../schwa/session.schwa#L2405) currently refuse checked imports.
-The [checker](../schwa/checked.schwa#L1765) also relies on definitions
-belonging to one library. Removing the header restriction alone would
-leave the proof incomplete.
+**First pilot complete.** The [loader](../schwa/build.schwa) checks
+import modes and verifies dependencies before clients. The
+[checker](../schwa/checked.schwa) keeps the call contract visible when
+expanding a body. The [session](../schwa/session.schwa) rechecks the
+graph before publishing an edit.
 
 ### Split a working program
 
-Proposed source. The checked pilot currently refuses both this library
-and `func inline`. Reuse Schwa’s existing module, import, export and
-inline syntax.
+The [kernel](../kernels/words.schwa) and
+[client](../examples/prefix-sum.schwa) use ordinary Schwa headers.
 
 ```scheme
 (library (kernels words) (checked)
@@ -225,14 +226,12 @@ implementation. Require the existing
 Then remove `inline` and require the [two-function WAT](words-call.wat)
 passing base and count. These are two deliberate code shapes.
 
-Both targets are achievable today in one checked module. The
-[original test](../tests/checked-prefix.mjs) puts the loop in the
-caller. The review probe uses two ordinary functions and both compilers
-match the entire 137-byte reference, including the 42-byte walk and
-18-byte caller. Each test covers all 4,097 valid lengths and four
-invalid inputs. Moving the loop behind an import must retain these
-results and exact bytes. Neither checked imports nor the inline version
-of this library work today.
+The [local control](../tests/checked-prefix.mjs) keeps the walk in
+the caller. The [library tests](../tests/checked-library.mjs) check
+the entire module for each import choice with both compilers. The
+inline version has one 49-byte body. The ordinary call has a 42-byte
+walk and an 18-byte caller. Each runs all 4,097 valid lengths and four
+invalid inputs.
 
 ### A contract at every public connection
 
@@ -259,6 +258,16 @@ of this library work today.
   Change a private implementation, then a public effect or permission
   without changing Wasm types. Verify invalidation of inlined bodies,
   rejection of incompatible uses and atomic rollback on failed edits.
+
+In this pilot,
+[library functions](../schwa-manual/language.md#checked-libraries)
+cannot take ownership, retain views or name ambient globals.
+Checked dependencies cannot declare storage or host functions. The
+[tool](../tests/checked-tool.mjs) shows parameter permissions, inferred
+and published effects, source of the bound, escape and ambient access.
+[Edit tests](../tests/library-session.mjs) cover both session engines
+and the self-hosted file loader. The next pilot must generalize this
+contract before allowing owner transfers.
 
 **Second pilot.** Export a nominal point type, a constructor and a
 reader. Keep fields private. The client may own, lend and release the
@@ -388,10 +397,11 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-Use the [E3B baseline](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).
-The core is 391,404 bytes, up 2,560 from E2 and 13.39% from M0.
-Median self-build time grew 9.09% and 8.52% from M0 over two runs.
-The E3 budget has 2,440 bytes left of the original 5,000 from E2.
+The [first library baseline](../SCHWA-CHANGES.md#first-checked-library)
+is 392,710 bytes, up 1,306 from E3B and 13.77% from M0. Fresh median
+self-build time grew 9.09% from M0. E3B ended 2,440 bytes under the
+5,000-byte growth allowance from E2. Counting this library as well
+leaves 1,134 bytes against that same reference.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -407,15 +417,15 @@ for comparative claims.
 
 ## Scheduled compiler cost work
 
-1. **At the start of the checked library work**, profile call
-   checking before adding a second place to interpret effects. In
-   Schwa, `may-throw?` scans source clauses at each call while
-   `claims` decodes the same declarations for verification. Try
-   one validated summary per definition revision, shared with the
-   checker and the inspection backend. Distinguish a missing bound
-   from an explicitly empty one. Keep owner selectors, invalidation
-   and the independent instruction audit. Compare code bytes and
-   warm builds of call-heavy modules before accepting a cache.
+1. **First library, measured.** Keep one validated effect declaration
+   per revision. In [warm builds](call-cost.mjs) the 49 extra core
+   bytes saved about a third of compilation time for 500 imported
+   calls with a wide declared bound. Inferred effects are still
+   recomputed. Before the point pilot, compare a slot on the
+   declaration alone with the current extra word on every function
+   and signature. Fixed E3B compilation requested 7,964 extra bytes.
+   Measure sharing the scalar and slice signature checks between
+   checked inline and ordinary functions. Keep the raw path cheap.
 2. **Before enlarging the ownership graph**, measure deferring the
    private release body until first use. Unused procedures already
    disappear from the final module, but the checked compiler still
@@ -431,3 +441,10 @@ for comparative claims.
    Reuse existing construction only if it reduces bytes and work
    without re-resolving source or changing session dependencies.
    Keep both WAT comparisons and the cancellation tests as gates.
+4. **Before extending checked inlining**, profile repeated imported
+   walks. The self-hosted expander currently copies the function
+   record and checks the source again per expansion. Try reusing
+   the checked body with fresh logical bindings, or a smaller
+   temporary context. Measure bytes, arena traffic and time. Preserve
+   source evidence, call identity, argument order, runtime traps,
+   rollback, cancellation and the independent instruction audit.

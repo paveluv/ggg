@@ -1058,7 +1058,7 @@
                                         ; are neither's
   [ready i32]                           ; loaded, exports and all
   [module i32]                          ; a module's top file
-  [checked i32]                         ; closed, scalar CPU boundary
+  [checked i32]                         ; checked CPU boundary
   [profiles (@? form)]                  ; checked entry requirements
   [defaults (@? (vec i32))]             ; overridden checked hook bodies
   [uninterruptible i32]                 ; it finishes before a stop
@@ -1265,6 +1265,7 @@
   [body i32]
   [body-lib (@? lib)]
   [bound (@? form)]                     ; declared effects, if any
+  [claimed i32]                         ; validated declared effects
   [effects i32]                         ; checked source graph
   [hook i32]                            ; declared, and not filled yet
   [empty i32]                           ; it has no body: a hook with no
@@ -2013,7 +2014,7 @@
 ;; function of the kind by its value. `index` is its type's number in
 ;; the module, once a call through it is linked.
 (def-record sig [params i32] [param-types i32] [result i32]
-            [bound (@? form)])
+            [bound (@? form)] [claimed i32])
 
 (func inline (nominal-of [d (@ def)]) -> i32
   (bit-or (i32 d) 3))

@@ -85,8 +85,8 @@ export function descriptions(read, locate) {
       switch (field) {
         case 'existential': case 'linear': info[field] = true; break;
         case 'passing': params.at(-1).mode = value; break;
-        case 'checkedEffects':
-          info.checkedEffects = value ? value.split(' ') : [];
+        case 'checkedEffects': case 'publishedEffects':
+          info[field] = value ? value.split(' ') : [];
           break;
         case 'pattern': patterns.push(value); break;
         case 'operation': operations.push(value); break;
@@ -144,6 +144,16 @@ export function descriptions(read, locate) {
         effectsPartial: false,
         effectsScope: 'Checked effects through calls and declared bounds. ' +
           'Traps and termination are separate.',
+      } : {}),
+      ...(info.publishedEffects ? {
+        effectsScope: 'Use publishedEffects at this import. checkedEffects ' +
+          'describes the current body. Traps and termination are separate.',
+        mutations: info.publishedEffects.includes('write') &&
+          params.some(p => p.mode === 'exclusive')
+          ? 'May write through an exclusive slice argument.'
+          : 'Cannot write client storage.',
+        invalidation: 'Slice loans last through this call. ' +
+          'No argument is retained or consumed.',
       } : {}),
       example: numeric ?? example?.source ?? resolved.source ?? null,
       exampleKind: numeric ? 'tested expression'

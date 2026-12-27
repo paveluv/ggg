@@ -152,13 +152,16 @@
               fns)
     (for-each
      (lambda (f)
-       (guard (c [(not (expansion-stop? c))
+       (guard (c [(and (not (lib-checked? lib)) (not (expansion-stop? c)))
                   (memory-back!)
                   (hashtable-set! *unusable* f (why c (fn-name f)))])
          (expand-fn! f)
          (within-pages!)
          (memory-keep!)))
      fns)
+    ;; Checked imports are complete contracts. Reject an invalid private
+    ;; body too, before publishing the library or any caller of it.
+    (when (lib-checked? lib) (effect-check! lib #f #f))
     (let again ()
       (let ([more #f])
         (for-each
@@ -186,7 +189,7 @@
        (hashtable-values (lib-defs lib)))
       ;; what its globals begin as may have no room in memory: then it
       ;; has no piece, and none of its functions is in the session
-      (guard (c [(not (expansion-stop? c))
+      (guard (c [(and (not (lib-checked? lib)) (not (expansion-stop? c)))
                  (memory-back!)
                  (for-each
                   (lambda (f)
@@ -778,8 +781,6 @@
               [*cur-where* #f])
     (cond
       [(and (pair? form) (eq? (car form) 'import))
-       (when (lib-checked? session)
-         (schwa-error "S4000: checked needs a single module without imports"))
        (import-all! (cdr form))
        (answer! "say\timported "
                 (one-line (format "~{~s~^ ~}" (as-read (cdr form)))))]

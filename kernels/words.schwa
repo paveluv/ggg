@@ -1,0 +1,7 @@
+(library (kernels words) (checked)
+  (export total))
+
+(func inline (total [xs (slice i32)]) -> i32 (effects read)
+  (let ([s 0])
+    (each (p xs) (inc! s (^ p)))
+    s))

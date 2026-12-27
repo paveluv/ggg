@@ -10,9 +10,151 @@ nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
 the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
-(M6E3A) and bounded cleanup (M6E3B). See the
+(M6E3A), bounded cleanup (M6E3B) and checked function imports. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## First checked library
+
+The [kernel](kernels/words.schwa) now owns the walk. The
+[client](examples/prefix-sum.schwa) owns the buffer and checks the
+length once. The baseline is M6E3B at `cc80e1e`.
+
+### Public contracts
+
+- In Schwa and Chez, a checked library defines direct functions
+  over numeric scalars and shared or exclusive i32 slices. Results
+  are scalar or void. The same signature limits apply to checked
+  `func inline` in a module. Checked imports require checked code
+  all the way down. Check unused bodies too. Reject raw imports
+  in either direction, `internals`, library globals, host declarations
+  and attempts to give an import a reserved name.
+- Keep function identity across prefixing, filtering and re-export.
+  Check dependencies before clients. A local direct call uses the
+  inferred facts. An imported call, including through a callback,
+  uses the published bound. Omitting the bound publishes the inferred
+  summary. Changing it rechecks clients even with identical Wasm
+  types. Explicit `(effects)` remains a promise of no listed effects.
+- Check loans in source argument order. Only the leading slice can
+  move its snapshots around the call. A library has no way to name
+  client storage except via an argument. This lets the compiler
+  distinguish its declared reads and writes from ambient buffer
+  access. No view escapes or transfers ownership.
+- Audit inlined instructions against the operations and declaration
+  identities in the expansion. Keep the public call in the effect
+  graph. An immutable borrowed buffer base can supply a load or
+  store offset. A guarded access one past the buffer still traps
+  at runtime. Ordinary address checks are unchanged.
+- Both REPLs support imports at startup and in statements. The
+  self-hosted REPL also supports file reloads and editing a loaded
+  library. Verify all affected definitions before committing code,
+  table entries or names. Retire the CLI's independent header filter.
+  Chez still has no file reload commands. See the
+  [session tests](tests/library-session.mjs).
+- [Describe](schwa-manual/tools.md#checking-a-prefix) reports parameter
+  permissions, escape, ambient access, the body's effects and the
+  published effects, including whether the contract was inferred.
+
+### Exact code and client exercise
+
+Both compilers match both independent modules byte for byte.
+The [library test](tests/checked-library.mjs) compiles the actual
+client, then changes only the import path and the library's inline
+choice in temporary files. Each module runs all 4,097 valid lengths
+and four invalid ones. Invalid lengths trap. Memory stays unchanged.
+The [original local walk](tests/fixtures/checked-walk.schwa) remains
+a control for load evidence and single-module code.
+
+| Form | Complete bytes | Function bodies | Independent WAT |
+|---|---:|---|---|
+| Inline | 111 | 49 | [Walk](tests/reference-each.wat) |
+| Call | 137 | 42 and 18 | [Call](schwa-review/words-call.wat) |
+
+A fresh agent saw the public contract and a client. It doubled the
+sum, returned 7 for an empty input and swapped to an ordinary call
+by editing only the import. Both builds succeeded on the first try
+and passed 14 assertions each, including signed overflow and invalid
+lengths. It needed no private source and encountered no diagnostics.
+It found outdated manual examples for imports and byte offsets, now
+corrected. This was one exercise. It makes no comparative claim
+about other languages or tools.
+
+Both phases of [compiler regression tests](tests/compile.sh) passed,
+including 34 checked commands, the self-hosting fixed point and
+high-memory builds. [The mission probe](schwa-review/check-mission.mjs)
+still gives 517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes for
+repeated layouts at depths 1, 4, 6, 8, 10, 12 and 16. The scoped
+bounded segment stays at 703 bytes.
+
+### Compiler cost
+
+| Metric | E3B | Library | Change |
+|---|---:|---:|---:|
+| Core bytes | 391,404 | 392,710 | +1,306 |
+| REPL bytes | 341,370 | 343,326 | +1,956 |
+| Tool backend bytes | 403,015 | 404,509 | +1,494 |
+| Self-build arena requests | 1,316,544 | 1,320,120 | +3,576 |
+| Requested bytes | 41,079,268 | 41,184,482 | +105,214 |
+| Peak arena bytes | 42,571,496 | 42,706,160 | +134,664 |
+
+Core growth is 0.33%, including 1,039 code bytes, 161 data, 99 names
+and seven function entries. Static memory grew 160 bytes to 143,680.
+Net growth in `schwa/` and `meta/` is 234 lines. The
+[arena probe](tools/compiler-arena.mjs) on fixed E3B compiler
+source reported unchanged requests and peak with 7,964 extra bytes
+requested. Fixed Tailwind used the same 248,116 requests and
+8,235,080 peak bytes with 2,664 extra bytes requested. The summary
+cache adds one word per function and signature, even in ordinary code.
+
+[Fresh builds](tools/compiler-growth.mjs) on a Threadripper PRO 9965WX
+with Node 26.14.0 used three warmups and 61 alternating pairs per run,
+including process startup and file I/O. Each compiler rebuilt its
+own source byte for byte. Early runs overlapped regression tests.
+One Tailwind median crossed the 1% review line. The repeat on the
+same CPU with less concurrent work agreed with CPU 9.
+
+| Input | CPU | Median ms, E3B → new | Change | p95 ms, E3B → new |
+|---|---:|---:|---:|---:|
+| Self | 3 | 162.46 → 162.27 | −0.11% | 170.07 → 169.75 |
+| Self | 9 | 166.52 → 167.12 | +0.36% | 171.18 → 171.97 |
+| Self repeat | 3 | 154.20 → 154.56 | +0.23% | 158.99 → 158.48 |
+| Tailwind | 3 | 66.03 → 66.83 | +1.21% | 69.64 → 69.43 |
+| Tailwind | 9 | 62.29 → 62.36 | +0.11% | 65.82 → 65.68 |
+| Tailwind repeat | 3 | 60.75 → 60.82 | +0.11% | 63.16 → 64.03 |
+| Tiny | 3 | 25.16 → 25.19 | +0.12% | 26.40 → 27.48 |
+| Tiny | 9 | 23.63 → 23.51 | −0.51% | 25.28 → 25.75 |
+| Tiny repeat | 3 | 21.04 → 20.89 | −0.67% | 22.19 → 22.85 |
+
+On fixed E3B compiler source [warm builds](schwa-review/cleanup-cost.mjs)
+had median 63.001 → 63.004 ms, p95 69.549 → 69.509 ms, 61 pairs.
+Fresh Chez bootstraps on CPU 5 over 31 alternating pairs took
+1,013.85 → 1,002.36 ms at median and 1,075.81 → 1,103.45 ms at p95.
+Against M0, core growth is 47,530 bytes (+13.77%). Fresh self-build
+median on CPU 7 was 145.00 → 158.19 ms (+9.09%). Tailwind and tiny
+medians increased 3.31% and 2.70% respectively from M0.
+
+### Effect declaration cache
+
+[Call measurements](schwa-review/call-cost.mjs) compare the same
+library compiler with and without the cache, 392,661 → 392,710 bytes.
+The checker, handler decision and inspection backend share one
+validated list per revision. Inference still runs after edits.
+The probe alternates warm modules with fresh instances for 121 pairs
+after five warmups. It uses eight declared effects on a scalar function,
+checks each output byte and runs the result. Here are the medians.
+
+| Calls | CPU 11, ms before → after | CPU 5, ms before → after |
+|---|---:|---:|
+| Local 1 | 0.292 → 0.282 | 0.261 → 0.263 |
+| Imported 1 | 0.230 → 0.232 | 0.218 → 0.220 |
+| Local 500 | 0.448 → 0.443 | 0.428 → 0.414 |
+| Imported 500 | 0.664 → 0.439 | 0.632 → 0.426 |
+
+The last case improved by 32–34%, with p95 0.771 → 0.677 and
+0.732 → 0.520 ms. This measures repeated checks of a wide contract.
+The [next experiments](schwa-review/ROADMAP.md#scheduled-compiler-cost-work)
+cover the cost of the slot on ordinary functions and repeated checks
+during inline expansion.
 
 ## M6E3B. Bounded cleanup
 

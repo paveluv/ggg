@@ -15,9 +15,8 @@
 ;;; from one library, an app's, and loads what it imports, each library
 ;;; once.
 ;;;
-;;;   layer    the library's layer, a number (schwa.ss); a library that
-;;;            leaves it out, as an app or a game does, is above them
-;;;            all.
+;;;   layer    a number (schwa.ss). Checked libraries default to 0.
+;;;            A module's top file has no layer and is above them all.
 ;;;   import   each library named gives its exports. (only library name
 ;;;            ...) gives those names, and (except library name ...) the
 ;;;            others. Two imports may not give one name two meanings.
@@ -87,8 +86,8 @@
   (let ([old (lib-ref lib name)])
     (and old (not (eq? old d)))))
 
-;; Each library's imports with no prefix, in order: what was said, and
-;; the library.
+;; Keep unprefixed imports for diagnostics. Checked code also
+;; retains prefixed dependencies to verify their private bodies.
 (define *imports* (make-eq-hashtable))
 
 ;; Says that a name which the library being loaded imports can't be
@@ -185,6 +184,10 @@
 
 ;; Gives a library's code a name that an import brings.
 (define (import-name! lib name d)
+  (when (lib-checked? lib)
+    (checked-name! name)
+    (when (or (own-word? name) (hashtable-ref *prelude* name #f))
+      (schwa-error "S4000: reserved import name")))
   (let ([old (lib-ref lib name)])
     (cond
       [(eq? old d) (void)]
@@ -195,6 +198,11 @@
 (define (import! lib spec)
   (let-values ([(name kind names prefix) (import-spec spec)])
     (let* ([from (load-library! name)]
+           [_ (when (if (lib-checked? lib)
+                        (or (eq? kind 'internals) (not (lib-checked? from)))
+                        (lib-checked? from))
+                (schwa-error "S4000: import requires matching checked modes \
+                              and exports"))]
            ;; what is in a module's top file is for no other file, but a
            ;; test may look into that as it does into a library
            [_ (when (and (lib-module? from) (not (eq? kind 'internals)))
@@ -224,9 +232,8 @@
         (unless (eq? (car (lib-name lib)) 'tests)
           (schwa-error "only a test is given a library's internals"))
         (lib-internals-set! lib (cons from (lib-internals lib))))
-      ;; and an import with no prefix, which gives a name as it is, is
-      ;; noted for what it gives
-      (unless prefix
+      ;; Checked imports are also the graph used for validation.
+      (when (or (not prefix) (lib-checked? lib))
         (hashtable-update! *imports* lib
                            (lambda (was) (append was (list (cons spec from))))
                            '()))
@@ -325,6 +332,8 @@
       (when d (hashtable-set! (lib-exports lib) name d))
       d))
   (let ([d (give! name)])
+    (when (and d (lib-checked? lib) (not (checked-fn? d)))
+      (schwa-error "S4000: export a checked function"))
     (unless d
       (schwa-error "~a exports ~s, which it neither defines nor imports~a"
                    (lib-label lib) name (meant name wants-any '())))
@@ -364,10 +373,17 @@
 ;; which has none; and refuses clauses that are mistaken.
 (define (header-layer name module? clauses)
   (when (exists (lambda (c) (clause? c 'checked)) clauses)
-    (unless (and module? (equal? (car clauses) '(checked))
-                 (for-all (lambda (c) (clause? c 'profile)) (cdr clauses)))
-      (schwa-error "S4000: checked needs a single module without imports"))
-    (for-each validate-profile! (cdr clauses)))
+    (unless (and (equal? (car clauses) '(checked))
+                 (for-all (lambda (c)
+                            (or (clause? c 'import)
+                                (if module?
+                                    (clause? c 'profile)
+                                    (or (clause? c 'export)
+                                        (clause? c 'layer)))))
+                          (cdr clauses)))
+      (schwa-error "S4000: invalid checked header"))
+    (for-each validate-profile!
+              (filter (lambda (c) (clause? c 'profile)) (cdr clauses))))
   (let ([layer #f] [exports? #f])
     (for-each
      (lambda (c)
@@ -409,6 +425,8 @@
          (schwa-error "a module's top file exports nothing: no library \
                        imports it, and what the host is given, expose \
                        gives"))]
+      [(and (not layer) (pair? clauses) (equal? (car clauses) '(checked)))
+       (set! layer 0)]
       [(not layer)
        (schwa-error "a library says its layer, (layer n): what has none is \
                      a module's top file, (module ~s ...)"
@@ -467,7 +485,8 @@
                         (make-eq-hashtable) (make-eq-hashtable) '() #f
                         module? (and (pair? clauses)
                                      (equal? (car clauses) '(checked))
-                                     (cdr clauses))
+                                     (filter (lambda (c) (clause? c 'profile))
+                                             (cdr clauses)))
                         (and (member '(uninterruptible) clauses) #t))])
     ;; what the clauses of a kind hold, all together
     (define (clause kind)

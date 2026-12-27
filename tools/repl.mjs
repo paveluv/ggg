@@ -51,11 +51,6 @@ const named = process.argv.slice(2).filter((a) => a.startsWith('('));
 const libraries = named.length ? named : ['(ggg base)', '(ggg math)'];
 const chez = process.argv.includes('--chez');
 const checked = libraries.some(s => /^\(\s*checked(?:\s|\))/.test(s));
-if (checked && (!/^\(\s*checked\s*\)$/.test(libraries[0]) ||
-    libraries.slice(1).some(s => !/^\(\s*profile(?:\s|\))/.test(s)))) {
-  console.error('S4000: checked needs a single module without imports');
-  process.exit(1);
-}
 
 // -- the session
 
@@ -67,6 +62,7 @@ let at = 0;                             // the session typed for
 session.on('message', (m) => {
   if (m.say !== undefined) console.log(m.say);
   else if (m.word) word = new Int32Array(m.word.buffer, m.word.at, 1);
+  else if (m.refused) process.exit(1);
   else if (m.done) {
     const done = answered;
     answered = undefined;

@@ -1,6 +1,6 @@
 ;;; Checked CPU effects. Only resolved operations from the checked
-;;; pass contribute facts. Each call edge names a resolved definition
-;;; in this module. Look it up again on every session transaction,
+;;; pass contribute facts. Cross-library edges keep the defining
+;;; library and declaration name. Re-resolve on every transaction,
 ;;; including a same-signature body replacement.
 
 (define effect-order
@@ -51,6 +51,8 @@
 (define *effect-sources* (make-weak-eq-hashtable))
 (define *scanning* #f)
 (define *effect-defaults* '())
+(define *published* (make-weak-eq-hashtable))
+(define *inline-evidence* '())
 
 ;; An impl can replace a default before either body has been checked.
 ;; Check both, without installing the displaced one in the module.
@@ -96,7 +98,7 @@
 (define (effect-entry! s f)
   (when *scanning*
     (effects-entries-set! *scanning*
-      (cons (cons (sigdef-name s) (fn-name f))
+      (cons (cons s f)
             (effects-entries *scanning*)))))
 
 (define (effect! kind owner op)
@@ -105,14 +107,15 @@
       (unless (assoc key xs)
         (effects-direct-set! *scanning* (cons (list key op) xs))))))
 
-(define-record-type effect-call (fields name mapping loans))
+(define-record-type effect-call (fields target mapping loans))
+
+(define (effect-name d) (if (fn? d) (fn-name d) (sigdef-name d)))
 
 (define (effect-call! target mapping loans)
   (when *scanning*
-    (let ([name (if (fn? target) (fn-name target) (sigdef-name target))])
-      (effects-calls-set! *scanning*
-        (cons (make-effect-call name mapping loans)
-              (effects-calls *scanning*))))))
+    (effects-calls-set! *scanning*
+      (cons (make-effect-call target mapping loans)
+            (effects-calls *scanning*)))))
 
 (define (substitute-effect call key)
   (if (integer? (cdr key))
@@ -131,12 +134,16 @@
             (sort (lambda (a b) (< (fn-seq a) (fn-seq b)))
                   (filter fn? all))))
   (define (source d) (hashtable-ref *effect-sources* d #f))
-  (define (target name)
-    (let* ([def (hashtable-ref defs name #f)] [d (or (slot-of def) def)])
+  (define (target was)
+    (let* ([home (def-lib was)]
+           [def (hashtable-ref (lib-defs home) (effect-name was) #f)]
+           [d (or (slot-of def) def)])
       (unless (or (fn? d) (sigdef? d))
         (schwa-error "S6003: unknown call effects"))
       d))
-  (define (bound? d) (or (sigdef? d) (fn-import d) (hook-declared? d)))
+  (define (bound? d)
+    (or (sigdef? d) (fn-import d) (hook-declared? d)
+        (not (eq? lib (fn-lib d)))))
   ;; Each discovered (function, key) enters the worklist once.
   ;; Reverse edges give callers the fixed point through recursion.
   ;; Carry the first witness, sharing the suffix of its call path.
@@ -149,12 +156,15 @@
       (let ([fact (cons key (cons (fn-name f) path))])
         (hashtable-set! known f (cons fact (facts f)))
         (set! queue (cons (cons f fact) queue)))))
-  (define (bound name d)
-    (map (lambda (k) (list k name))
-         (or (effects-of d)
-             (schwa-error "S6003: missing effects for ~a" name))))
-  (define (uses d name)
-    (if (bound? d) (bound name d) (facts d)))
+  (define (bound d)
+    (let ([name (effect-name d)])
+      (map (lambda (k) (list k name))
+           (or (if (eq? lib (def-lib d))
+                   (effects-of d)
+                   (hashtable-ref *published* d #f))
+               (schwa-error "S6003: missing effects for ~a" name)))))
+  (define (uses d)
+    (if (bound? d) (bound d) (facts d)))
   (define (callers f) (hashtable-ref incoming f '()))
   (define (prepare! f)
     (let ([s (source f)])
@@ -165,10 +175,10 @@
                   (reverse (effects-direct s)))
         (for-each
          (lambda (call)
-           (let* ([name (effect-call-name call)] [d (target name)])
+           (let ([d (target (effect-call-target call))])
              (if (bound? d)
                  (for-each (lambda (fact) (add! f (car fact) (cdr fact)))
-                           (bound name d))
+                           (bound d))
                  (hashtable-set! incoming d
                    (cons (cons f call) (callers d))))))
          (reverse (effects-calls s))))))
@@ -200,8 +210,8 @@
         (for-each
          (lambda (call)
            (let* ([loans (effect-call-loans call)]
-                  [name (effect-call-name call)]
-                  [facts (and (pair? loans) (uses (target name) name))])
+                  [facts (and (pair? loans)
+                              (uses (target (effect-call-target call))))])
              (when (and facts
                         (or (member '(#f . pending) loans)
                             (member '(#f . cleanup) loans))
@@ -227,14 +237,14 @@
            (let ([sig (target (car entry))] [f (target (cdr entry))])
              (unless (and (fn? f) (sigdef? sig))
                (schwa-error "S6003: unknown callback effects"))
-             (check! f (uses f (cdr entry)) (effects-of sig)
-                     (format "effects of ~a" (car entry)))))
+             (check! f (uses f) (effects-of sig)
+                     (format "effects of ~a" (sigdef-name sig)))))
          (reverse (effects-entries s))))))
   (for-each (lambda (f)
               (probe (lambda ()
                        (fluid-let ([*observed* #f]) (expand-fn! f)))))
             defaults)
-  (set! *effect-defaults* '())
+  (when (lib-module? lib) (set! *effect-defaults* '()))
   (for-each prepare! functions)
   (let next ()
     (unless (null? queue)
@@ -260,10 +270,10 @@
   (for-each check-entries! functions)
   (for-each
    (lambda (profile)
-     (let* ([name (cadr profile)] [f (hashtable-ref defs name #f)])
+     (let* ([name (cadr profile)] [f (lib-ref lib name)])
        (cond
-         [(fn? f)
-          (check! f (uses f name)
+         [(checked-fn? f)
+          (check! f (uses f)
                   '((read . #t) (write . #t) (resize . #t)
                     (reset . #t) (release . #t) (escape . #t))
                   "the audio profile")]
@@ -271,18 +281,42 @@
           (fluid-let ([*cur-where* (format "~a:1" (lib-path lib))])
             (schwa-error "S6003: unknown profile entry ~a" name))])))
    (if (pair? (lib-checked? lib)) (lib-checked? lib) '()))
-  (for-each check-calls! functions))
+  (for-each check-calls! functions)
+  ;; Publish only after the whole library passed. Its only access
+  ;; to client memory is through arguments checked at the call site.
+  (unless (lib-module? lib)
+    (for-each
+     (lambda (f)
+       (hashtable-set! *published* f
+         (map (lambda (k)
+                (if (memq (car k) '(read write)) (cons (car k) #f) k))
+              (or (effects-of f) (map car (facts f))))))
+     functions)))
 
 ;; Once lowered to call_indirect only the physical type survives.
 ;; Check the exact nominal edge while the signature is available.
 (define (audit-indirect! sig)
-  (unless (exists (lambda (call)
-                    (eq? (effect-call-name call) (sigdef-name sig)))
-                  (effects-calls *scanning*))
+  (unless (exists (lambda (s)
+                    (exists (lambda (call) (eq? (effect-call-target call) sig))
+                            (effects-calls s)))
+                  (cons *scanning* *inline-evidence*))
     (schwa-error "S6003: unaccounted instruction call_indirect")))
 
+;; Check an inline body in its own environment, including retries.
+;; Audit its instructions in the caller. The caller's effect graph
+;; still has just the call edge against the published contract.
+(define (inline-body f)
+  (if (checked-fn? f)
+      (let* ([s (make-effects '() '() '())]
+             [forms (fluid-let ([*cur-fn* f] [*scanning* s])
+                      (checked-body (fn-body f) (fn-params f)))])
+        (when *scanning* (set! *inline-evidence* (cons s *inline-evidence*)))
+        forms)
+      (fn-body f)))
+
 (define (checked-expand! f)
-  (fluid-let ([*scanning* (make-effects '() '() '())])
+  (fluid-let ([*scanning* (make-effects '() '() '())]
+              [*inline-evidence* '()])
     (expand-fn-of! f)
     (audit-effects! f)
     (hashtable-set! *effect-sources* f *scanning*)))
@@ -291,12 +325,10 @@
 ;; admitted here only for the operations that generated them.
 (define (audit-effects! f)
   (define runtime (hashtable-ref *libs* '(meta checked-runtime) #f))
-  (define kinds (map caar (effects-direct *scanning*)))
-  (define edges
-    (map (lambda (e)
-           (let ([d (lib-ref (fn-lib f) (effect-call-name e))])
-             (or (slot-of d) d)))
-         (effects-calls *scanning*)))
+  (define sources (cons *scanning* *inline-evidence*))
+  (define kinds (map caar (apply append (map effects-direct sources))))
+  (define calls (apply append (map effects-calls sources)))
+  (define edges (map effect-call-target calls))
   (define (admits? kind) (memq kind kinds))
   (define (called? g)
     (if (eq? (fn-lib g) runtime)
@@ -323,7 +355,7 @@
                 (or (admits? 'frame) (admits? 'release)
                     (exists (lambda (e)
                               (member '(#f . cleanup) (effect-call-loans e)))
-                            (effects-calls *scanning*)))))]
+                            calls))))]
       [(memory.grow memory.size memory.copy memory.fill atomic.fence) #f]
       [(i32.const i64.const f32.const f64.const %seq block loop if then
         else br br_if br_table return drop select local.get local.set

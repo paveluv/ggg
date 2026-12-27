@@ -7,10 +7,10 @@
   (import (ggg base) (ggg heap) (ggg vec) (ggg map) (ggg atoms) (ggg text)
           (schwa defs) (schwa forms) (schwa words) (schwa fail)
           (schwa instrs) (schwa wasm) (schwa observe))
-  (export effect-names read-effects verify-effects! claims
+  (export effect-names declared read-effects verify-effects! claims
           owner-form? owner-type owner-param?
           start-effects! effect! invocation invoke! cleanup! lend! supply! risk
-          table-entry! audit!
+          table-entry! audit! audit-inline!
           fx-alloc fx-frame fx-throw fx-read fx-write fx-resize fx-reset
           fx-release))
 
@@ -64,12 +64,12 @@
 ;; distinct fact. Even a recursive path must end at a direct cause.
 (layout cause [kind i32] [owner i32] [via i32] [why (@? cause)]
         [next (@? cause)])
-(layout invocation [name i32] [site (@? form)] [loans (@? cause)]
+(layout invocation [target (@ def)] [site (@? form)] [loans (@? cause)]
         [actual (@? i32)] [next (@? invocation)]
         [caller i32] [again (@? invocation)])
-(layout entry [kind i32] [target i32] [next (@? entry)])
+(layout entry [kind i32] [target (@ def)] [next (@? entry)])
 (layout flow [seed (@? cause)] [out (@? invocation)] [table (@? entry)]
-        [risk i32] [mask i32]
+        [risk i32] [mask i32] [copied (@? invocation)]
         [all (@? cause)] [in (@? invocation)] [waiting i32])
 
 (func (start-effects! [f (@ fn)])
@@ -113,15 +113,9 @@
 ;; Only a checked declaration survives an arbitrary body edit.
 ;; An unknown target or a host call still needs a handler.
 (func (may-throw? [d (@ def)]) -> i32
-  (let ([b (declared d)])
-    (unless b (return 1))
-    (let ([xs (rest b)])
-      (while xs
-        (when (and (form-id? (first xs))
-                   (one-of (form-atom (first xs)) w-throw (name-atom "host")))
-          (return 1))
-        (set! xs (rest xs)))))
-  0)
+  (unless (declared d) (return 1))
+  (let ([list (claims d)])
+    (or (find list fx-throw 0) (find list fx-host 0))))
 
 (func (invoke! [d (@ def)] [x (@? form)]) -> (@ invocation)
   (when (may-throw? d) (inc! (flow.risk (current))))
@@ -129,7 +123,7 @@
 
 (func (edge! [d (@ def)] [x (@? form)]) -> (@ invocation)
   (let ([g (current)] [e (mem-new c-who invocation)])
-    (set! (invocation.name e) (def.atom d))
+    (set! (invocation.target e) d)
     (set! (invocation.site e) x)
     (set! (invocation.loans e) none)
     (set! (invocation.actual e) none)
@@ -163,7 +157,7 @@
 (func (table-entry! [s (@ def)] [f (@ def)])
   (let ([t (mem-new c-who entry)])
     (set! (entry.kind t) (def.atom s))
-    (set! (entry.target t) (def.atom f))
+    (set! (entry.target t) f)
     (if-is (k konst valued)
       (then
         (set! (entry.next t) ((@? entry) (konst.contracts k)))
@@ -180,8 +174,22 @@
            (string-of "S6003: invalid effects for " (str (word (def.atom d))))))
 
 (func (claims [d (@ def)]) -> (@? cause)
-  (let ([bound (declared d)] [list (@? cause) none])
+  (let ([bound (declared d)])
     (unless bound (return none))
+    ;; One validated list per revision. Empty declarations and
+    ;; omitted bounds stay distinct via declared.
+    (let ([slot (if-is (s sig d)
+                    (then (place-of (sig.claimed s)))
+                    (else (place-of (fn.claimed (sure-is fn d)))))])
+      (when (^ slot) (return ((@ cause) (^ slot))))
+      (let ([list (parse-claims d bound)])
+        (when list
+          (word-changes! slot)
+          (set! (^ slot) (i32 list)))
+        list))))
+
+(func (parse-claims [d (@ def)] [bound (@? form)]) -> (@? cause)
+  (let ([list (@? cause) none])
     (let ([items (rest bound)])
       (while items
         (let ([item (first items)]
@@ -207,6 +215,11 @@
                                                i)))))
                   (set! owner (+ i 1)))))
             (unless owner (invalid d)))
+          ;; Libraries cannot name client storage. Their reads and
+          ;; writes are private or via the explicitly borrowed views.
+          (when (and (one-of k fx-read fx-write)
+                     (not (lib.module (sure (def.lib d)))))
+            (set! owner -1))
           (when (find list k owner) (invalid d))
           (set! list (add list k owner 0 none)))
         (set! items (rest items))))
@@ -222,6 +235,11 @@
       (fail "S6003: unknown call effects"))
     (sure d)))
 
+;; Retain the defining library as well as the name across edits.
+;; A prefixed import is an alias, not a fresh effect identity.
+(func (target [d (@ def)]) -> (@ def)
+  (callee (sure (def.lib d)) (def.atom d)))
+
 ;; A signature or hook stands for its entire reviewed upper bound.
 ;; A local direct call uses the inferred facts, even with a bound.
 (func (summary [d (@ def)]) -> (@? cause)
@@ -231,11 +249,16 @@
       (flow.all (graph f)))
     (else (claims d))))
 
+;; Imported code is checked before its clients. Its public summary
+;; is the declared bound when present, even for an inlined call.
+(func (visible [l (@? lib)] [d (@ def)]) -> (@? cause)
+  (if (and (!= (def.lib d) l) (declared d)) (claims d) (summary d)))
+
 ;; Only the inspection backend requests the list of possible classes.
 ;; Owner selectors remain on the source contract in the signature.
-(func (effect-names [d (@ def)]) -> (@ str)
+(func (effect-names [d (@ def)] [public i32]) -> (@ str)
   (let ([out (text-of c-who)] [bits 0])
-    (while-some (p (summary d) (cause.next p))
+    (while-some (p (if public (visible none d) (summary d)) (cause.next p))
       (set! bits (bit-or bits (shl 1 (cause.kind p)))))
     (for (k 0 fx-end)
       (when (bit-and bits (shl 1 k))
@@ -257,7 +280,8 @@
           (set! owner (^ (+ (sure (invocation.actual e)) (- owner 1))))
           (unless owner (fail "S6003: unknown owner")))
         (unless (find (flow.all g) k owner)
-          (set! (flow.all g) (add (flow.all g) k owner (invocation.name e) p))
+          (set! (flow.all g)
+                (add (flow.all g) k owner (def.atom (invocation.target e)) p))
           (queue! q g))))))
 
 ;; Set up reverse edges. Revisit only callers of a growing summary.
@@ -279,10 +303,10 @@
     (for (i 0 (vec-count fs))
       (let ([g (graph ((@ fn) (vec-i32 fs i)))])
         (while-some (e (flow.out g) (invocation.next e))
-          (let ([d (callee l (invocation.name e))])
+          (let ([d (target (invocation.target e))])
             (set! (invocation.caller e) (i32 g))
-            (if (or (is? sig d) (fn.hooked (sure-is fn d)))
-                (transfer! q e (claims d))
+            (if (or (!= (def.lib d) l) (is? sig d) (fn.hooked (sure-is fn d)))
+                (transfer! q e (visible l d))
                 (let ([to (graph (sure-is fn d))])
                   (set! (invocation.again e) (flow.in to))
                   (set! (flow.in to) e)))))))
@@ -317,16 +341,17 @@
 
 (func (verify-table! [l (@ lib)] [list (@? entry)])
   (while-some (t list (entry.next t))
-    (let ([s (callee l (entry.kind t))] [f (callee l (entry.target t))])
+    (let ([s (callee l (entry.kind t))] [f (target (entry.target t))])
       (unless (and (is? sig s) (is? fn f))
         (fail "S6003: unknown callback effects"))
-      (exceeds (sure-is fn f) (summary f) (claims s)
+      (exceeds (sure-is fn f) (visible l f) (claims s)
                (string-of "effects of " (str (word (def.atom s)))) 0))))
 
 (func (verify-loans! [l (@ lib)] [f (@ fn)])
   (while-some (e (flow.out (graph f)) (invocation.next e))
     (when (invocation.loans e)
-      (while-some (p (summary (callee l (invocation.name e))) (cause.next p))
+      (while-some (p (visible l (target (invocation.target e)))
+                     (cause.next p))
         (while-some (a (invocation.loans e) (cause.next a))
           (when (and (= (cause.owner a) -2)
                      (one-of (cause.kind p) fx-host fx-throw))
@@ -374,8 +399,8 @@
         (let ([name (second (first profiles))]
               [d (lib-ref l (form-atom name))])
           (cond
-            [(and (is? fn d) (= (def.lib (sure d)) l))
-             (exceeds (sure-is fn d) (summary (sure d)) none
+            [(and (is? fn d) (lib.checked (sure (def.lib (sure d)))))
+             (exceeds (sure-is fn d) (visible l (sure d)) none
                       "the audio profile" 1)]
             [(or d (not incremental))
              (fail-at (lib.path l) 1
@@ -384,6 +409,18 @@
         (set! profiles (rest profiles))))
     (for (j 0 (vec-count fs))
       (verify-loans! l ((@ fn) (vec-i32 fs j))))))
+
+;; A checked inline contributes physical operations and call targets
+;; to the enclosing audit. Never add them as semantic calls. The
+;; contract on the original edge is what the caller can rely on.
+(func (audit-inline! [copy (@ fn)])
+  (let ([g (current)] [h (graph copy)])
+    (set! (flow.mask g) (bit-or (flow.mask g) (flow.mask h)))
+    (while (flow.out h)
+      (let ([e (sure (flow.out h))])
+        (set! (flow.out h) (invocation.next e))
+        (set! (invocation.next e) (flow.copied g))
+        (set! (flow.copied g) e)))))
 
 ;; As in fits, inspect instruction trees before linking rewrites the
 ;; definition operands. Lowering can erase checks and calls. It must
@@ -406,7 +443,9 @@
                  (bit-and bits (shl 1 fx-frame))
                  (bit-and bits (shl 1 fx-write)))))))
   (while-some (e (flow.out g) (invocation.next e))
-    (when (= (invocation.name e) (def.atom d)) (return 1)))
+    (when (= (invocation.target e) d) (return 1)))
+  (while-some (e (flow.copied g) (invocation.next e))
+    (when (= (invocation.target e) d) (return 1)))
   0)
 
 (func (audit! [code (@? instr)])

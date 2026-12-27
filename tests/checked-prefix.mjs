@@ -1,5 +1,5 @@
 // node tests/checked-prefix.mjs [core.wasm] [--positive|--diagnostics|--time]
-// Both compilers build the actual example. Compare the entire module
+// Both compilers build the local walk. Compare the entire module
 // with an independently assembled WAT implementation.
 import assert from 'node:assert/strict';
 import {
@@ -30,7 +30,7 @@ function checkSum(bytes) {
 
 function parity() {
   const wat = assemble('each');
-  const schwa = compile('examples/prefix-sum.schwa');
+  const schwa = compile('tests/fixtures/checked-walk.schwa');
   const body = checkSum(wat);
   assert.equal(body.length, 49);
   checkSum(schwa);

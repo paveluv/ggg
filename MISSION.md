@@ -15,9 +15,10 @@ libraries it relies on. **Both must hold for the same program.**
 These principles take precedence over convenience, compatibility and
 existing implementation choices. They describe the goal. Today the
 [checked CPU subset](schwa-manual/language.md#checked-prefix-pilot)
-provides specific guarantees under a documented host contract. It
-does not yet accept library imports. Ordinary Schwa still permits raw
-operations.
+provides specific guarantees under a documented host contract.
+[Checked libraries](schwa-manual/language.md#checked-libraries)
+can share functions over scalars and borrowed slices. Ordinary Schwa
+still permits raw operations.
 
 ## 1. Zero overhead
 
@@ -237,11 +238,12 @@ from a well-typed initial state.
 and trap before the first read for an invalid length. One unsigned
 comparison at entry establishes the bound for the entire walk. Omitting
 it changes the contract. Repeating it for every element wastes work.
-The [Schwa example](examples/prefix-sum.schwa) and the
-[hand-written WAT](tests/reference-each.wat) produce identical 111-byte
-modules, including the 49-byte function body. The
-[test](tests/checked-prefix.mjs) compares the complete modules and
-checks every valid length and four invalid inputs.
+The [client](examples/prefix-sum.schwa) and [library](kernels/words.schwa)
+produce the same 111 bytes as the [hand-written WAT](tests/reference-each.wat),
+including the 49-byte function body. Removing `inline` gives the exact
+137-byte [ordinary call](schwa-review/words-call.wat). The
+[test](tests/checked-library.mjs) compares the complete modules and
+checks every valid length and four invalid inputs for both choices.
 
 **Passing a record.** If the caller requests a value copy, changing the
 callee’s copy must leave the caller’s fields unchanged. If the caller

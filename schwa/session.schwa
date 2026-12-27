@@ -280,7 +280,8 @@
     (catch (mistake message path line)
       (ex-back!)
       (memory-back!)
-      (when expansion-stopped (throw mistake message path line))
+      (when (or expansion-stopped (lib.checked (sure (def.lib f))))
+        (throw mistake message path line))
       (return (why f message)))))
 
 ;; Builds a library's piece: all of its functions that build in a
@@ -296,6 +297,8 @@
       (let ([f ((@ fn) (vec-i32 fns i))])
         (set! (fn.unusable f) (built-or-why f))
         (set! (def.built f) (next-seq!))))
+    ;; A checked library may publish only fully verified definitions.
+    (when (lib.checked (sure l)) (verify-effects! (sure l) none 0))
     ;; what each is fit for is read now, of its code as the expander
     ;; left it: once the piece is made, the code names its memories by
     ;; their numbers, and says no more of them
@@ -348,7 +351,8 @@
       (catch (mistake message path line)
         (ex-rest!)
         (memory-back!)
-        (when expansion-stopped (throw mistake message path line))
+        (when (or expansion-stopped (lib.checked (sure l)))
+          (throw mistake message path line))
         (for (i 0 (vec-count fns))
           (let ([f ((@ fn) (vec-i32 fns i))])
             (unless (fn.unusable f)
@@ -1897,6 +1901,7 @@
         [names 0]
         [own-fills 0]
         [reshaded 0]
+        [prepared 0]
         [was session])
     (for (i 0 count)
       (i32.store ((@ i32) (+ table (shl i 2))) (vec-i32 (sure c-table-fns) i)))
@@ -1911,6 +1916,11 @@
     (set! shaders-alone (vec-of c-who i32))
     (set! cpu-alone (vec-of c-who i32))
     (try
+      ;; Checked dependencies and their client publish together. Build
+      ;; after saving the table, so undo! discards their slots too.
+      (when (and files (lib.checked into))
+        (piece-libraries!)
+        (set! prepared 1))
       (let ([units (vec-of c-who i32)]
             [stale (vec-of c-who remaking)])
         (if-some (files files)
@@ -1940,9 +1950,9 @@
       (when (lib.checked into)
         (when-some (ds (lib.defaults into))
           (for (j 0 (vec-count ds)) (expand-fn! ((@ fn) (vec-i32 ds j)))))
-        (verify-effects! into none (not files))
+        (verify-session! (sure session) none (not files))
         (set! (lib.defaults into) none))
-      (set! reshaded (answer-made! own shade-touched))
+      (set! reshaded (answer-made! own shade-touched prepared))
       ;; what it defined, in the order it did: the names that are new,
       ;; those that had a definition and have another now, and those
       ;; that were written as they were, which changes nothing; the
@@ -1995,6 +2005,7 @@
         ;; which was a library's, if it was one that it defined in
         (sums-later! 0)
         (set! session was)
+        (when prepared (pieces-back!))
         (undo! table count filled)
         (shaders-back! named)
         (session-defs! none)
@@ -2078,6 +2089,21 @@
     (for (i 0 (vec-count (lib.uses l)))
       (stack-lib! out come ((@ lib) (vec-i32 (lib.uses l) i))))
     (vec-push-i32! out (i32 l))))
+
+;; An edit in a library can change an inferred public effect through
+;; private calls without changing any Wasm type. Verify dependencies
+;; before their clients, also after rollback of a proposed definition.
+(func (verify-session! [l (@ lib)] [extra (@? fn)] [incremental i32])
+  (let ([libs (vec-of c-who i32)] [come (map-of c-who i32)])
+    (stack-lib! libs come l)
+    ;; A previously imported dependency can still be reloaded by name.
+    (unless extra
+      (for (i 0 (vec-count (sure c-libs)))
+        (let ([d ((@ lib) (vec-i32 (sure c-libs) i))])
+          (when (lib.checked d) (stack-lib! libs come d)))))
+    (for (i 0 (vec-count libs))
+      (let ([d ((@ lib) (vec-i32 libs i))])
+        (verify-effects! d (if (= d l) extra none) incremental)))))
 
 ;; Returns the libraries that what a statement does may change: those
 ;; of the session it is for and of each open below it, by their
@@ -2279,17 +2305,17 @@
 ;; session's own shaders were answered. Where a piece is refused the host
 ;; is given nothing: what is known of the shaders that it has is as it
 ;; was, and so is what the pieces before that one changed.
-(func (answer-made! [own (@ (vec i32))] [how i32]) -> i32
+(func (answer-made! [own (@ (vec i32))] [how i32] [prepared i32]) -> i32
   (let ([kept (vec-of c-who i32)]
         [written (reshade! how kept)])
-    (pieces-begin!)
+    (unless prepared (pieces-begin!))
     (try
       (if (= how shade-called)
           (answer-piece! (session-label) (i32 (vec-at own 0)) 1 session 0 none)
           (answer-pieces! own))
       (return written)
       (catch (mistake message path line)
-        (pieces-back!)
+        (unless prepared (pieces-back!))
         (shadings-back! kept)
         (throw mistake message path line)))))
 
@@ -2313,8 +2339,8 @@
                          "lane of it, or keep it in memory"))))
     (expand-fn! f)
     ;; This temporary caller can have loans or take a callback value.
-    (when (lib.checked (sure session))
-      (verify-effects! (sure session) f 1))
+    (when (lib.checked (sure (def.lib f)))
+      (verify-session! (sure (def.lib f)) f 1))
     ;; what is run here is run on the CPU
     (when (one-of (fit-of f) fit-shader fit-neither)
       (let ([said (text-of c-who)])
@@ -2323,7 +2349,7 @@
         (fail (text->str c-who said))))
     (check-usable! f)
     (vec-push-i32! own (i32 f))
-    (when (answer-made! own shade-called) (say-shaded!))
+    (when (answer-made! own shade-called 0) (say-shaded!))
     (text-str! (sure answers) "run\t")
     (for (i 0 n)
       (when i (text-byte! (sure answers) 32))
@@ -2369,15 +2395,24 @@
 ;; of it: after a mistake, in the name of the second library or inside a
 ;; file, the session has no name of the first, and no file is loaded.
 (func (import-all! [l (@ lib)] [specs (@? form)])
-  (let ([kept (loads-keep l)])
+  (let ([kept (loads-keep l)] [count (vec-count (sure c-table-fns))])
     (try
       (while specs
         (import! l (form-car specs) 0 0)
         (in-lib! l)
         (set! specs (form-cdr specs)))
+      (when (and (lib.checked l) (not (lib.module l))
+                 (reaches? l l (map-of c-who i32)))
+        (fail "S4000: the imports go in a circle"))
       (piece-libraries!)
       (catch (mistake message path line)
         (loads-back! l kept)
+        ;; A later checked import can fail after an earlier one's piece.
+        ;; No child sessions means these places are appended, never reused.
+        (when (lib.checked l)
+          (for (i count (vec-count (sure c-table-fns)))
+            (place-back! ((@ fn) (vec-i32 (sure c-table-fns) i)) count))
+          (vec-shorten! (sure c-table-fns) count))
         (in-lib! l)
         (throw mistake message path line)))))
 
@@ -2409,8 +2444,6 @@
   (at-line! 0)
   (cond
     [(headed? form w-import)
-     (when (lib.checked l)
-       (fail "S4000: checked needs a single module without imports"))
      (let ([taken values-taken])
        (import-all! l (form-cdr form))
        (text-str! (sure answers) "say\timported")
@@ -3301,7 +3334,7 @@
 ;; Loads the file that a text names into the session that statements
 ;; are for. It answers the pieces of the libraries that were loaded for
 ;; it, and then as a statement that defines does, or why not: then the
-;; session is as it was, but for those libraries.
+;; session is as it was. Ordinary sessions retain its dependencies.
 (func (session-load [text (@ str)]) -> (@ str)
   (let ([mark (frame-mark)]
         [answer (load-answer text)])
@@ -3525,7 +3558,7 @@
 ;; to export, so many of each. The tables are the library's own, and
 ;; what was in them is copied for as long as the load takes.
 (layout saved-lib
-  [lib (@ lib)]
+  [lib (@ lib)] [layer i32]
   [scope (@ (map i32))] [scoped (@ (map i32))]
   [exports (@ (map i32))] [exported (@ (map i32))]
   [imports (@ (vec i32))] [uses (@ (vec i32))] [more (@ (vec i32))]
@@ -3567,6 +3600,7 @@
 (func (save! [saved (@ (vec i32))] [l (@ lib)])
   (let ([k (mem-new scratch saved-lib)])
     (set! (saved-lib.lib k) l)
+    (set! (saved-lib.layer k) (lib.layer l))
     (set! (saved-lib.scope k) (lib.scope l))
     (set! (saved-lib.scoped k) (map-copy (lib.scope l)))
     (set! (saved-lib.exports k) (lib.exports l))
@@ -3586,6 +3620,7 @@
   (for (i 0 (vec-count saved))
     (let ([k ((@ saved-lib) (vec-i32 saved i))]
           [l (saved-lib.lib ((@ saved-lib) (vec-i32 saved i)))])
+      (set! (lib.layer l) (saved-lib.layer k))
       (set! (lib.scope l) (map-as! (saved-lib.scope k) (saved-lib.scoped k)))
       (set! (lib.exports l)
             (map-as! (saved-lib.exports k) (saved-lib.exported k)))
@@ -3609,7 +3644,7 @@
 (var profile-files (@? (map i32)) none)
 
 (func (load-profiles! [l (@ lib)] [e (@ loading)])
-  (let ([clauses (form-cdr (loading.clauses e))])
+  (let ([clauses (checked-profiles (loading.clauses e))])
     (unless (or clauses profile-files) (return))
     (let ([m (map-of c-who i32)] [path (name-atom (loading.path e))])
       (if-some (old profile-files)
@@ -3653,8 +3688,8 @@
           (unless (or (loading.new e) (= (loading.lib e) s))
             (save! saved (loading.lib e)))))
       ;; the libraries that it imports and doesn't load open are loaded
-      ;; first, as an import loads them, and have their pieces whatever
-      ;; comes of the load
+      ;; first, as an import loads them. An ordinary session retains
+      ;; their pieces even when the rest of the load fails.
       (for (i 0 (vec-count files))
         (let ([e ((@ loading) (vec-i32 files i))])
           (in-lib! (loading.lib e))
@@ -3662,11 +3697,14 @@
           (each-import (loading.clauses e) (spec)
             (let ([n (import-named spec)])
               (unless (gathered? files n)
-                (drop (load-library! n (loading.line e))))))))
+                (let ([dep (load-library! n (loading.line e))])
+                  (unless (= (lib.checked dep) (lib.checked s))
+                    (fail "S4000: incompatible library checked mode"))))))))
       (in-lib! s)
-      (piece-libraries!)
-      (set! pieces 1)
-      (answered-now!)
+      (unless (lib.checked s)
+        (piece-libraries!)
+        (set! pieces 1)
+        (answered-now!))
       ;; a library that every session has may be loaded again among them
       (for (i 0 (vec-count files))
         (let ([l (loading.lib ((@ loading) (vec-i32 files i)))])
@@ -3955,19 +3993,19 @@
           (fail-at path line
                    "it imports what imports it: the imports go in a circle"))
         ;; A checked module loads into the session's own library.
-        (when (lib.checked l) (load-profiles! l e))
+        (when (and (= l was) (lib.checked l)) (load-profiles! l e))
         ;; Its new cases and their declaration are one edit too.
         (sums-later! (or again (lib.checked l)))
         (let ([forms (loading.forms e)])
           (while forms
             (let ([form (form-car forms)])
               (cond
-                [(headed? form w-interruptible)
+                [(and (not (lib.checked l)) (headed? form w-interruptible))
                  (unless interruptible
                    (fail-at path (form-line form)
                             (string-of "(interruptible) is so of a session "
                                        "as it begins, and this one isn't")))]
-                [(headed? form w-shared-memory)
+                [(and (not (lib.checked l)) (headed? form w-shared-memory))
                  (unless (and (= (form-length form) 2)
                               (= (form-kind (form-car (form-cdr form)))
                                  kind-int)

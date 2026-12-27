@@ -159,6 +159,11 @@ parentPort.on('message', async (asked) => {
   const answers = await answered(asked);
   if (asked.use !== undefined && answers.length === 0) at = asked.use;
   await act(answers);
+  // The compiler owns header validation, including checked imports.
+  if (asked.begin && answers.some(a => a.startsWith('error\t'))) {
+    parentPort.postMessage({ refused: true });
+    return;
+  }
   tell();
   parentPort.postMessage({ done: true, at });
 });
