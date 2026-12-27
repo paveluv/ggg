@@ -14,6 +14,11 @@ no runtime data. A borrowed handle instead uses `(borrow T)` or
 `(mut T)` and passes the handle value directly. See
 [linear values and cleanup](language.md#linear-values-and-cleanup).
 
+A shared reader accepts either a frame object or a live heap owner
+of the same declaration. For a [checked library's opaque
+record](language.md#opaque-records), the permissions cross the
+interface while fields, sizes and allocation stay private.
+
 The following general place operations include low-level operations
 that checked code cannot use, such as manufacturing a place from a
 number.

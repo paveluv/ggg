@@ -155,6 +155,23 @@ bound can be wider. The library has no ambient access to client
 globals and cannot retain a slice, recorded as `ambientAccess` and
 `sliceEscape` both set to `none`. Inspect `params` for each permission.
 
+For [opaque records](language.md#opaque-records), try
+
+```sh
+./schwa-tool describe examples/point.schwa point --jsonl
+./schwa-tool describe examples/point.schwa make-point --jsonl
+./schwa-tool describe examples/point.schwa read-x --jsonl
+```
+
+The layout has `opaque` set to true. Descriptions of checked imports
+omit private source and layout size. The defining library identifies
+the type through a prefix or re-export. Look at `typeLibrary` on
+parameters and `resultLibrary` on an owned result. A parameter's
+`mode` is `shared`, `exclusive` or `consume`. A loan has `loanEscape`
+set to `none` on the function. The constructor returns ownership
+(`resultMode` is `own`). Its call permits `alloc write`. The separate
+`cleanupEffects` of `write release` apply where the owner is freed.
+
 For a function that [borrows slices](language.md#borrowing-slices),
 `describe` lists one parameter per source argument. Its `type` retains
 the full slice type, `mode` is `shared` or `exclusive`, and `unit` is

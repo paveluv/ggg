@@ -51,6 +51,31 @@ assert.equal(make.returns, '(@own segment)');
 const [deposit] = ask(0, 'describe', linear, 'deposit');
 assert.deepEqual(deposit.checkedEffects, ['alloc', 'read', 'write', 'release']);
 
+const points = 'examples/point.schwa';
+const [point] = ask(0, 'describe', points, 'point');
+assert.equal(point.opaque, true);
+assert.equal(point.definition.source, null);
+assert.equal(point.definition.library, '(kernels points)');
+assert.equal(point.sizeBytes, undefined);
+assert.deepEqual(point.cleanupEffects, ['write', 'release']);
+const [maker] = ask(0, 'describe', points, 'make-point');
+assert.equal(maker.definition.source, null);
+assert.equal(maker.returns, '(@own point)');
+assert.equal(maker.resultLibrary, point.definition.library);
+assert.equal(maker.resultMode, 'own');
+assert.deepEqual(maker.cleanupEffects, point.cleanupEffects);
+assert.deepEqual(maker.publishedEffects, ['alloc', 'write']);
+const [reader] = ask(0, 'describe', points, 'read-x');
+assert.equal(reader.loanEscape, 'none');
+assert.equal(reader.ambientAccess, 'none');
+assert.deepEqual(reader.params, [{
+  name: 'p', type: '(@ point)', mode: 'shared', unit: 'address',
+  typeLibrary: point.definition.library,
+}]);
+assert.deepEqual(reader.publishedEffects, ['read']);
+assert.deepEqual(ask(0, 'describe', points, 'heap-x')[0].checkedEffects,
+                 ['alloc', 'read', 'write', 'release']);
+
 const sum = 'examples/prefix-sum.schwa';
 const [summary] = ask(0, 'check', sum);
 assert.equal(summary.checked, true);
@@ -155,11 +180,15 @@ try {
   ]);
 
   writeFileSync(dir + '/lib.schwa', `(library (${pkg} lib) (checked)
-  (export inner bump))
+  (export inner bump thing consume put!))
+(layout thing [n i32])
+(func (consume [p (@own thing)]) (free! p))
+(func (put! [p (@mut thing)]) (set! (thing.n p) 1))
 (func inline (inner) -> i32 (effects read) 42)
 (func (bump [xs (mut (slice i32))]) (set! (^ (slice-at xs 0)) 2))`);
   writeFileSync(file, `(module (${pkg} input) (checked)
   (import (prefix (${pkg} lib) l:)))
+(func (move [p (@own l:thing)]) -> (@own l:thing) p)
 (func (f) -> i32 (l:inner))
 (expose "f" f)`);
   const [inner] = ask(0, 'describe', file, 'l:inner');
@@ -174,7 +203,24 @@ try {
   assert.equal(bump.params[0].mode, 'exclusive');
   assert.equal(bump.effectSource, 'inferred');
   assert.match(bump.mutations, /exclusive slice/);
+  const [move] = ask(0, 'describe', file, 'move');
+  assert.equal(move.resultMode, 'own');
+  assert.equal(move.resultLibrary, move.params[0].typeLibrary);
+  assert.deepEqual(move.cleanupEffects, ['write', 'release']);
+  const [consume] = ask(0, 'describe', file, 'l:consume');
+  assert.equal(consume.params[0].typeLibrary, consume.definition.library);
+  assert.equal(consume.params[0].mode, 'consume');
+  assert.match(consume.invalidation, /transfers to the callee/);
+  assert.deepEqual(consume.publishedEffects, ['write', 'release']);
+  const [put] = ask(0, 'describe', file, 'l:put!');
+  assert.equal(put.params[0].mode, 'exclusive');
+  assert.match(put.mutations, /exclusive/);
+  assert.doesNotMatch(put.mutations, /slice/);
   const caller = readFileSync(file, 'utf8');
+  writeFileSync(file, caller + '\n(buffer fake l:thing 1)\n');
+  const [opaque] = ask(1, 'check', file);
+  assert.equal(opaque.code, 'S4000');
+  assert.match(opaque.message, /private layout/);
   writeFileSync(file, caller.replace(' (l:inner)', ' (effects) (l:inner)'));
   assert.match(JSON.stringify(ask(1, 'check', file)), /S6003/);
 

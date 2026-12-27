@@ -22,7 +22,7 @@
 ;;;            others. Two imports may not give one name two meanings.
 ;;;   export   the names that other libraries see: the library's own, or
 ;;;            names it imports and hands on, as a kit does its parts'.
-;;;            A layout's name stands for all the names it defines.
+;;;            Only unchecked layouts also export their field names.
 ;;;
 ;;; A test may import (internals library): everything the library
 ;;; exports or defines, with leave to set its globals. So a library
@@ -328,12 +328,17 @@
 
 (define (export! lib name)
   (define (give! name)
-    (let ([d (hashtable-ref (lib-scope lib) name #f)])
-      (when d (hashtable-set! (lib-exports lib) name d))
-      d))
+    (let* ([d (hashtable-ref (lib-scope lib) name #f)]
+           [out (cond
+                  [(or (not d) (not (lib-checked? lib))
+                       (checked-fn? d) (opaque-layout? d)) d]
+                  [(layout-def? d) (make-opaque-layout d)]
+                  [else
+                   (schwa-error
+                    "S4000: export a checked function or layout")])])
+      (when out (hashtable-set! (lib-exports lib) name out))
+      out))
   (let ([d (give! name)])
-    (when (and d (lib-checked? lib) (not (checked-fn? d)))
-      (schwa-error "S4000: export a checked function"))
     (unless d
       (schwa-error "~a exports ~s, which it neither defines nor imports~a"
                    (lib-label lib) name (meant name wants-any '())))

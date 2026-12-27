@@ -9,7 +9,7 @@
           (schwa effects))
   (export checked-name! checked-definition! checked-body
           checked-expression checked-number inline-body
-          check-public! slice-form resource-type bad-package scalar?
+          check-public! slice-form resource-type local-owner bad-package scalar?
           owner-field? bad-owner plan-release!
           construction new-fields! init-field!))
 
@@ -37,23 +37,34 @@
                    (see-row (field.layout f)))
         (oops "S5003: private tag field")))))
 
+(func (place-type [name (@? form)] [how i32] [local i32]) -> i32
+  (when (form-id? name)
+    (when-is (l layout-def (definition name))
+      (when (and (if local (= (def.lib l) (base-lib))
+                     (lib.checked (sure (def.lib l))))
+                 (not (sealed-tag l)) (not (layout-def.takes l))
+                 (layout-def.size l))
+        (record-used! l)
+        (return (record-place l how)))))
+  0)
+
 ;; Places and linear handles share the loan checker. A handle loan
 ;; keeps the nominal declaration and passes the handle itself.
 (func (resource-type [x (@? form)]) -> i32
-  (unless (and (= (form-length x) 2) (form-id? (first x))
-               (form-id? (second x))) (return 0))
+  (unless (and (= (form-length x) 2) (form-id? (first x))) (return 0))
   (let ([w (form-atom (first x))])
-    (when (one-of w w-borrow w-mut)
-      (let ([t (token (second x))])
-        (return (if t (handle-loan t (= w w-mut)) 0))))
-    (unless (one-of w w-@ w-@mut w-@own) (return 0))
-    (when-is (l layout-def (definition (second x)))
-      (unless (or (!= (def.lib l) (base-lib)) (sealed-tag l)
-                  (layout-def.takes l) (not (layout-def.size l)))
-        (record-used! l)
-        (return (at-like (at-of (i32 l) 0 0 0 0)
-                         (case w [(w-@) 5] [(w-@mut) 6] [else 7]) 0)))))
-  0)
+    (case w
+      [(w-borrow w-mut)
+       (let ([t (token (second x))])
+         (if t (handle-loan t (= w w-mut)) 0))]
+      [(w-@) (place-type (second x) 5 0)]
+      [(w-@mut) (place-type (second x) 6 0)]
+      [(w-@own) (place-type (second x) 7 0)]
+      [else 0])))
+
+;; Naming an imported place grants no right to build or embed it.
+(func (local-owner [name (@? form)]) -> i32
+  (place-type name 7 1))
 
 (func (bad-owner [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6005") (see-rejected (i32 x)))
@@ -134,11 +145,18 @@
   (observing (see-rule "S4000") (see-rejected (i32 form)))
   (fail-at c-path line message))
 
-(func (checked-type? [kind i32] [t (@? form)]) -> i32
-  (if (= kind w-host-func) (scalar? t)
-      (or (and (simple-type? t) (or (= kind w-func) (not (token t))))
-          (record-type? t)
-          (and (= kind w-func) (= (resource-mode (resource-type t)) 3)))))
+(func (checked-type? [kind i32] [t (@? form)] [parameter i32]) -> i32
+  (when (scalar? t) (return 1))
+  (when (and parameter (one-of kind w-inline w-func) (slice-form t))
+    (return 1))
+  (when (one-of kind w-host-func w-inline) (return 0))
+  (or (and (simple-type? t) (or (= kind w-func) (not (token t))))
+      (record-type? t)
+      (and (= kind w-func)
+           (if parameter
+               (or (resource-type t) (and (lib.module (sure c-lib))
+                                          (owner-form? t)))
+               (= (resource-mode (resource-type t)) 3)))))
 
 (func (checked-name! [w i32] [line i32])
   (when (or (and (>= w w-checked) (<= w w-each-view))
@@ -152,8 +170,10 @@
 
 (func (checked-definition! [form (@? form)] [line i32])
   ;; Libraries cannot reach client globals or reenter the host.
-  (unless (or (lib.module (sure c-lib)) (at-head form w-func))
-    (refuse form line "S4000: checked libraries define functions only"))
+  (unless (or (lib.module (sure c-lib)) (at-head form w-func)
+              (and (at-head form w-layout) (rest form) (after form)))
+    (refuse form line
+      "S4000: checked libraries define functions and scalar layouts only"))
   (when (rest form)
     (let ([head (if (and (at-head form w-func) (= (second form) (sym w-inline))
                          (after form)) (third form) (second form))]
@@ -174,6 +194,11 @@
      (let ([fields (after form)])
        (while fields
          (let ([f (first fields)])
+           ;; Private layouts have a fixed write + release bound.
+           (unless (or (lib.module (sure c-lib))
+                       (and (= (form-length f) 2) (scalar? (second f))
+                            (not (at-head f w-exists)) (not (at-head f w-sub))))
+             (refuse f line "S4000: private layout needs scalar fields"))
            (when (and (at-head f w-exists) (!= (form-length f) 2))
              (bad-package f line))
            (when (>= (form-length f) 2)
@@ -222,30 +247,22 @@
          (set! ps (rest ps))))
      (return)]
     [(w-func w-signature w-host-func w-hook w-impl)
-     (let ([kind (form-atom (first form))]
-           [copy (and (= kind w-func) (rest form)
-                      (= (second form) (sym w-inline)))]
-           [simple (or copy (not (lib.module (sure c-lib))))])
-       (when copy (set! form (rest form)))
+     (let ([kind (form-atom (first form))])
+       (when (and (= kind w-func) (rest form) (= (second form) (sym w-inline)))
+         (set! kind w-inline)
+         (set! form (rest form)))
        (when (and (rest form) (= (form-kind (second form)) kind-pair))
          (let ([params (rest (second form))] [tail (after form)])
            (while params
              (let ([p (first params)])
                (unless (and (= (form-length p) 2)
-                            (or (and (= kind w-func) (slice-form (second p)))
-                                (if simple (scalar? (second p))
-                                    (or (checked-type? kind (second p))
-                                        (and (= kind w-func)
-                                             (or (owner-form? (second p))
-                                                 (resource-type
-                                                  (second p))))))))
+                            (checked-type? kind (second p) 1))
                  (refuse form line
                           "S4000: expected a checked value type")))
              (set! params (rest params)))
            (when (and tail (= (first tail) (sym w-->)))
              (unless (and (rest tail)
-                          (if simple (scalar? (second tail))
-                              (checked-type? kind (second tail))))
+                          (checked-type? kind (second tail) 0))
                (refuse form line
                         "S4000: expected a checked value type"))
              (set! tail (after tail)))
@@ -1034,9 +1051,9 @@
 ;; The ordinary resolver will recheck signatures and scalar types.
 ;; Record dependencies here too, including uses erased by this pass.
 (func (definition [id (@? form)]) -> (@? def)
-  (let ([d (lib-ref (if (= (form-kind id) kind-ident)
-                        (ident-lib id) (base-lib))
-                    (form-atom id))])
+  (let ([d (binding-ref (if (= (form-kind id) kind-ident)
+                            (ident-lib id) (base-lib))
+                        (form-atom id))])
     (when d (use! (i32 d)))
     d))
 
@@ -1279,7 +1296,7 @@
 ;; Heap records may own children but cannot contain borrowed places.
 (func (new-heap [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (rest x) (form-id? (second x))) (linear-error x))
-  (let ([t (resource-type (row (sym w-@own) (second x)))])
+  (let ([t (local-owner (second x))])
     (unless t (linear-error x))
     (let ([l ((@ layout-def) (nth-layout t))] [p (private "object")]
           [a (allocation x vars "owned-alloc" (number (layout-def.size l)))]
@@ -1316,7 +1333,7 @@
           [names (mem-new c-who (@ form))] [types (mem-new c-who i32)]
           [p (sym (name-atom "p"))] [body (row (row (sym w-free!) p))])
       (set! (^ names) p)
-      (set! (^ types) (at-like (at-of (i32 l) 0 0 0 0) 7 0))
+      (set! (^ types) (record-place l 7))
       (set! (layout-def.helper l) atom)
       (lib-define! atom (fn-new atom line 1 (i32 names) (i32 types) 0
                                 (i32 body)) line))))
@@ -1361,6 +1378,7 @@
   (effect! fx-release -1 w-free!)
   (effect! fx-write -1 w-free!)
   (let ([l ((@ layout-def) (nth-layout t))])
+    (use! (i32 l))
     (when (> (layout-def.depth l) 128) (expansion-limit "inline depth" 128))
     (release-tree l id)))
 
@@ -1370,7 +1388,7 @@
     (linear-error b))
   (when (= (form-atom (third b)) w-free!) (return (release t id)))
   (when-is (f fn (definition (third b)))
-    (when (and (= (def.lib f) (base-lib)) (= (fn.params f) 1)
+    (when (and (lib.checked (sure (def.lib f))) (= (fn.params f) 1)
                (= (^ ((@ i32) (fn.param-types f))) t) (not (fn.result f)))
       (loans! (cleanup! f b) vars)
       (return (row (definition-id f) id))))
@@ -1518,19 +1536,28 @@
              (when (and (not witness) p (evidence.opening (sure p)))
                (invalid-package a))
              (set! code arg)
-             (if (>= access 3)
-                 (then (take! vars p t a) (inc! pending))
-                 (else
-                   (unless (and p (evidence.resource (sure p))
-                                (evidence.state (sure p))
-                                (or (form-id? a) (evidence.parent (sure p)))
-                                (if (nominal? t)
-                                    (type-fits? (evidence.resource (sure p)) t)
-                                    (= (i32 (evidence.record (sure p)))
-                                       (nth-layout t))))
-                     (linear-error a))
-                   (use-resource! (sure p) vars access a)
-                   (set! vars (temporary vars (sure p) access)))))]
+             (cond
+               [(>= access 3) (take! vars p t a) (inc! pending)]
+               ;; A frame binding grants shared access only. Capture
+               ;; immediate construction at this operand.
+               [(and p (evidence.record (sure p))
+                     (not (evidence.resource (sure p))))
+                (let ([v (sure p)])
+                  (unless (and (= access 1) (counts? t)
+                               (= (i32 (evidence.record v)) (nth-layout t)))
+                    (linear-error a))
+                  (set! code (capture v (evidence.base v))))]
+               [else
+                 (unless (and p (evidence.resource (sure p))
+                              (evidence.state (sure p))
+                              (or (form-id? a) (evidence.parent (sure p)))
+                              (if (nominal? t)
+                                  (type-fits? (evidence.resource (sure p)) t)
+                                  (= (i32 (evidence.record (sure p)))
+                                     (nth-layout t))))
+                   (linear-error a))
+                 (use-resource! (sure p) vars access a)
+                 (set! vars (temporary vars (sure p) access))]))]
           [(owner-param? (^ (+ types at)))
            (let ([v (vector-operand a vars 2 1 x)]
                  [loan (root (i32 v) v v -3 2)])
@@ -1564,7 +1591,7 @@
 (func (hide [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (= (form-length x) 3) (form-id? (second x)))
     (invalid-package x))
-  (let ([t (resource-type (row (sym w-@own) (second x)))]
+  (let ([t (local-owner (second x))]
         [(code p) (value (third x) vars)])
     (unless (and t p (evidence.record (sure p))
                  (= (resource-mode (evidence.resource (sure p))) 3)

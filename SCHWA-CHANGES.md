@@ -10,10 +10,125 @@ nominal handles and checked callbacks (M5C), scoped slice parameters
 (M6A), frame regions with cleanup (M6B), checked vectors (M6C),
 the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
-(M6E3A), bounded cleanup (M6E3B), checked function imports and loans
-of linear handles. See the
+(M6E3A), bounded cleanup (M6E3B), checked function imports, loans
+of linear handles and checked opaque records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Second checked library
+
+Against `52ca4ad`, the [point library](kernels/points.schwa) adds
+opaque layouts, direct functions with place parameters and owned
+results, and shared calls on frame records. See the
+[contract](schwa-manual/language.md#opaque-records) and
+[client](examples/point.schwa). Both compilers retain the defining
+declaration through an import, prefix, filter or re-export. Only the
+library can construct the object or access fields. A local namesake
+cannot capture a loan or change the extent used for release.
+
+### Replacement and reproduction
+
+- The [WAT reference](tests/reference-point.wat) was assembled and
+  exercised independently before compiling the example. It includes
+  the existing [heap](tests/reference-release-heap.wat), a frame
+  allocator and both callers. The [test](tests/point-wat.mjs) compares
+  all **643 bytes**. Both compilers matched on the first comparison.
+  Bodies in bytes are 42 for the frame allocator, 36/117/163 for
+  the heap, 24 for construction, 7 for the shared reader and 20/34
+  for the heap and frame callers. The reader takes one address and
+  loads one word. Inlining the frame operation adds no wrapper call.
+  The test runs 12,000 calls per path with checks on both fields,
+  frame reuse and the free list.
+- The [connection tests](tests/point-library.mjs) cover an imported
+  cleanup action, aliases, early exits and immediate construction in
+  argument order. They reject 22 invalid programs. The
+  [session tests](tests/point-session.mjs) check both REPLs, including
+  rejection of escaping loans and raw access. The self-hosted loader
+  also replaces the private layout, changing the offset of `x` from
+  0 to 8 and the allocation stride from 8 to 16. It runs the unchanged
+  client for 10,000 releases after each edit. A field requiring child
+  cleanup, a stronger parameter permission and a wider effect each
+  fail atomically. Restoring the original representation succeeds.
+- Checked libraries currently admit nonempty scalar layouts. This
+  pins cleanup to `write release` without a new effect syntax. A named
+  action must meet its own declared bound. The client can take a heap
+  owner. The library retains the frame and lends the record inside
+  `frame-x`. The client cannot open a frame around arbitrary operations
+  on this abstract type yet.
+- All commands in [compiler tests](tests/compile.sh) passed in phases,
+  including 38 checked commands, self-hosting, high memory and the
+  language card. Both compilers agreed on all 645 diagnostic fixtures.
+  Session threads and cancellation passed. The
+  [mission probe](schwa-review/check-mission.mjs) reports 42 for the
+  heap call, frame projection and frame call in both REPLs. Repeated
+  layouts at depths 1, 4, 6, 8, 10, 12 and 16 stayed at 517, 705, 809, 915,
+  1,020, 1,126 and 1,338 bytes.
+
+### Client exercise
+
+An independent agent received the signatures, client and manual.
+It had no need for private source. Moving the client to a scratch
+directory required fixing its module name. The diagnostic identified
+the mismatch. All three computation edits then compiled on the first
+attempt. Adding `y` to the read produced 646 bytes. Returning −1 for
+negative `x` after acquisition produced 665 bytes. Switching the guarded
+calculation to `frame-x` produced 262 bytes and removed the heap.
+Both compilers emitted identical modules. Each passed seven input pairs
+and 200,000 repeated calls. An attempted read after release gave
+`S6005` on the offending line with the read and addition in context.
+This single exercise covers one public interface.
+
+### Compiler cost
+
+| Metric | Linear loans | Points | Change |
+|---|---:|---:|---:|
+| Core bytes | 392,730 | 393,263 | +533 |
+| REPL bytes | 343,331 | 343,858 | +527 |
+| Tool backend bytes | 404,493 | 405,427 | +934 |
+| Self-build arena requests | 1,319,102 | 1,320,113 | +1,011 |
+| Requested bytes | 41,162,827 | 41,190,988 | +28,161 |
+| Peak arena bytes | 42,641,544 | 42,741,552 | +100,008 |
+
+Core growth was 0.14%. Code grew 365 bytes and data grew 108.
+Static memory rose by 112 bytes to 143,872. The two compiler trees
+grew 109 lines net. On fixed compiler and Tailwind input, the output,
+request count, requested bytes and peak arena were unchanged.
+
+[Fresh processes](tools/compiler-growth.mjs) used Node 26.14.0 on a
+Threadripper PRO 9965WX. Each row used three warmup pairs and 61
+alternating pairs pinned to the listed CPU. Both compilers rebuilt
+themselves byte for byte. The first two runs overlapped tests.
+
+| Input | CPU | Median ms, before → after | Change | p95 ms, before → after |
+|---|---:|---:|---:|---:|
+| Self | 3 | 165.46 → 165.16 | −0.18% | 173.66 → 171.74 |
+| Self | 9 | 149.40 → 150.20 | +0.53% | 157.20 → 153.05 |
+| Self, quiet | 9 | 150.27 → 150.60 | +0.22% | 155.43 → 153.64 |
+| Tailwind | 3 | 65.90 → 66.18 | +0.44% | 75.59 → 74.54 |
+| Tailwind | 9 | 58.21 → 58.41 | +0.33% | 59.94 → 59.89 |
+| Tailwind, quiet | 9 | 57.95 → 58.13 | +0.30% | 60.20 → 59.70 |
+| Tiny | 3 | 26.38 → 26.35 | −0.10% | 27.78 → 28.35 |
+| Tiny | 9 | 20.04 → 19.90 | −0.71% | 21.29 → 21.11 |
+| Tiny, quiet | 9 | 19.82 → 19.79 | −0.17% | 21.15 → 21.38 |
+
+In [101 warm pairs](schwa-review/cleanup-cost.mjs) on fixed compiler
+source, medians went from 54.437 to 54.537 ms on CPU 9 (+0.18%) and
+57.551 to 57.813 ms on CPU 3 (+0.46%). On CPU 9, layouts only,
+deep, wide and 32 sites took 0.299, 0.404, 0.561 and 0.424 ms.
+Chez bootstrap time in 31 pairs on CPU 7 went from 834.22 to
+836.85 ms (+0.32%) and from 850.07 to 855.13 ms at p95. Since
+M0 (`acb3890`) the core grew 48,083 bytes (+13.93%). Fresh median
+self-build time in 61 pairs grew from 141.96 to 155.46 ms (+9.51%).
+
+The first complete version with shared parameter validation used
+393,286 bytes. Interning the requested place directly and resolving
+local ownership without constructing a synthetic type saved 23 bytes.
+A separate trial moved the cached effects onto explicit declarations.
+It added 27 core bytes. The fixed build requested 7,996 fewer bytes
+but saved only 104 after alignment and no peak memory. In 101 pairs,
+500 imported calls took 0.400 → 0.398 ms. Keep the current cache.
+The [roadmap](schwa-review/ROADMAP.md#scheduled-compiler-cost-work)
+retains the next cost experiments.
 
 ## Place syntax and linear loans
 

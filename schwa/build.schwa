@@ -1833,7 +1833,7 @@
                            (= (form-car (form-cdr type)) witness))
                 (bad-package p line))
               (set! found 1)
-              (set! t (at-like (at-of (i32 l) 0 0 0 0) (+ 5 mut) 0))))
+              (set! t (record-place l (+ 5 mut)))))
           (set! (^ (+ types n)) t)
           (inc! n)))
       (set! tail (form-cdr tail)))
@@ -1910,8 +1910,7 @@
        (unless (and (= (form-length type) 2)
                     (!= (form-car (form-cdr type)) witness))
          (bad-owner f line))
-       (set! t (resource-type (list2 (form-symbol (sure c-forms) w-@own)
-                                     (form-car (form-cdr type)) line)))
+       (set! t (local-owner (form-car (form-cdr type))))
        (unless t (bad-owner f line))
        (when (headed? type w-@own?) (set! t (at-like t 8 0)))]
       [(and witness (headed? type w-fn))
@@ -3062,8 +3061,7 @@
                            (str (lib-label l)) " ...)"))])))
 
 ;; Adds to a vector the names that a listed name stands for among the
-;; definitions in a table: itself, and with a layout's name the names
-;; that it defines.
+;; definitions in a table. Only unchecked layouts include fields.
 (func (listed-names! [table (@ (map i32))] [name (@? form)] [from (@? lib)]
                      [listed (@ (vec i32))] [line i32])
   (let ([d ((@? def)
@@ -3077,6 +3075,7 @@
                (string-of (str (lib-label from)) " doesn't export "
                           (str (form-said name)))))
     (vec-push-i32! listed (form-atom name))
+    (when (lib.checked (sure from)) (return))
     (when (one-of (def.kind (sure d)) def-layout def-struct)
       (let ([names (if (= (def.kind (sure d)) def-layout)
                        (layout-def.names (sure-is layout-def d))
@@ -3171,7 +3170,7 @@
     (checked-name! atom line)
     (when (schwas? atom)
       (fail-at c-path line "S4000: reserved import name")))
-  (let ([old (lib-ref l atom)]
+  (let ([old (binding-ref l atom)]
         ;; what a library loaded open has under the name now
         [d (if-some (g given) (then (open-now g)) (else none))])
     (cond
@@ -3387,7 +3386,7 @@
     (< (str-len x) (str-len y))))
 
 ;; Exports a name: the library's own, or one that it imports and hands
-;; on. A layout's name stands for all the names that it defines.
+;; on. Checked layouts export only their nominal identity.
 (func (export! [l (@ lib)] [name (@? form)] [line i32])
   (let ([d ((@? def)
             (if (= (form-kind name) kind-symbol)
@@ -3402,10 +3401,12 @@
                           (str (form-said name))
                           ", which it neither defines nor imports"
                           (str (meant name wants-any none)))))
-    (when (and (lib.checked l)
-               (not (and (is? fn d) (lib.checked (sure (def.lib (sure d)))))))
-      (fail-at c-path line "S4000: export a checked function"))
+    (when (lib.checked l)
+      (unless (and (or (is? fn d) (is? layout-def d))
+                   (lib.checked (sure (def.lib (sure d)))))
+        (fail-at c-path line "S4000: export a checked function or layout")))
     (map-put! (lib.exports l) (form-atom name) (i32 d))
+    (when (lib.checked l) (return))
     (when (one-of (def.kind (sure d)) def-layout def-struct)
       (let ([names (if (= (def.kind (sure d)) def-layout)
                        (layout-def.names (sure-is layout-def d))

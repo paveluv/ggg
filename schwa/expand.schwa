@@ -6035,7 +6035,9 @@
            [(= l c-runtime)
             (or (= name (name-atom "region-restore!"))
                 (= name (name-atom "owned-free!")))]
-           [(lib.checked (sure l)) (= l (base-lib))]
+           ;; Only checked lowering emits the cleanup. The target may
+           ;; belong to a checked dependency with a verified bound.
+           [(lib.checked (sure l)) (lib.checked (sure (base-lib)))]
            [else (and (= name (name-atom "frame-back!"))
                       (not (lib.module (sure l)))
                       (str=? (lib-own-label (sure l)) "(ggg base)"))]))))

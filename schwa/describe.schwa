@@ -23,6 +23,24 @@
   (if-some (u ((@? unit) (def.unit d)))
     (then (unit.form u)) (else none)))
 
+;; Preserve the defining library even through a prefixed re-export.
+(func (published? [d (@ def)]) -> i32
+  (and (def.lib d) (lib.checked (sure (def.lib d)))
+       (not (lib.module (sure (def.lib d))))))
+
+(func (opaque-cleanup!)
+  (attribute! "cleanupEffects" "write release"))
+
+(func (place-origin! [t i32] [result i32])
+  (when (and (counts? t) (resource-mode t))
+    (let ([l ((@ def) (nth-layout t))])
+      (when (published? l)
+        (attribute! (if result "resultLibrary" "typeLibrary")
+                    (lib-label (def.lib l)))
+        (when result
+          (attribute! "resultMode" "own")
+          (opaque-cleanup!))))))
+
 (func (parameters! [count i32] [names i32] [types i32])
   (let ([i 0])
     (while (< i count)
@@ -32,6 +50,7 @@
             [t (^ (+ ((@ i32) types) i))])
         (parameter! name (type-name t))
         (when (resource-mode t)
+          (place-origin! t 0)
           (attribute! "passing"
             (case (resource-mode t)
               [(1) "shared"] [(2) "exclusive"] [else "consume"])))
@@ -76,7 +95,8 @@
 
 (func (describe-definition! [d (@ def)])
   (let ([signature (text-of c-who)]
-        [form (definition-form d)]
+        [public (published? d)]
+        [form (if public none (definition-form d))]
         [kind (case-is d
                 [(d field) "field"]
                 [(d accessor) "accessor"]
@@ -85,6 +105,10 @@
     (def-says! signature d)
     (description! (def-name d) kind (lib-label (def.lib d))
                   (def-path d) (def.line d) form (text->str c-who signature))
+    (when (and public (is? layout-def d))
+      (attribute! "opaque" "true")
+      (opaque-cleanup!)
+      (return))
     (when (and (or (is? fn d) (is? sig d)) (def.lib d)
                (lib.checked (sure (def.lib d))))
       (attribute! "checkedEffects" (effect-names d 0))
@@ -92,6 +116,7 @@
         (attribute! "publishedEffects" (effect-names d 1))
         (attribute! "effectSource" (if (declared d) "declared" "inferred"))
         (attribute! "sliceEscape" "none")
+        (attribute! "loanEscape" "none")
         (attribute! "ambientAccess" "none"))
       (let ([ps (lib.profiles (sure (def.lib d)))])
         (while ps
@@ -102,6 +127,7 @@
       [(f fn)
        (parameters! (fn.params f) (fn.param-names f) (fn.param-types f))
        (describe-result! (fn.result f))
+       (place-origin! (fn.result f) 1)
        (when (or (fn.gpu f) (fn.alone f)) (attribute! "only" "shader"))
        (when (and (fn.module f) (not (fn.gpu f))) (attribute! "only" "cpu"))
        (when (fn.code f)
@@ -169,7 +195,7 @@
 (func (describe! [top (@ lib)] [name (@ str)]) -> i32
   (let ([atom (atom-find (sure c-atoms) (str-bytes name) (str-len name))])
     (when (< atom 0) (return 0))
-    (when-some (d (lib-ref top atom))
+    (when-some (d (binding-ref top atom))
       (describe-definition! d)
       (root-users! top d)
       (return 1))

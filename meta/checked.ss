@@ -41,11 +41,14 @@
 
 (define (record-layout x name)
   (and (list? x) (= (length x) 2) (named? (car x) name)
-       (let ([l (layout-named (cadr x))])
-         (and l (not (sealed-tag l)) (null? (layout-params l))
-              (positive? (layout-def-size l))
-              (eq? (layout-def-lib l) (base-lib))
-              (begin (before-seal! l) l)))))
+       (id? (cadr x))
+       (let ([d (lookup (cadr x))])
+         (if (opaque-layout? d)
+             (opaque-layout-declaration d)
+             (and (layout-def? d) (not (sealed-tag d))
+                  (null? (layout-params d)) (positive? (layout-def-size d))
+                  (eq? (layout-def-lib d) (base-lib))
+                  (begin (before-seal! d) d))))))
 
 (define (owned-layout x) (record-layout x '@own))
 
@@ -198,6 +201,8 @@
 (define (check-storage! t)
   (cond
     [(and (place-form? t) (pair? (cdr t))) (check-storage! (cadr t))]
+    [(and (id? t) (opaque-layout? (lookup t)))
+     (schwa-error "S4000: private layout")]
     [(loan-field? t) (bad-linear)]
     [(package-of (layout-named t)) (bad-package)]
     [(or (child-field? t) (composite? (layout-named t))) (bad-linear)]))
@@ -231,8 +236,9 @@
         [(and (child-field? t) (not base))
          (unless (and (= (length f) 2) (list? t) (= (length t) 2)
                       (not (and prefix? (eq? (cadr t) (cadar fields))))
-                      (record-layout t (car t))
-                      (older? (layout-named (cadr t)) 1))
+                      (let ([child (record-layout t (car t))])
+                        (and child (eq? (layout-def-lib child) *lib*)
+                             (older? child 1))))
            (bad-linear))
          (list (car f) (list (if (eq? (car t) '@own) '@ '@?) (cadr t)))]
         [(and (= (length f) 2) (not (eq? (car f) 'exists))
@@ -344,14 +350,20 @@
     (schwa-error "S4000: reserved checked operation ~a" name)))
 
 (define (checked-definition! form inline?)
-  ;; Library and inline functions share a numeric and slice interface.
-  (define restricted? (or inline? (not (lib-module? *lib*))))
+  (define library? (not (lib-module? *lib*)))
+  (define (numeric? t) (memq t '(i32 i64 f32 f64)))
+  ;; The release of every opaque type has fixed effects: write, release.
+  (define (plain-field? f)
+    (and (list? f) (= (length f) 2)
+         (not (memq (car f) '(sub exists))) (numeric? (cadr f))))
   (define (public? t) (not (or (place? t) (nominal? t))))
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
-  (when (and restricted? (not (eq? (car form) 'func)))
-    (schwa-error "S4000: checked libraries define functions only"))
+  (unless (or (not library?) (eq? (car form) 'func)
+              (and (eq? (car form) 'layout) (>= (length form) 3)))
+    (schwa-error
+     "S4000: checked libraries define functions and scalar layouts only"))
   ;; Reserve checked operations at the declaration, before resolving
   ;; calls, tail calls or macro uses. Locals remain independent.
   (when (pair? (cdr form))
@@ -370,6 +382,9 @@
      (unless (and (pair? (cdr form)) (symbol? (cadr form))
                   (for-all
                    (lambda (field)
+                     (when (and library? (not (plain-field? field)))
+                       (schwa-error
+                        "S4000: private layout needs scalar fields"))
                      (when (clause? field 'exists)
                        (unless (and (list? field) (= (length field) 2)
                                     (symbol? (cadr field))
@@ -431,9 +446,12 @@
                            (pair? (cdr tail)))
                       (cddr tail)
                       tail)]
-            [view? (if restricted? slice-mode view-mode)]
-            [type? (if (or restricted? (eq? (car form) 'host-func))
-                       (lambda (x) (memq x '(i32 i64 f32 f64)))
+            [view? (cond [inline? slice-mode]
+                         [library? (lambda (x)
+                                     (or (slice-mode x) (resource-param x)))]
+                         [else view-mode])]
+            [type? (if (or inline? (eq? (car form) 'host-func))
+                       numeric?
                        (lambda (x)
                          (when (and (not (eq? (car form) 'func))
                                     (or (token-type x) (owned-layout x)))
@@ -1064,19 +1082,26 @@
            (set! pending #t)
            (cons arg (operands (cdr ps) (cdr args) vars (+ i 1) mapping)))]
         [(resource-param? (cdar ps))
-         (let* ([a (car args)] [t (cdar ps)]
-                [v (if (id? a) (resource-id a vars)
-                       (let ([p (value a vars)]) (and (projected? p) p)))])
-           (when (or (opened? v)
-                     (and v (package-of (resource-type v))
-                          (not (eq? (resource-type v) (cadr t)))))
-             (bad-package))
-           (unless (and v (eq? (resource-type v) (cadr t))) (bad-linear))
-           (cons (resource-code v)
-                 (operands (cdr ps) (cdr args)
-                           (lend (if (projected? v) (projected-root v #f) v)
-                                 (eq? (car t) 'write-loan) vars)
-                           (+ i 1) mapping)))]
+         (let* ([a (car args)] [t (cdar ps)] [v (value a vars)]
+                [write? (eq? (car t) 'write-loan)])
+           (define (next arg scope)
+             (cons arg (operands (cdr ps) (cdr args) scope (+ i 1) mapping)))
+           (cond
+             ;; Immutable frame objects already live through the call.
+             ;; Keep a direct construction at its argument position.
+             [(and (proof? v) (eq? (proof-mode v) (cadr t)) (not write?))
+              (next (car (capture v (list (base v)))) vars)]
+             [else
+              (unless (and (resource? v) (or (id? a) (projected? v)))
+                (bad-linear))
+              (when (or (opened? v)
+                        (and (package-of (resource-type v))
+                             (not (eq? (resource-type v) (cadr t)))))
+                (bad-package))
+              (unless (eq? (resource-type v) (cadr t)) (bad-linear))
+              (next (resource-code v)
+                    (lend (if (projected? v) (projected-root v #f) v)
+                          write? vars))]))]
         [(eq? (cdar ps) 'owner)
          (let* ([v (vector-operand (car args) vars 'exclusive #t)]
                 [loan (make-proof v #f 0 #f #f #f '() v 'exclusive)])
@@ -1411,7 +1436,8 @@
     (unless owned? (check-region! (cadr x) vars))
     (let* ([info (if owned? (cdr x) (cddr x))]
            [l (layout-named (car info))] [p (private 'object)])
-      (unless (and l (eq? (def-lib l) home)) (outside))
+      (unless (and l (eq? (def-lib l) home))
+        (if owned? (bad-linear) (outside)))
       (fluid-let ([pending (or owned? pending)])
         (plan! l p (cdr info) 0))
       (let* ([size (layout-def-size l)]
@@ -1466,13 +1492,13 @@
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
     (let* ([f (and (id? name) (lookup name))]
-           [ps (and (fn? f) (eq? (fn-lib f) home) (fn-views f))]
+           [ps (and (checked-fn? f) (fn-views f))]
            [t (and (pair? ps) (null? (cdr ps)) (cdar ps))])
       (unless (and (resource-param? t) (eq? (car t) 'own)
                    (eq? (resource-type p) (cadr t)) (not (fn-result f)))
         (bad-linear))
       (effect-call! f '() (cons '(#f . cleanup) (loan-stack vars)))
-      (list (private (fn-name f)) (resource-code p))))
+      (list (private-in (fn-name f) (fn-lib f)) (resource-code p))))
   (define (with-cleanup x vars)
     (unless (and (pair? (cdr x)) (pair? (cddr x)) (list? (cadr x))
                  (pair? (cadr x)))

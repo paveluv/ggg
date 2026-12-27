@@ -116,8 +116,9 @@ It cannot replay a skipped user cleanup.
 
 ### Checked libraries
 
-A checked library defines functions. It may import checked libraries
-and export functions, including re-exports. Its layer defaults to zero.
+A checked library defines functions and [opaque records](#opaque-records).
+It can import checked libraries and re-export their functions and types.
+Its layer defaults to zero.
 The usual [layer rules, filters and prefixes](#libraries-and-modules)
 apply. For example, change the client above to use
 `(import (prefix (only (kernels words) total) words:))` and call
@@ -127,22 +128,23 @@ in a different library denotes a separate declaration.
 
 - Use numeric scalar parameters or [borrowed slices](#borrowing-slices).
   A shared `(slice i32)` permits reads. A `(mut (slice i32))` borrows
-  exclusively. Both loans end when the call returns. Return one numeric
-  scalar or no value. These rules apply to private helpers too.
+  exclusively. Both loans end when the call returns. Direct functions
+  can also accept record places. Return a numeric scalar, one owned
+  record or no value. These rules apply to private helpers too.
 - The module declares global storage and any host functions. A library
   can access its arguments and use private temporary storage. It cannot
-  access the client's globals by name, consume a caller's owner, retain
-  a borrow, or reenter the host. Both compilers check every dependency,
-  including unused functions. Imports between modes and checked
-  `internals` imports fail.
+  access the client's globals by name, retain a borrow or reenter
+  the host. Both compilers check every dependency, including unused
+  functions. Imports between modes and checked `internals` imports fail.
 - `export` makes a function available to Schwa clients. A module's
   `expose` gives the host a local entry with a scalar interface. Use a
   local wrapper like `sum` to establish the bounds before calling
   a library.
 - Choose `func inline` to expand the body at a direct call. Plain
   `func` passes a view as a base and element count. Neither needs a
-  descriptor, wrapper allocation or permission flag. Checked inline
-  functions in modules have the same parameter and result restrictions.
+  descriptor, wrapper allocation or permission flag. In both libraries
+  and modules, checked inline functions take scalars or borrowed slices
+  and return a scalar or no value.
   Argument evaluation stays left to right, once each. The public
   contract applies to both code shapes.
 
@@ -158,6 +160,62 @@ change the implementation within its promise. Omit `(effects read)`
 to publish the inferred effects instead. A change to that summary is
 an interface change. Use [describe](tools.md#checking-a-prefix) to
 inspect both the current implementation and the public contract.
+
+### Opaque records
+
+The [points library](../kernels/points.schwa) exports `point`,
+`make-point`, `read-x` and `frame-x`. A client can use them without
+knowing the representation.
+
+```scheme
+(module (examples point) (checked)
+  (import (kernels points)))
+
+(func (heap-x [x i32] [y i32]) -> i32
+  (with-owned ([p (make-point x y)])
+    (read-x p)))
+```
+
+`make-point` returns `(@own point)`. The binding in `with-owned`
+registers release. Passing `p` to `read-x` lends it for the call.
+Alternatively, bind it with `let` to transfer it elsewhere or
+release it explicitly with `free!`. In a non-inline function
+these three parameter types specify the entire permission.
+
+| Parameter | Caller supplies | Callee may |
+|---|---|---|
+| `[p (@ point)]` | Shared access | Read and lend shared access |
+| `[p (@mut point)]` | Exclusive access | Read, write and lend |
+| `[p (@own point)]` | Ownership | Transfer, return or release |
+
+Each argument is one address. Only the defining library can use the
+fields. A client with an exclusive loan may call an exported mutator
+if one exists. Neither a loan nor an owner reveals the size, field
+names or offsets. An imported type cannot appear in `new`, `new-owned`,
+a buffer, a static row, another layout or a representation query.
+A prefix or re-export preserves identity. Another library's `point`
+is a different type, even if it has the same fields.
+
+For this pilot, checked libraries define nonempty fixed layouts with
+numeric scalar fields. The compiler supplies the original extent and
+the private allocator at release. The public cleanup effects are always
+`write release`. A representation requiring child cleanup or a custom
+finalizer is outside this contract. An imported consuming procedure
+can be the action in `with-cleanup` if its published effects allow
+neither exceptions nor host calls.
+
+The library can build the same type in a frame. Its inline `frame-x`
+uses this body with the very same `read-x` as the heap client.
+
+```scheme
+(with-frame (r)
+  (let ([p (new r point [x x] [y y])])
+    (read-x p)))
+```
+
+The [client](../examples/point.schwa) can choose `(frame-x x y)` when
+it only needs the coordinate. The frame stays inside that operation.
+There is no general frame constructor that returns a loan.
 
 ### Subviews and indexed reads
 
@@ -341,7 +399,11 @@ elements and `n` for 1 through 16,382. The last eight bytes of the
 - `(new r point [x n] [y 2])` reserves a record and initializes each
   field once in source order. Use [row syntax](#static-rows-and-field-offsets)
   for embedded records. Each field is required exactly once. Read a
-  field with its accessor. A finished object is immutable.
+  field with its accessor. A finished object is immutable. Pass the
+  object or the construction itself to a shared `(@ point)` parameter.
+  The call receives the original address. The loan cannot escape by
+  return, storage, callback or exception. An exclusive or consuming
+  parameter requires rights this allocation does not provide.
 - `new` accepts nonempty fixed unsealed layouts with scalar fields,
   handles, closed callbacks, embedded records and required references
   to scoped records of the exact layout. Repeated, narrow, nullable
@@ -353,7 +415,7 @@ elements and `n` for 1 through 16,382. The last eight bytes of the
   advances the mark to the next eight-byte boundary. Reaching either
   allocator costs a private 64 KiB buffer per instance. Neither
   allocator is allowed in `no-checks`. An invalid region or use of
-  a scoped record as a result or ordinary argument gives `S6002`.
+  a scoped record as a result or scalar argument gives `S6002`.
   Views and element places still cannot escape.
 
 An exit evaluates its operands first, restores only the marks it
@@ -504,11 +566,11 @@ and needs no heap. Use an ordinary handle when copies are legitimate.
   The private 64 KiB heap rounds up to eight bytes. A failed
   allocation traps.
 - `[p (@own T)]` consumes the caller's owner. `[p (@ T)]` borrows a
-  named record for reading. `[p (@mut T)]` borrows exclusively.
+  live record for reading. `[p (@mut T)]` borrows exclusively.
   Loans extend from argument evaluation through the call. A direct
-  internal function can return an owner or a linear handle. Keep
-  both out of aliases, callbacks, tail calls and public interfaces.
-  Only record owners can move into fields.
+  function can return an owner or a module-local linear handle. Keep
+  both out of aliases, callbacks, tail calls and host interfaces.
+  Only local record owners can move into fields.
 - Return an owner, pass it on or use `(free! p)`. The compiler supplies
   the original size. Heap addresses have no per-object header. A
   frame record cannot be freed this way. To use an owner locally and

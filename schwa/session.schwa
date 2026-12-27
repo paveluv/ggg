@@ -4316,7 +4316,7 @@
   (let ([atom (atom-find (sure c-atoms) bytes n)]
         [d (@? def) none])
     (when (< atom 0) (return word-plain))
-    (set! d (lib-ref session atom))
+    (set! d (binding-ref session atom))
     (cond
       [(and d (= (def.lib (sure d)) session)) word-own]
       [(defining-word? atom) word-defines]

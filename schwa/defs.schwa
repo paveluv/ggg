@@ -14,7 +14,8 @@
 (library (schwa defs)
   (layer 20)
   (import (ggg heap) (ggg base) (ggg vec) (ggg map) (ggg atoms) (ggg text)
-          (schwa fail) (schwa forms) (schwa words) (schwa sweep))
+          (schwa fail) (schwa forms) (schwa words) (schwa sweep)
+          (schwa observe))
   (export defs-roots! defs-texts! defs-lists!
    ;; types
    t-i32 t-i64 t-f32 t-f64 t-funcref t-externref t-exnref
@@ -29,6 +30,7 @@
    nonnull? nullable-of nonnull-of ref-def ref-to def-ref? family-top
    several? valued? several-of type-words same-types?
    nth-layout nth-word plain-type slice-mode slice-base resource-mode
+   record-place
    counts? at-type? at-maybe? at-of at-sure at-or-none
    at-size at-inner same-at? at-in at-memory at-step at-words? at-word
    layout-begins? layout-up? at-up? sum-def sum-kind sum-new! kind-of-sum
@@ -111,7 +113,7 @@
    slot structdef struct-new arraydef array-new sigref sigref-of
    accessor accessor-new
    ;; names
-   lib-define! lib-ref name-atom dotted dotted-op))
+   lib-define! lib-ref binding-ref name-atom dotted dotted-op))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -1851,6 +1853,10 @@
     (when (layout-def.package b) (return b)))
   none)
 
+;; Intern a single place without first requesting a raw place type.
+(func (record-place [l (@ layout-def)] [how i32]) -> i32
+  (counted-of (i32 l) 0 0 how 0 0))
+
 (func (layout-new [atom i32] [line i32]) -> (@ layout-def)
   (let ([l (sure-is layout-def
                     (def-new (size-of layout-def) def-layout atom line))])
@@ -2883,9 +2889,19 @@
     (else (text-int! (sure joining) (i64 n))))
   (text->str c-who (sure joining)))
 
-;; Returns what a name means in a library's code, or 0. A session's
-;; code has the names of the sessions above it too.
+;; Only contracts and import tables can see a foreign checked
+;; layout. Ordinary resolution must never grant its representation,
+;; including during macro expansion or after an open library edit.
 (func (lib-ref [l (@? lib)] [atom i32]) -> (@? def)
+  (let ([d (binding-ref l atom)])
+    (when (and l (lib.checked (sure l)) (is? layout-def d)
+               (!= (def.lib (sure d)) l))
+      (observing (see-rule "S4000"))
+      (oops "S4000: private layout"))
+    d))
+
+;; A session's code has the names of the sessions above it too.
+(func (binding-ref [l (@? lib)] [atom i32]) -> (@? def)
   (let ([d 0]
         [at l])
     (while-some (in at)

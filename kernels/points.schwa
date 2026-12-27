@@ -1,0 +1,16 @@
+(library (kernels points) (checked)
+  (export point make-point read-x frame-x))
+
+(layout point [x i32] [y i32])
+
+(func (make-point [x i32] [y i32]) -> (@own point) (effects alloc write)
+  (new-owned point [x x] [y y]))
+
+(func (read-x [p (@ point)]) -> i32 (effects read)
+  (point.x p))
+
+;; A point built in a frame grants the same reader a shared loan.
+(func inline (frame-x [x i32] [y i32]) -> i32 (effects frame write read)
+  (with-frame (r)
+    (let ([p (new r point [x x] [y y])])
+      (read-x p))))

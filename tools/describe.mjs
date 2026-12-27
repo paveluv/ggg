@@ -83,9 +83,11 @@ export function descriptions(read, locate) {
     attribute(key, val) {
       const field = read(key), value = read(val);
       switch (field) {
-        case 'existential': case 'linear': info[field] = true; break;
+        case 'opaque': case 'existential': case 'linear':
+          info[field] = true; break;
+        case 'typeLibrary': params.at(-1).typeLibrary = value; break;
         case 'passing': params.at(-1).mode = value; break;
-        case 'checkedEffects': case 'publishedEffects':
+        case 'checkedEffects': case 'publishedEffects': case 'cleanupEffects':
           info[field] = value ? value.split(' ') : [];
           break;
         case 'pattern': patterns.push(value); break;
@@ -125,9 +127,14 @@ export function descriptions(read, locate) {
     uses.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
     const details = {
       name, definition: resolved, ...fields,
-      signature: signature || patterns[0] || fallback,
+      signature: info.opaque ? name : signature || patterns[0] || fallback,
       params, ...(patterns.length ? { patterns } : {}),
       uses, usesPartial: true, usesScope: 'Root module lookups only.',
+    };
+    if (info.opaque) return {
+      ...details,
+      example: example?.source ?? null,
+      exampleKind: example ? 'checked user definition' : null,
     };
     if (card?.checked) {
       // A raw prelude pattern is irrelevant to the checked each form.
@@ -137,6 +144,9 @@ export function descriptions(read, locate) {
         exampleKind: 'tested expression' };
     }
     if (card) return { ...details, ...card, exampleKind: 'tested expression' };
+    const consumes = params.some(p => p.mode === 'consume');
+    const mutable = params.some(p => p.mode === 'exclusive' &&
+        p.unit === 'address');
     return {
       ...details,
       ...properties(resolved.kind, operations, only),
@@ -149,11 +159,14 @@ export function descriptions(read, locate) {
         effectsScope: 'Use publishedEffects at this import. checkedEffects ' +
           'describes the current body. Traps and termination are separate.',
         mutations: info.publishedEffects.includes('write') &&
-          params.some(p => p.mode === 'exclusive')
-          ? 'May write through an exclusive slice argument.'
+          (consumes || params.some(p => p.mode === 'exclusive'))
+          ? mutable || consumes
+            ? 'May write through exclusive or consumed arguments.'
+            : 'May write through an exclusive slice argument.'
           : 'Cannot write client storage.',
-        invalidation: 'Slice loans last through this call. ' +
-          'No argument is retained or consumed.',
+        invalidation: 'Loans end at return. ' + (consumes
+          ? 'Ownership of each consume parameter transfers to the callee.'
+          : 'No argument is retained or consumed.'),
       } : {}),
       example: numeric ?? example?.source ?? resolved.source ?? null,
       exampleKind: numeric ? 'tested expression'

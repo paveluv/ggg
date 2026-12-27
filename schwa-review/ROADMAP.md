@@ -1,12 +1,12 @@
 # Schwa after M6E3B
 
-**The first checked library and linear loans are complete.**
-The next pilot is a nominal point
-with a reader that accepts loans from frame and heap storage. Revisit
-recursive streams and finalizers after the library exercises. See
+**The second checked library is complete.** One reader accepts
+a frame object or a live heap owner of the same opaque type.
+The next pilot is a drawing scope with cleanup on early exits.
+Revisit recursive streams and finalizers after the library exercises. See
 the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [library measurements](../SCHWA-CHANGES.md#first-checked-library).
+and [library measurements](../SCHWA-CHANGES.md#second-checked-library).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -14,7 +14,7 @@ and [library measurements](../SCHWA-CHANGES.md#first-checked-library).
 | E3B done | Bound cleanup, remove redundant work | Depth 16 passes |
 | First library done | Import a checked slice kernel | 111 and 137 bytes |
 | Linear loans done | Unify record and handle permissions | 98-byte WAT |
-| Second library | Lend a point from either store | One reader works |
+| Second library done | Share one point reader | 643-byte WAT |
 | Drawing scope | Protect cleanup through exits | No manual restoration |
 | Stream | Justify recursion and disposal separately | Real obligations |
 | CPU default | Make unchecked boundaries explicit | Audited application |
@@ -126,9 +126,9 @@ cover that distinction through aliases, re-exports and callbacks.
 (with-frame (r) (let ([p (new r point [x 42])]) (read-x p)))
 ```
 
-The first expression returns 42. The second fails with `S6005`, although
-replacing `(read-x p)` with `(point.x p)` returns 42. Extraction into a
-function should work without changing storage or adding a copy.
+At E3A the heap call returned 42 and the frame call failed with
+`S6005`. A direct field read still worked. The second library fixed
+this distinction. Both REPLs now return 42 in all three cases.
 
 ## 1. Repair cleanup before extending it
 
@@ -188,7 +188,7 @@ whole-module parity for a checked owner.
 
 ## 2. Checked libraries
 
-**First pilot complete.** The [loader](../schwa/build.schwa) checks
+**Both pilots complete.** The [loader](../schwa/build.schwa) checks
 import modes and verifies dependencies before clients. The
 [checker](../schwa/checked.schwa) keeps the call contract visible when
 expanding a body. The [session](../schwa/session.schwa) rechecks the
@@ -261,19 +261,19 @@ invalid inputs.
   without changing Wasm types. Verify invalidation of inlined bodies,
   rejection of incompatible uses and atomic rollback on failed edits.
 
-In this pilot,
+In the first pilot,
 [library functions](../schwa-manual/language.md#checked-libraries)
-cannot take ownership, retain views or name ambient globals.
-Checked dependencies cannot declare storage or host functions. The
+took no ownership. Both pilots prohibit retaining views, naming
+ambient globals and declaring global storage or host functions. The
 [tool](../tests/checked-tool.mjs) shows parameter permissions, inferred
 and published effects, source of the bound, escape and ambient access.
 [Edit tests](../tests/library-session.mjs) cover both session engines
-and the self-hosted file loader. The next pilot must generalize this
-contract before allowing owner transfers.
+and the self-hosted file loader. The second pilot extends this
+contract to nominal parameters and owned results.
 
 ### Place syntax and linear loans
 
-**Complete before the second pilot.** State the ownership decision in
+**Complete.** State the ownership decision in
 the interface. Infer each loan and move from that contract at the call.
 The callee can delegate consumption, return the resource or transfer it
 into another owner. Finding a `free!` in its body cannot tell the client
@@ -309,27 +309,57 @@ The [acceptance tests](../tests/linear-borrows.mjs) compare the entire
 [98-byte module](../tests/reference-linear-borrows.wat) in both compilers.
 They cover argument order, reborrowing, cleanup, distinct issuance,
 incompatible edits and rollback. Every handle mode passes the same
-single integer. Keep loans inside checked module functions until the
-library contract covers nominal resources and any host operations have
-a reviewed boundary.
+single integer. Keep linear handle loans inside checked module
+functions until their library and host boundaries are reviewed.
 
 ### Second pilot
 
-Export a nominal point type, a constructor and a reader.
-Keep fields private. The client may own, lend and release the
-point. A private layout change may regenerate code for its release.
-No caller supplies its size or allocator. If the release effects grow
-beyond the public promise, reject the change at the definition. Hide
-raw field access, fabrication and layout queries unless the interface
-deliberately exposes that representation.
+**Complete.** The [library](../kernels/points.schwa) exports
+`point`, `make-point`, `read-x` and `frame-x`. The
+[client](../examples/point.schwa) uses the public operations.
+
+```scheme
+(with-owned ([p (make-point x y)])
+  (read-x p))
+```
+
+An exported checked layout gives the client a name for the type.
+The library retains the fields, construction and representation
+queries. Each direct function signature can lend, exclusively borrow
+or consume a place and may return ownership. A client can infer the
+owner, pass it on or release it without supplying an allocator or size.
+An imported consuming procedure can serve as a cleanup action.
+
+Keep the release promise fixed at `write release` for these nonempty
+numeric layouts. Reject a field requiring a larger promise at its
+declaration. Record the release site's layout dependency even when
+its type came from an inferred binding. The
+[replacement test](../tests/point-session.mjs) moves the first field
+to offset eight and doubles the allocation stride. The unchanged
+client releases 10,000 points, then survives two incompatible edits
+and a return to the original layout. The
+[connection tests](../tests/point-library.mjs) cover declaration
+identity, re-exports, exclusive access and consuming functions.
+The [tool](../schwa-manual/tools.md#checking-a-prefix) reports the
+type's library, permissions, result, loan and cleanup contracts.
 
 ## 3. Make storage a decision at construction
 
-First fix the `read-x` example. A shared borrow of a live point should
-work whether a frame or a heap owner keeps it alive. Verify the callee
-cannot retain, mutate, consume or return that loan. Reject an escaping
-loan through an aggregate, callback or exception. Keep the pointer ABI.
-For a frame record allow only the permissions its construction provides.
+**Shared reader complete.** The library builds the temporary point
+inside `frame-x`. Its body calls the same `read-x` as the heap client.
+The frame grants a shared loan only. A borrowed parameter cannot be
+stored, returned, mutated through shared access, thrown or consumed.
+Immediate construction runs at its argument position. Inlining
+`frame-x` retains the library's private access during construction.
+The client receives only the coordinate.
+
+The [whole-module check](../tests/point-wat.mjs) matches the
+[independent WAT](../tests/reference-point.wat) in both compilers.
+One 7-byte body takes an address and loads a word. All 643 bytes
+include the heap and frame runtimes. No representation tag, copy or
+dispatch is needed. A general way for a client to choose frame
+storage for an abstract construction remains open. Require a real
+client that needs to perform more than one operation in that scope.
 
 Reserve `[p point]` for a future **by-value** record parameter.
 Keep the three place contracts above. The caller must know whether
@@ -435,11 +465,11 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-The [linear loan baseline](../SCHWA-CHANGES.md#place-syntax-and-linear-loans)
-is 392,730 bytes, up 20 from the first library and 13.78% from M0.
-Fresh median self-build time grew 9.21% from M0. E3B ended 2,440 bytes
-under the 5,000-byte growth allowance from E2. Counting the first
-library and linear loans leaves 1,114 bytes against that reference.
+The [point baseline](../SCHWA-CHANGES.md#second-checked-library)
+is 393,263 bytes, up 533 from linear loans and 13.93% from M0.
+Fresh median self-build time grew 9.51% from M0. After E3B, linear
+loans and both libraries, 581 bytes remain against the 5,000-byte
+growth reference from E2. Review costs before adding a drawing scope.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -459,11 +489,11 @@ for comparative claims.
    per revision. In [warm builds](call-cost.mjs) the 49 extra core
    bytes saved about a third of compilation time for 500 imported
    calls with a wide declared bound. Inferred effects are still
-   recomputed. Before the point pilot, compare a slot on the
-   declaration alone with the current extra word on every function
-   and signature. Fixed E3B compilation requested 7,964 extra bytes.
-   Measure sharing the scalar and slice signature checks between
-   checked inline and ordinary functions. Keep the raw path cheap.
+   recomputed. The point pilot shared the scalar and slice checks.
+   A cache allocated only for explicit effect bounds saved 7,996
+   requested bytes on fixed compiler input. After alignment the saving
+   was 104 bytes, peak was unchanged and the compiler grew 27 bytes.
+   Keep the existing slot. Revisit when changing the function layout.
 2. **Before enlarging the ownership graph**, measure deferring the
    private release body until first use. Unused procedures already
    disappear from the final module, but the checked compiler still

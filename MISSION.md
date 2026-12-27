@@ -17,8 +17,8 @@ existing implementation choices. They describe the goal. Today the
 [checked CPU subset](schwa-manual/language.md#checked-prefix-pilot)
 provides specific guarantees under a documented host contract.
 [Checked libraries](schwa-manual/language.md#checked-libraries)
-can share functions over scalars and borrowed slices. Ordinary Schwa
-still permits raw operations.
+can share scalars, borrowed slices and opaque records with checked
+ownership and loan contracts. Ordinary Schwa still permits raw operations.
 
 ## 1. Zero overhead
 

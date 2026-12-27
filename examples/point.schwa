@@ -1,0 +1,12 @@
+(module (examples point) (checked)
+  (import (kernels points)))
+
+(func (heap-x [x i32] [y i32]) -> i32
+  (with-owned ([p (make-point x y)])
+    (read-x p)))
+
+(func (local-x [x i32] [y i32]) -> i32
+  (frame-x x y))
+
+(expose "local-x" local-x)
+(expose "heap-x" heap-x)
