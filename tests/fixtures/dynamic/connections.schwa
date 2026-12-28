@@ -1,0 +1,45 @@
+(library (tests fixtures dynamic connections) (checked)
+  (export connection open-connection received finish! settled))
+
+(handle ticket i32 (linear))
+(layout connection (exists C)
+  [read (fn [c (@ C)] -> i32 (effects read))]
+  [finish (fn [c (@own C)] (effects read write release))])
+(layout full (sub connection) [auth ticket] [bytes i32])
+(layout empty (sub connection) [auth ticket])
+(var receipt i32 0)
+
+(func (open-connection [id i32] [n i32]) -> (@own connection)
+  (effects alloc write)
+  (let ([t (wrap ticket id)])
+    (if n
+      (pack connection (new-owned full
+                         [read (function connection.read count)]
+                         [finish (function connection.finish close-full)]
+                         [auth t] [bytes n]))
+      (pack connection (new-owned empty
+                         [read (function connection.read zero)]
+                         [finish (function connection.finish close-empty)]
+                         [auth t])))))
+
+(func (received [c (@ connection)]) -> i32 (effects read)
+  (unpack (p c) (call (connection.read p) p)))
+
+(func (finish! [c (@own connection)]) (effects read write release)
+  (unpack-owned (p c) (call (connection.finish p) p)))
+
+(func (count [c (@ full)]) -> i32 (effects read) (full.bytes c))
+
+(func (close-full [c (@own full)]) (effects read write release)
+  (split-owned (mem c) ([auth t])
+    (set! receipt (+ (unwrap ticket t) receipt))
+    (free! mem)))
+
+(func (zero [c (@ empty)]) -> i32 (effects read) 0)
+
+(func (close-empty [c (@own empty)]) (effects read write release)
+  (split-owned (mem c) ([auth t])
+    (set! receipt (+ (unwrap ticket t) receipt))
+    (free! mem)))
+
+(func inline (settled) -> i32 (effects read) receipt)

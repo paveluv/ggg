@@ -346,10 +346,11 @@ function diagnostics() {
   reject(base.replace(slot, write) + `
 (func (bad [s (@ box)]) -> i32
   (unpack (p s) (call (box.get p) p)))`, /S6005/);
-  const overlap = '(fn [p (@mut E)] [q (@ E)] -> i32 (effects read))';
-  reject(base.replace(slot, overlap) + `
-(func (bad [s (@mut box)]) -> i32
-  (unpack (p s) (call (box.get p) p p)))`, /S6005/);
+  // No caller can supply these signatures. Refuse even an unused slot.
+  for (const [a, b] of [['@mut', '@'], ['@', '@mut'], ['@mut', '@mut']]) {
+    const pair = `(fn [p (${a} E)] [q (${b} E)] -> i32 (effects read))`;
+    reject(base.replace(slot, pair), /S6006/);
+  }
   reject(base.replace(slot, write) + `
 (func (bad [s (@mut box)]) -> i32
   (unpack (p s) (unpack (q s) (call (box.get p) p))))`, /S6005/);

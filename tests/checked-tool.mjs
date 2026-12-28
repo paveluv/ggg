@@ -219,6 +219,56 @@ const source = body => writeFileSync(file,
 `);
 try {
   const pkg = dir.replace('/', ' ');
+  // The private layout may be existential. Even its existence and the
+  // names of the concrete cases stay out of the public descriptions.
+  const dynamic = readFileSync('tests/fixtures/dynamic/connections.schwa',
+                               'utf8');
+  const lib = `(${pkg} connections)`;
+  const path = dir + '/connections.schwa';
+  const implementation = dynamic.replace('(tests fixtures dynamic connections)',
+                                         lib);
+  writeFileSync(path, implementation);
+  writeFileSync(dir + '/api.schwa', `(library (${pkg} api) (checked)
+  (layer 1) (import ${lib})
+  (export connection open-connection received finish! settled))`);
+  writeFileSync(file, readFileSync(delivery, 'utf8')
+    .replace('(examples delivery)', `(${pkg} input)`)
+    .replace('(examples lib connections)', `(${pkg} api)`));
+  for (const name of ['connection', 'open-connection', 'received', 'finish!',
+                      'settled']) {
+    const [d] = ask(0, 'describe', file, name);
+    const [original] = ask(0, 'describe', delivery, name);
+    assert.equal(d.definition.library, lib);
+    assert.equal(d.definition.source, null);
+    for (const key of ['signature', 'publishedEffects', 'opaque',
+                       'structuralRelease', 'cleanupEffects']) {
+      assert.deepEqual(d[key], original[key]);
+    }
+    assert.doesNotMatch(JSON.stringify(d),
+      /existential|connection\.\w|ticket|\b(full|empty)\b|sizeBytes/);
+  }
+  for (const name of ['connection.read', 'connection.finish', 'full', 'empty',
+                      'ticket', 'count', 'close-full']) {
+    assert.match(ask(1, 'describe', file, name)[0].message, /not visible/);
+  }
+  // Operations alone can carry a type that has no public spelling.
+  writeFileSync(path, implementation.replace('export connection ', 'export '));
+  writeFileSync(file, readFileSync(delivery, 'utf8')
+    .replace('(examples delivery)', `(${pkg} input)`)
+    .replace('(examples lib connections)', lib));
+  for (const name of ['open-connection', 'received', 'finish!']) {
+    const [d] = ask(0, 'describe', file, name);
+    assert.match(d.signature, /\.\.\./);
+    assert.doesNotMatch(d.signature, /connection/);
+    if (name === 'open-connection') {
+      assert.equal(d.returns, '(@own ...)');
+      assert.equal(d.structuralRelease, false);
+    } else {
+      assert.equal(d.params[0].type, name === 'received' ? '(@ ...)' :
+                   '(@own ...)');
+    }
+  }
+
   // Re-exported layouts and inferred results publish the same cleanup
   // contract, with no dependency on the client's spelling of the type.
   writeFileSync(dir + '/tree.schwa', `(library (${pkg} tree) (checked)

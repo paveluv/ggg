@@ -157,8 +157,8 @@
   (let walk ([xs parts] [params '()] [modes '()])
     (cond
       [(or (null? xs) (eq? (car xs) '->) (clause? (car xs) 'effects))
-       ;; An owner cannot also be lent or transferred again in this call.
-       (unless (if (memq 'own modes)
+       ;; All receivers denote the same opening. Only shared loans repeat.
+       (unless (if (or (memq 'own modes) (memq 'write-loan modes))
                    (= (length (filter symbol? modes)) 1)
                    (exists symbol? modes))
          (bad-package))
@@ -272,6 +272,8 @@
     (distinct! (if base fields (cdr fields)) bad-package)
     (hashtable-set! *packages* l p)
     (before-seal! l))
+  (when (and base (not (lib-module? *lib*)) (not (package-prefix? base)))
+    (bad-package))
   (when (or (and (composite? base) (package-of base) (not (consumer-of base)))
             (exists (lambda (f) (linear-field? (cadr f)))
                     (if prefix? (cdr fields) fields)))
@@ -319,7 +321,9 @@
          result))]
     [(package-of base)
      => (lambda (pkg)
-          (unless (eq? base (package-prefix pkg)) (bad-package))
+          (unless (and (eq? base (package-prefix pkg))
+                       (eq? (layout-def-lib base) *lib*))
+            (bad-package))
           (register pkg)
           (map-in-order data-field fields))]
     [(composite? base) (bad-linear)]
@@ -394,8 +398,8 @@
 (define (checked-definition! form inline?)
   (define library? (not (lib-module? *lib*)))
   (define (numeric? t) (memq t '(i32 i64 f32 f64)))
-  ;; checked-fields verifies that the children belong to this library
-  ;; and plan-release! computes the release contract of the whole tree.
+  ;; checked-fields validates all prefix fields and their concrete
+  ;; extensions. Ordinary library layouts still cannot inherit.
   (define (private-field? f)
     (and (list? f) (= (length f) 2)
          (not (memq (car f) '(sub exists)))
@@ -426,12 +430,13 @@
                   (integer? (cadddr form)) (exact? (cadddr form)))
        (schwa-error "S4000: checked needs a literal buffer count"))]
     [(layout)
+     (when (and library? (not (clause? (caddr form) 'exists))
+                (not (clause? (caddr form) 'sub))
+                (not (for-all private-field? (cddr form))))
+       (schwa-error "S4000: expected scalar, linear handle or owned child"))
      (unless (and (pair? (cdr form)) (symbol? (cadr form))
                   (for-all
                    (lambda (field)
-                     (when (and library? (not (private-field? field)))
-                       (schwa-error
-                        "S4000: expected scalar, linear handle or owned child"))
                      (when (clause? field 'exists)
                        (unless (and (list? field) (= (length field) 2)
                                     (symbol? (cadr field))
@@ -740,10 +745,14 @@
   (define (obligated? v) (memq (resource-mode v) '(own open-own)))
   (define (callback? v)
     (and (resource? v) (eq? 'slot (resource-mode v))))
+  ;; A macro can name private declarations. The caller still needs
+  ;; authority over their representation, even for an unused opening.
+  (define (local-prefix? t)
+    (and (package-prefix? t) (eq? (layout-def-lib t) home)))
   (define (pack x vars)
     (unless (= (length x) 3) (bad-package))
     (let* ([l (layout-named (cadr x))] [v (value (caddr x) vars)])
-      (unless (and (package-prefix? l) (resource? v)
+      (unless (and (local-prefix? l) (resource? v)
                    (memq (resource-mode v) '(own fresh constructed auto))
                    (eq? (layout-base (resource-type v)) l))
         (bad-package))
@@ -754,7 +763,7 @@
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (bad-package))
     (let* ([v (resource-id (cadadr x) vars)] [t (and v (resource-type v))])
-      (unless (and (package-prefix? t) (not (opened? v))) (bad-package))
+      (unless (and (local-prefix? t) (not (opened? v))) (bad-package))
       (when (and own? (not (consumer-of t))) (bad-package))
       (let* ([write? (not (eq? 'read-loan (resource-mode v)))]
              [outer (if own? (begin (take! v vars) vars) (lend v write? vars))]
@@ -1158,10 +1167,7 @@
              [else
               (unless (and (resource? v) (or (id? a) (projected? v)))
                 (bad-linear))
-              (when (or (opened? v)
-                        (and (package-of (resource-type v))
-                             (not (eq? (resource-type v) (cadr t)))))
-                (bad-package))
+              (when (opened? v) (bad-package))
               (unless (eq? (resource-type v) (cadr t)) (bad-linear))
               (next (resource-code v)
                     (lend (if (projected? v) (projected-root v #f) v)
@@ -1567,14 +1573,15 @@
                             (own (if (place? of) (place-of of) of) local)
                             'scalar))
             (list local (list (private who) id)))))
+      (unless (layout-def? l) (bad-linear))
+      (unless (eq? (layout-def-lib l) home)
+        (schwa-error "S6005: only the defining library can split this owner"))
       (when (and (package-of l)
                  (or (package-prefix? l) (not (consumer-of l))))
         (bad-package))
-      (unless (and (layout-def? l) (not (sealed-tag l))
+      (unless (and (not (sealed-tag l))
                    (or (not (layout-base l)) (consumer-of l)))
         (bad-linear))
-      (unless (eq? (layout-def-lib l) home)
-        (schwa-error "S6005: only the defining library can split this owner"))
       (name! (caadr x) (make-storage (own l id)))
       (let ([bs (map-in-order load-field (caddr x))])
         (when plan
@@ -1611,8 +1618,9 @@
            [id (if (or (id? code) (not (or pkg plan))) code
                    (private 'release))]
            [size (if pkg
-                     (list (private (sym (layout-def-name t) "."
-                                         (package-bytes pkg))) id)
+                     (list (private-in (sym (layout-def-name t) "."
+                                            (package-bytes pkg))
+                                       (layout-def-lib t)) id)
                      (layout-def-size t))]
            [free `(,(runtime 'owned-free!) (i32 ,id) ,size)])
       (define (child f)
@@ -1681,11 +1689,16 @@
                         (let ([rest (cons* 'frame-scope restore code)])
                           (list (if (= before hazards)
                                     (note 'frame x rest #f #f) rest)))))))))))))
+  (define (local-field f)
+    (let ([slot (hashtable-ref *field-places* f #f)])
+      (when (and slot (not (eq? (layout-def-lib (car slot)) home)))
+        (schwa-error "S4000: private layout"))
+      slot))
   (define (write-field x vars head)
     (let* ([q (cadr x)]
            [f (and (list? q) (= (length q) 2) (id? (car q))
                    (lookup (car q)))]
-           [slot (hashtable-ref *field-places* f #f)]
+           [slot (local-field f)]
            [pkg (and slot (package-of (car slot)))])
       (unless slot (outside))
       (when (and pkg (< (hashtable-ref *field-offsets* f #f)
@@ -1802,7 +1815,11 @@
         [(with-view with-view! case-is is?) (effect! 'read #f head)]
         [(throw rethrow) (hazard!) (effect! 'throw #f head)])
       (case head
-        [(offset-of function) x]
+        [(offset-of)
+         (when (and (= (length x) 2) (id? (cadr x)))
+           (local-field (lookup (cadr x))))
+         x]
+        [(function) x]
         [(with-frame) (region x vars)]
         [(with-saved) (with-saved x vars)]
         [(frame-zeroed) (zeroed x vars)]
@@ -1932,7 +1949,7 @@
         [else
          (let ([d (lookup (car x))])
            (cond
-             [(hashtable-ref *field-places* d #f)
+             [(local-field d)
               => (lambda (slot)
                    (effect! 'read #f head)
                    (read-field x vars d slot))]

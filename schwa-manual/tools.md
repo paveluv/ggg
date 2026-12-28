@@ -174,8 +174,12 @@ For [opaque records](language.md#opaque-records), try
 ```
 
 The layout has `opaque` set to true. Descriptions of checked imports
-omit private source and layout size. The defining library identifies
-the type through a prefix or re-export. Look at `typeLibrary` on
+omit private source, layout size, existential slots and concrete
+implementations. When a library exports operations but keeps the
+type name private, `(@ ...)`, `(@mut ...)` and `(@own ...)` show the
+permission. The dots are display text. Let the compiler infer the type
+from the constructor. The defining library identifies the origin
+through a prefix or re-export. Look at `typeLibrary` on
 parameters and `resultLibrary` on an owned result. A parameter's
 `mode` is `shared`, `exclusive` or `consume`. A loan has `loanEscape`
 set to `none` on the function. The constructor returns ownership

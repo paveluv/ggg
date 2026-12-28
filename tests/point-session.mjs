@@ -1,7 +1,7 @@
 // node tests/point-session.mjs [repl.wasm]
 // Every rejected edit must preserve the running client.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { session } from '../host/js/ggg-session.js';
 import { nodeImports } from '../host/node/node.mjs';
 import { chezSession, schwaSession } from '../tools/session.mjs';
@@ -225,6 +225,73 @@ async function promises(want, s) {
   await want('(many)', '44');
 }
 
+const dynamic = readFileSync('tests/fixtures/dynamic/connections.schwa', 'utf8')
+  .replace('(tests fixtures dynamic connections)', lib);
+const install = text => writeFileSync(`${dir}/points.schwa`, text);
+
+async function delivery(want) {
+  await want(`(func (read [c (@ g:connection)]) -> i32 (effects read)
+    (g:received c))`, /defined read/);
+  await want(`(func (send [n i32]) -> i32
+    (with-cleanup ([c (g:open-connection 1 n) g:finish!])
+      (when (= n 0) (return (read c)))
+      (read c)))`, /defined send/);
+  await want('(send 42)', '42');
+  await want('(send 0)', '0');
+  await want('(g:settled)', '2');
+  for (const [bad, reason] of [
+    ['(unpack (p c) 0)', /S6006/],
+    ['(g:connection.read c)', /S4000/],
+    ['(g:finish! c) 0', /S6005/],
+  ]) {
+    await want(`(func (read [c (@ g:connection)]) -> i32 ${bad})`, reason);
+    await want('(send 42)', '42');
+  }
+  await want('(g:settled)', '5');
+}
+
+// Both engines can retry a failed import without starting a new session.
+async function importDelivery(want) {
+  const statement = `(import (prefix ${lib} g:))`;
+  for (const [bad, reason] of [
+    [dynamic.replace('[c (@ C)]', '[c (@mut C)]'), /S6006|S6005/],
+    [dynamic.replace('(effects read)', '(effects read write)'), /S6003/],
+  ]) {
+    install(bad);
+    await want(statement, reason);
+    await want('(g:settled)', /S4000/);
+  }
+  install(dynamic);
+  await want(statement, /imported/);
+  await delivery(want);
+}
+
+async function reloadDelivery(want, s) {
+  await delivery(want);
+  const changed = dynamic.replace('(full.bytes c)', '(+ (full.bytes c) 1)');
+  install(changed);
+  await want(s.load(lib), /loaded /);
+  await want('(send 42)', '43');
+  // None of these edits changes a Wasm function signature. The first
+  // two invalidate the private implementation, the last two its client.
+  for (const [from, to, reason] of [
+    ['[c (@ C)]', '[c (@mut C)]', /S6006|S6005/],
+    ['(effects read)', '(effects read write)', /S6003/],
+    ['[c (@ connection)]', '[c (@mut connection)]', /S6005/],
+    ['(effects read)\n  (unpack', '(effects read write)\n  (unpack', /S6003/],
+  ]) {
+    const bad = dynamic.replace(from, to);
+    assert.notEqual(bad, dynamic);
+    install(bad);
+    await want(s.load(lib), reason);
+    await want('(send 42)', '43');
+    await want('(send 0)', '0');
+  }
+  install(dynamic);
+  await want(s.load(lib), /loaded /);
+  await want('(send 42)', '42');
+}
+
 try {
   publish(initial);
   const args = ['(checked)', `(import (prefix ${lib} g:))`];
@@ -241,6 +308,9 @@ try {
   publish(layered(true));
   await exercise(chezSession(args), explicit);
   await exercise(wasm(), explicit);
+  await exercise(chezSession(['(checked)']), importDelivery);
+  await exercise(schwaSession(['(checked)'], process.argv[2]), importDelivery);
+  await exercise(wasm(), reloadDelivery);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

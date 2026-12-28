@@ -23,11 +23,6 @@
   (if-some (u ((@? unit) (def.unit d)))
     (then (unit.form u)) (else none)))
 
-;; Preserve the defining library even through a prefixed re-export.
-(func (published? [d (@ def)]) -> i32
-  (and (def.lib d) (lib.checked (sure (def.lib d)))
-       (not (lib.module (sure (def.lib d))))))
-
 ;; The client sees eligibility and the bound, never the blocking field.
 (func (release-contract! [l (@ layout-def)])
   (let ([blocked (layout-def.obligation l)])
@@ -54,7 +49,7 @@
                       (form-name (sure c-forms) (^ (+ ((@ (@ form)) names) i)))
                       none)]
             [t (^ (+ ((@ i32) types) i))])
-        (parameter! name (type-name t))
+        (parameter! name (contract-type t))
         (when (resource-mode t)
           (place-origin! t 0)
           (attribute! "passing"
@@ -97,7 +92,7 @@
          (operations! ((@? instr) (instr.other i)) seen)]))))
 
 (func (describe-result! [t i32])
-  (attribute! "returns" (if t (type-name t) "no value")))
+  (attribute! "returns" (if t (contract-type t) "no value")))
 
 (func (describe-definition! [d (@ def)])
   (let ([signature (text-of c-who)]

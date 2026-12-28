@@ -1831,15 +1831,15 @@
           (when (map-has? names name) (bad-package p line))
           (map-put! names name 1)
           (unless t
-            ;; A transfer excludes every other use of this receiver in
-            ;; the same call. Shared slots can still take repeated loans.
+            ;; Every receiver denotes the same opening. Only shared
+            ;; loans can coexist in one call.
             (let ([mode (cond [(headed? type w-@) 5]
                               [(headed? type w-@mut) 6]
                               [(headed? type w-@own) 7]
                               [else 0])])
               (unless (and mode (= (form-length type) 2)
                            (= (form-car (form-cdr type)) witness)
-                           (!= found 7) (or (not found) (!= mode 7)))
+                           (or (not found) (and (= found 5) (= mode 5))))
                 (bad-package p line))
               (set! found mode)
               (when (= mode 7) (set! (layout-def.obligation l) who))
@@ -2013,7 +2013,10 @@
           (fail-at c-path line
                    (join-text (short-form says)
                               " is not (sub layout)")))
-        (when (packaged? (sure-is layout-def b))
+        ;; A checked library can extend only an existential prefix.
+        (when (or (packaged? (sure-is layout-def b))
+                  (and (lib.checked (sure c-lib))
+                       (not (lib.module (sure c-lib)))))
           (when (or promised
                     (not (layout-def.package (sure-is layout-def b))))
             (bad-package says line))

@@ -34,6 +34,10 @@
 
 (func (check-public! [f (@ field)] [site (@? form)])
   (let ([l ((@ layout-def) (field.layout f))])
+    ;; A macro can name its own fields even in a foreign body.
+    (when (and (!= (def.lib l) (base-lib)) (lib.checked (sure (def.lib l))))
+      (observing (see-rule "S4000") (see-rejected (i32 site)))
+      (oops "S4000: private layout"))
     (record-used! l)
     (when-some (tag (sealed-tag l))
       (use! (i32 l))
@@ -207,12 +211,15 @@
      (unless (and (>= (form-length form) 2)
                   (= (form-kind (second form)) kind-symbol))
        (refuse form line "S4000: checked needs a fixed layout"))
-     (let ([fields (after form)])
+     ;; The layout planner checks the whole prefix and its direct
+     ;; implementations, including slot signatures and linear fields.
+     (let ([fields (after form)]
+           [planned (or (lib.module (sure c-lib))
+                        (headed? (first fields) w-exists)
+                        (headed? (first fields) w-sub))])
        (while fields
          (let ([f (first fields)])
-           ;; The layout planner already checks local ownership and
-           ;; computes the release contract, including private children.
-           (unless (or (lib.module (sure c-lib))
+           (unless (or planned
                        (and (= (form-length f) 2)
                             (not (headed? f w-exists)) (not (headed? f w-sub))
                             (or (scalar? (second f)) (owner-field? (second f))
@@ -1414,12 +1421,12 @@
           [right (resource t-void (sure id) live)]
           [scope (remember vars mem right)]
           [bindings (pair none none)] [last bindings])
-      (when (or (layout-def.package l)
-                (and (package-base l) (not (consuming-tail? l))))
-        (invalid-package x))
       (unless (= (def.lib l) (base-lib))
         (linear-fail head
           "S6005: only the defining library can split this owner"))
+      (when (or (layout-def.package l)
+                (and (package-base l) (not (consuming-tail? l))))
+        (invalid-package x))
       (when (and (layout-def.base l) (not (package-base l)))
         (linear-error head))
       (use-resource! v vars 3 head)
@@ -1568,6 +1575,7 @@
           (values (row (cost vars x (sure init))) result))))))
 
 (func (store-field [f (@ field)] [x (@? form)] [vars (@? local)]) -> (@ form)
+  (check-public! f x)
   (let ([slot (second x)] [op (form-atom (first x))]
         [l ((@ layout-def) (field.layout f))] [prefix (package-base l)])
     (when (or (layout-def.package l)
@@ -1600,6 +1608,7 @@
 ;; required reference carries its source's lifetime into the next read.
 (func (read-field [f (@ field)] [x (@? form)] [vars (@? local)])
   -> ((@? form) (@? evidence))
+  (check-public! f x)
   (unless (and (= (form-length x) 2) (!= (field.store f) -2)) (outside x))
   (let ([head (first x)] [a (second x)] [l (field.layout f)]
         [t (field.type f)] [embedded (= (field.load f) -1)]
@@ -1608,7 +1617,6 @@
                    (or (nominal? t) (one-of t t-i32 t-i64 t-f32 t-f64)))])
     (when (sealed-tag ((@ layout-def) l))
       (unless word (outside x))
-      (check-public! f x)
       (return (values (row head (scalar a vars)) none)))
     (when (and (form-id? a) (not (find vars a)))
       (when-is (k konst (definition a))
@@ -1776,6 +1784,7 @@
     (invalid-package x))
   (let ([b (second x)] [(code p) (value (second b) vars)])
     (unless (and p (evidence.record (sure p)) (not (evidence.opening (sure p)))
+                 (= (def.lib (sure (evidence.record (sure p)))) (base-lib))
                  (layout-def.package (sure (evidence.record (sure p)))))
       (invalid-package b))
     (let ([v (sure p)] [id (private "opened")]

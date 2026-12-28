@@ -12,10 +12,140 @@ the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
 of linear handles, checked opaque records, drawing scopes and linear
-fields (LF1 and LF2), opaque release contracts (LF3) and consuming
-existential openings (LF4). See the
+fields (LF1 and LF2), opaque release contracts (LF3), consuming
+existential openings (LF4) and private existential records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Private existential records
+
+The [delivery client](examples/delivery.schwa) stays unchanged. Compare
+the [flat](examples/lib/connections.schwa),
+[nested](tests/fixtures/connections.schwa) and
+[dynamic](tests/fixtures/dynamic/connections.schwa) libraries. All
+five public names, loans, effect bounds and cleanup requirements agree.
+The caller borrows through `received` and transfers to `finish!` on
+exit. No caller supplies a size, selects a slot or opens a package.
+
+The dynamic implementation chooses a concrete type at construction.
+Every record stores two indices and a ticket. Nonzero counts add one
+word. The reader and consumer each load an index and pass the original
+address to one indirect call. Each concrete consumer settles the ticket
+and releases its known 12 or 16 bytes. Both extents round to 16 bytes on
+the current heap. There is no extra pointer, tag, size word or thunk.
+
+Both compilers reproduce the entire
+[independent target](tests/reference-delivery-existential.wat)
+frozen at `a8ba736` before implementation. The natural spelling matches
+all 755 bytes. This target uses individual word stores and reserves
+table entry zero. The [stream targets](#recursive-stream-targets)
+still have their separate gaps. All three delivery modules end in the
+same 18-byte client and 4-byte report bodies.
+
+| Library | WAT and Schwa | Compile ms | Delivery ns |
+|---|---:|---:|---:|
+| Flat | 596 bytes | 0.389 / 0.388 | 7.79 / 7.81 |
+| Nested | 623 bytes | 0.390 / 0.391 | 11.15 / 11.12 |
+| Dynamic | 755 bytes | 0.427 / 0.420 | 8.93 / 8.43 |
+
+Medians on CPUs 7 and 15 respectively. The compiler processed the
+unchanged file with each library in turn. We timed compiler entry
+including I/O, with a cached module and fresh instances, 123 samples
+after 18 warmups per library. For runtime, we rotated the three
+assembled references across 63 batches after 12 warmups. Each batch
+called `deliver` 131,072 times from JS with ticket 1, alternating
+zero and odd counts. We checked results, receipts and heap recovery
+outside the timer. The flat representation was fastest here. The
+dynamic case tests the cost of a chosen dispatch scheme when two
+implementations must coexist.
+
+### Library boundary and client exercise
+
+Only the defining library may extend a prefix, construct, pack or open
+its implementations. Macros expand with the caller's authority over
+fields and offsets. Compiler-generated structural release still uses
+the defining library's size field, even under a local name collision.
+All receiver arguments must come from one opening, so only shared
+receivers can repeat. An impossible declaration now gives `S6006`
+even without a call. [Public descriptions](tests/checked-tool.mjs)
+omit slots, concrete types and unexported place names.
+
+- [Delivery tests](tests/delivery.mjs) compare complete modules and
+  check the receipt and free list on every call. Each library runs
+  12,000 ordinary and 12,000 early-exit inputs. Another 12,000 calls
+  keep both concrete cases live together. A borrowing-only package
+  exercises a repeated shared receiver and structural release.
+- [Session tests](tests/point-session.mjs) retry failed imports and
+  reject invalid client edits in both engines. The self-hosted session
+  also reloads the file, rechecking private slots and public permissions
+  and effects without changing a Wasm signature. A failed load leaves
+  the previous program running. Chez has no file reload command.
+- A separate agent saw only the contract and client. It changed the
+  result to `3*n+1` and then added an early return of −7 for negative
+  counts. All six client and library combinations passed on the first
+  attempt with both compilers. Counts 17, 0 and −5 with ticket 4 gave
+  receipts 4, 8 and 12. Both compilers refused an extra `finish!` in
+  all three libraries and identified the call on line 7. The `S6005`
+  message groups scoped and borrowed values together. It could explain
+  that `with-cleanup` has already scheduled the call. This exercise
+  measures one task and supports no general claim about agent success.
+
+### Cost of private records against LF4
+
+Schwa compiler sources grew by 23 lines and 1,180 bytes. Chez, the
+LF4 bootstrap and successive self-builds agree. The core is 41,874
+bytes above M0 (+12.13%) and 1,790 below E2.
+
+| Metric | LF4 | Private records | Change |
+|---|---:|---:|---:|
+| Core bytes | 386,938 | 387,054 | +116 (+0.030%) |
+| REPL bytes | 337,015 | 337,131 | +116 (+0.034%) |
+| Tool backend bytes | 399,273 | 399,576 | +303 (+0.076%) |
+| Core static bytes | 144,416 | 144,416 | 0 |
+| REPL static bytes | 132,848 | 132,848 | 0 |
+| Tool static bytes | 144,944 | 144,992 | +48 |
+| Self-build requests | 1,250,488 | 1,250,788 | +300 |
+| Requested bytes | 39,535,962 | 39,545,076 | +9,114 |
+| Rounded bytes | 39,959,120 | 39,968,320 | +9,200 |
+| Peak arena bytes | 41,018,000 | 41,018,632 | +632 |
+
+All output bytes and [arena counters](tools/compiler-arena.mjs) match
+for eight frozen LF4 inputs. They cover self, Tailwind, tiny, linear
+fields, streams, predicate, delivery and jobs. The repeated-layout
+[series](schwa-review/check-mission.mjs) remains 517, 705, 809, 915,
+1,020, 1,126 and 1,338 bytes.
+
+Node 26.14.0 on a shared Threadripper PRO 9965WX.
+[Fresh processes](tools/compiler-growth.mjs) ran 61 alternating pairs
+after three warmups on each pinned CPU. Paired change is the median
+of the changes within pairs.
+
+| Input | CPU | Median ms, LF4 → new | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| Self | 7 | 134.89 → 134.93 | +0.03% | 138.73 → 139.07 | −0.02% |
+| Self | 15 | 135.06 → 134.94 | −0.09% | 139.05 → 139.37 | +0.05% |
+| Tailwind | 7 | 59.18 → 58.56 | −1.05% | 61.22 → 60.64 | −0.34% |
+| Tailwind | 15 | 58.43 → 58.24 | −0.32% | 60.73 → 60.89 | −0.15% |
+| Tiny | 7 | 20.60 → 20.43 | −0.83% | 22.41 → 22.58 | +0.13% |
+| Tiny | 15 | 20.27 → 20.16 | −0.57% | 21.43 → 21.43 | +0.09% |
+
+[Fixed input](schwa-review/cleanup-cost.mjs) timed compiler entry
+on frozen LF4 compiler sources, 201 alternating pairs after five
+warmups per CPU and module construction order. Each run used a
+fresh instance of a cached module.
+
+| Built first | CPU | Median ms, LF4 → new | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| LF4 | 7 | 48.064 → 48.003 | −0.13% | 52.316 → 52.224 | +0.44% |
+| LF4 | 15 | 46.781 → 46.633 | −0.32% | 50.292 → 49.914 | −0.05% |
+| New | 7 | 47.349 → 47.411 | +0.13% | 51.968 → 51.592 | +0.07% |
+| New | 15 | 46.218 → 45.862 | −0.77% | 50.484 → 50.587 | −0.54% |
+
+A first version checked library extensions separately. On CPU 15 with
+the new compiler built first, the fixed-input median rose 2.04% and
+then 2.21% on repetition. Folding the check into the existing prefix
+validation saved 67 bytes. The slowdown did not recur on the final
+build. The measurements do not establish the cause.
 
 ## Recursive stream targets
 

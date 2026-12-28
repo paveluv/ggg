@@ -269,6 +269,12 @@ is a different type, even if it has the same fields.
 
 A checked library can use numeric scalars, private linear handles
 and owned children of earlier local layouts in a nonempty record.
+It can also implement a private
+[existential record](#checked-existential-records).
+Only the defining library may extend its prefix, construct a concrete
+record, pack it or open it. This holds even when the opening ignores
+its receiver. A macro expanded in the client has the client's rights.
+
 The compiler infers a **structural release contract** for each opaque
 type from its fields. The contract follows the type through prefixes,
 re-exports and inferred results. A caller can inspect it with
@@ -300,10 +306,27 @@ Here `open-connection` returns `(@own connection)`. The client can
 borrow it for `received`. On exit, `finish!` consumes it. An action
 registered with `with-cleanup` must consume exactly that type, return
 no value and allow neither exceptions nor host calls in its published
-effects. Both the [flat library](../examples/lib/connections.schwa)
-and its [nested replacement](../tests/fixtures/connections.schwa)
-settle one ticket per delivery. The client cannot substitute `free!`
-for `finish!` in either implementation.
+effects. The [flat library](../examples/lib/connections.schwa),
+[nested replacement](../tests/fixtures/connections.schwa) and
+[dynamic replacement](../tests/fixtures/dynamic/connections.schwa)
+all settle one ticket per delivery. In all three, the client must
+use a consumer such as `finish!`. Calling `free!` would lose the ticket.
+
+The dynamic library chooses the representation at each call to
+`open-connection`. A connection with zero bytes omits the count.
+The two cases share this prefix and reader inside the library.
+
+```scheme
+(layout connection (exists C)
+  [read (fn [c (@ C)] -> i32 (effects read))]
+  [finish (fn [c (@own C)] (effects read write release))])
+
+(func (received [c (@ connection)]) -> i32 (effects read)
+  (unpack (p c) (call (connection.read p) p)))
+```
+
+The client passes one address in all three implementations. It need
+not know whether the library reads a field or calls a function.
 
 The points library can also build a plain point in a frame. Its
 inline `frame-x` uses the very same `read-x` as the heap client.
@@ -961,7 +984,9 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   the witness type, an explicit effect bound, and optionally numeric
   arguments and a numeric result. Use `(@ E)` for reading, `(@mut E)`
   for exclusive access or `(@own E)` for consumption. Argument order
-  is significant.
+  is significant. Only shared receivers may repeat in a slot. A second
+  receiver alongside an exclusive loan or transfer gives `S6006` at
+  the declaration, even if the slot is never called.
 - Give each concrete implementation a direct `sub` prefix. Use
   `new-owned` and initialize every user field. The checker substitutes
   the concrete type in each slot, including unused ones. The slot name,

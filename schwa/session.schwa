@@ -88,7 +88,7 @@
           session-defs def-name def-kind-name def-says! def-made-of
           def-users def-library! def-source! def-unusable
           def-shaders!
-          session-own? session-fills? word-kind
+          published? contract-type session-own? session-fills? word-kind
           word-plain word-defines word-form word-own word-library))
 
 (var session (@? lib) none)             ; the session's own library
@@ -4174,6 +4174,22 @@
     [(d memdef) "memory"]
     [else "a definition"]))
 
+;; Preserve the defining library even through a prefixed re-export.
+(func (published? [d (@ def)]) -> i32
+  (and (def.lib d) (lib.checked (sure (def.lib d)))
+       (not (lib.module (sure (def.lib d))))))
+
+;; Operations can carry an opaque type whose name the defining
+;; library did not export. Show the permission without that name.
+(func (contract-type [t i32]) -> (@ str)
+  (when (and (counts? t) (resource-mode t))
+    (let ([l ((@ layout-def) (nth-layout t))])
+      (when (and (published? l)
+                 (not (map-has? (lib.exports (sure (def.lib l))) (def.atom l))))
+        (return (case (resource-mode t)
+                  [(1) "(@ ...)"] [(2) "(@mut ...)"] [else "(@own ...)"])))))
+  (type-name t))
+
 ;; Writes parameters as they are written: [name type] and so on.
 (func (params-say! [out (@ (vec u8))] [n i32] [names i32] [types i32])
   (let ([i 0])
@@ -4185,7 +4201,7 @@
                                   (^ (+ ((@ (@ form)) names) i))))
         (text-byte! out #\space))
       (let ([t (^ (+ ((@ i32) types) i))])
-        (text-str! out (type-name t))
+        (text-str! out (contract-type t))
         (when (slice-mode t) (inc! i)))
       (text-byte! out #\])
       (inc! i))))
@@ -4200,7 +4216,7 @@
      (when (fn.result d)
        (when (fn.params d) (text-byte! out #\space))
        (text-str! out "-> ")
-       (text-str! out (type-name (fn.result d))))
+       (text-str! out (contract-type (fn.result d))))
      (when-some (bound (fn.bound d))
        (when (vec-count out) (text-byte! out #\space))
        (form-write! (sure c-forms) out bound))]

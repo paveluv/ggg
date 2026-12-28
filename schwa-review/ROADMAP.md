@@ -1,12 +1,12 @@
 # Schwa after M6E3B
 
-**[Recursive stream targets](#streams) are frozen.** Both checked
-spellings preserve the protocol. Exact reproduction is still open.
-Next allow private existential implementations behind
-[checked library interfaces](#next-composition-tests).
+**Private existential records work in checked libraries.** All three
+delivery implementations reproduce their complete WAT with one client.
+The [recursive stream targets](#streams) remain open. Next test
+[ownership across libraries](#next-composition-tests).
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#recursive-stream-targets).
+and [measurements](../SCHWA-CHANGES.md#private-existential-records).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -22,8 +22,8 @@ and [measurements](../SCHWA-CHANGES.md#recursive-stream-targets).
 | LF3 done | Consume an opaque owner | 596 and 623 bytes, same client |
 | LF4 done | Consume a hidden receiver | 685-byte WAT, one dispatch |
 | Streams frozen | Recursive chains, two WAT targets | 777 and 782, gaps open |
-| Next | Private existentials in libraries | Same delivery client |
-| Ownership | Store an imported opaque owner | Wrapper settles child |
+| Libraries done | Hide per-value dispatch | 755 bytes, same delivery client |
+| Next | Store an imported opaque owner | Wrapper settles child |
 | Loans | Hide a borrowed implementation | Eight-byte predicate |
 | Tables | Preserve a chosen index layout | Both jobs targets |
 | Network | Review common links, depth and host | Ordered stream release |
@@ -643,29 +643,26 @@ before implementing the feature. Record the natural checked spelling as
 well as the closest safe spelling. Keep a missed target open, even when
 the result, size or speed matches.
 
-1. **Private existential records in checked libraries.** Keep
-   [delivery](../examples/delivery.schwa) unchanged. Supply a third
-   implementation of [connections](../examples/lib/connections.schwa)
-   that selects a representation per value at runtime. Keep the same
-   five public names, effect bounds and refusal of structural release.
-   `received` borrows and `finish!` consumes. An opaque type hides the
-   library's choice. An existential inside it lets two values make
-   different choices.
+1. **Private existential records in checked libraries. Complete.**
+   The [third implementation](../tests/fixtures/dynamic/connections.schwa)
+   selects a representation for each connection. Two live values
+   can make different choices. All five public names, effect bounds
+   and refusal of structural release agree with the
+   [flat library](../examples/lib/connections.schwa). The unchanged
+   [delivery client](../examples/delivery.schwa) borrows via `received`
+   and consumes via `finish!`. The natural spelling matches the complete
+   [755-byte target](../tests/reference-delivery-existential.wat)
+   in both compilers. The two client bodies match all three targets.
 
-   Both compilers currently reject even a private `exists` in a checked
-   library with `S4000`. Allow the defining library to implement, pack
-   and open its own records. Export opaque identities and procedures.
-   Reject client construction, extension, field access and even
-   `(unpack (p c) 42)` through imports, macros, aliases and re-exports.
-   Public descriptions must hide all slots and private types. Test both
-   implementations, early return, failed edits and rollback. A change
-   in receiver permission or effects must trigger rechecking even when
-   the Wasm signature stays the same. Run the client exercise below.
-
-   Reject impossible slots at declaration. Every receiver must come
-   from the same opening, so a slot taking `@mut` cannot also borrow
-   that receiver again. Currently only the call fails. Preserve repeated
-   shared parameters for ABIs that need them.
+   Only the defining library can extend the prefix, construct, pack,
+   open or inspect the record. The [tests](../tests/delivery.mjs)
+   include early returns, aliases, re-exports, macro expansion and
+   even an unused `(unpack (p c) 42)`. Repeated receivers must all be
+   shared loans of one opening. Refuse other combinations at declaration.
+   [Descriptions](../tests/checked-tool.mjs) hide slots and private types.
+   [Session edits](../tests/point-session.mjs) recheck permission and
+   effect changes at the same Wasm ABI and preserve the last good program.
+   See the [client exercise](../SCHWA-CHANGES.md#private-existential-records).
 
 2. **Ownership across libraries.** A separate wrapper should be able
    to own an imported opaque connection, lend it to its public reader
@@ -750,9 +747,10 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After LF4](../SCHWA-CHANGES.md#consuming-existential-opening) the core
-is 386,938 bytes, 1,906 below E2 and 41,758 (+12.10%) above M0. Keep the
-5,000-byte growth reference from E2 and compare the next change to LF4.
+[After private existentials](../SCHWA-CHANGES.md#private-existential-records)
+the core is 387,054 bytes, 1,790 below E2 and 41,874 (+12.13%) above M0.
+Keep the 5,000-byte growth reference from E2. Compare the next change
+to the private existential implementation.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
