@@ -427,13 +427,18 @@
 ;; outer owners on entry and exit, including every loop back edge.
 (func (use-resource! [p (@ evidence)] [vars (@? local)] [mode i32]
                      [x (@? form)])
+  ;; An opened receiver can move only at its own slot's argument.
+  (when (and (= mode 3) (evidence.opening p)) (invalid-package x))
+  (use-binding! p vars mode x))
+
+(func (use-binding! [p (@ evidence)] [vars (@? local)] [mode i32]
+                    [x (@? form)])
   ;; A projected field borrows the named root. Until the projection
   ;; gets its own binder, all intervening fields have the same root.
   (when-some (parent (evidence.parent p))
     (when (or (= mode 3) (at-maybe? (evidence.resource p))) (linear-error x))
     (set! p parent))
   (let ([state (evidence.state p)])
-    (when (and (= mode 3) (evidence.opening p)) (invalid-package x))
     (when (and (= mode 3) (> state live))
       (linear-fail x "S6005: cannot consume a borrowed or scoped value"))
     (when (or (= state spent) (and (> mode 1) (= state shared)))
@@ -567,7 +572,9 @@
   (while-some (b vars (local.outer b))
     (when (local.region b) (lend! e -1 0))
     (when-some (p (local.proof b))
-      (when (and (evidence.resource p) (!= (evidence.state p) spent))
+      ;; A saved slot is an index. Its receiver carries the loan or debt.
+      (when (and (evidence.resource p) (!= (evidence.state p) spent)
+                 (or (not (evidence.opening p)) (evidence.record p)))
         (lend! e (if (= (evidence.state p) live) -2 -1) 0))
       (unless (or (evidence.resource p) (evidence.record p))
         (lend! e (if (and (not (owner? p)) (>= (evidence.capacity p) 0))
@@ -1407,11 +1414,14 @@
           [right (resource t-void (sure id) live)]
           [scope (remember vars mem right)]
           [bindings (pair none none)] [last bindings])
-      (when (or (layout-def.package l) (package-base l)) (invalid-package x))
+      (when (or (layout-def.package l)
+                (and (package-base l) (not (consuming-tail? l))))
+        (invalid-package x))
       (unless (= (def.lib l) (base-lib))
         (linear-fail head
           "S6005: only the defining library can split this owner"))
-      (when (layout-def.base l) (linear-error head))
+      (when (and (layout-def.base l) (not (package-base l)))
+        (linear-error head))
       (use-resource! v vars 3 head)
       (use! (i32 l))
       (set! (evidence.count right) (number (layout-def.size l)))
@@ -1441,6 +1451,9 @@
             (let ([f (sure-is field d)] [t (field.type f)]
                   [part (if (resource-mode t) (private "part") (sure name))]
                   [entry (row (row part (row (definition-id f) id)))])
+              ;; A slot is meaningful only inside its package opening.
+              (when (and (nominal? t) (is? sig (nominal-def t)))
+                (invalid-package b))
               (when (or (< (field.load f) 0) (at-maybe? t)
                         (and (at-type? t) (not (resource-mode t))))
                 (linear-error b))
@@ -1676,7 +1689,15 @@
                (invalid-package a))
              (set! code arg)
              (cond
-               [(>= access 3) (take! vars p t a) (inc! pending)]
+               [(>= access 3)
+                (if-some (w witness)
+                  (then
+                    (unless (= (evidence.state w) live)
+                      (linear-fail a
+                        "S6005: use unpack-owned for a consuming slot"))
+                    (use-binding! w vars 3 a))
+                  (else (take! vars p t a)))
+                (inc! pending)]
                ;; A frame binding grants shared access only. Capture
                ;; immediate construction at this operand.
                [(and p (evidence.record (sure p))
@@ -1689,7 +1710,10 @@
                [else
                  (unless (and p (evidence.resource (sure p))
                               (evidence.state (sure p))
-                              (or (form-id? a) (evidence.parent (sure p)))
+                              ;; Slot arguments already matched this opening
+                              ;; after expansion, including identity macros.
+                              (or witness (form-id? a)
+                                  (evidence.parent (sure p)))
                               (if (nominal? t)
                                   (type-fits? (evidence.resource (sure p)) t)
                                   (= (i32 (evidence.record (sure p)))
@@ -1743,10 +1767,10 @@
         (set! (evidence.source out) (evidence.source v))
         (values code out)))))
 
-;; An opening is the identity of this loan, even if the same owner
-;; was just opened under the same spelling. Its snapshot survives
-;; local shadowing. No opening or slot may leave in the result.
-(func (open-package [x (@? form)] [vars (@? local)]) -> (@ form)
+;; The opening itself is the witness, even under shadowing. Either
+;; borrow the package for the body or transfer its obligation to the
+;; fresh receiver. No opening or slot may leave in the result.
+(func (open-package [x (@? form)] [vars (@? local)] [move i32]) -> (@ form)
   (unless (and (rest x) (= (form-length (second x)) 2) (after x)
                (form-id? (first (second x))) (form-id? (second (second x))))
     (invalid-package x))
@@ -1755,14 +1779,19 @@
                  (layout-def.package (sure (evidence.record (sure p)))))
       (invalid-package b))
     (let ([v (sure p)] [id (private "opened")]
-          [state (if (= (evidence.state v) shared) shared exclusive)]
-          [mode (if (= state shared) 1 2)]
+          [state (cond [move live] [(= (evidence.state v) shared) shared]
+                       [else exclusive])]
+          [mode (if move 3 (if (= state shared) 1 2))]
           [w (resource (evidence.resource v) id state)])
+      (when (and move (not (layout-def.obligation (sure (evidence.record v)))))
+        (invalid-package b))
       (use-resource! v vars mode b)
       (set! (evidence.opening w) w)
-      (let ([scope (remember (temporary vars v mode) (first b) w)])
-        (pair (sym w-let)
-              (pair (row (row id code)) (body (after x) scope 0)))))))
+      (unless move (set! vars (temporary vars v mode)))
+      (let ([scope (remember vars (first b) w)]
+            [forms (body (after x) scope 0)])
+        (when (= (evidence.state w) live) (unspent x))
+        (pair (sym w-let) (pair (row (row id code)) forms))))))
 
 (func (dispatch [x (@? form)] [vars (@? local)]) -> (@ form)
   (unless (rest x) (invalid-package x))
@@ -1789,7 +1818,8 @@
       [else (nop)])
     (case op
       [(w-pack) (hide x vars)]
-      [(w-unpack) (values (open-package x vars) none)]
+      [(w-unpack w-unpack-owned)
+       (values (open-package x vars (= op w-unpack-owned)) none)]
       [(w-call) (values (dispatch x vars) none)]
       [(w-new-owned) (construct x vars 1)]
       [(w-split-owned) (split-owned x vars)]

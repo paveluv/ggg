@@ -5,9 +5,10 @@ uses linear handles, owned records and explicit scoped cleanup.
 [Streams](../examples/streams.schwa) and a
 [predicate](../examples/predicate.schwa) use existential records.
 [Segments](../examples/composite.schwa) own other records and lend
-access to their fields. Recursive layouts and finalization remain
-proposals. This document supersedes the stream-specific plan in
-section 6E of the Schwa review.
+access to their fields. [LF4](ROADMAP.md#lf4-consuming-existential-opening)
+replaces the E3C proposal. Recursive layouts remain under review.
+This document supersedes the stream-specific plan in section 6E
+of the Schwa review.
 
 **Hide the type of the record whose address we already have.** Schwa
 already lays out `(sub stream)` with the entire `stream` prefix at
@@ -332,8 +333,8 @@ outside M6E2. Ordinary layouts keep their existing rules.
 ## M6E3. Composing owners and destroying packages
 
 The [mission review](ROADMAP.md) moved the first whole-module WAT
-comparisons into E3B. Checked libraries come next. Treat the later
-finalization and recursive layout proposals as deferred.
+comparisons into E3B. The subsequent library and linear field milestones
+are recorded in the roadmap.
 
 An owned field moves a linear obligation into a record. Accessing
 that field lends the child. Destruction discharges the obligations
@@ -500,99 +501,20 @@ sizes and release order on six paths. See the
 
 ### M6E3C. Existential finalization
 
-*Deferred.* Designate a compiler-only `on-destroy` slot. It settles
-implementation-specific obligations before structural destruction.
-This spelling separates that work from allocation policy. A record
-without such obligations needs no callback. The following example
-assumes E3B and keeps an explicit source to show the full ABI.
+**Retired.** The proposed `on-destroy` hook took a mutable loan. A
+borrower must return the record intact and cannot settle its hidden
+linear fields. [LF4](ROADMAP.md#lf4-consuming-existential-opening)
+instead allows a slot to take the concrete owner. The caller transfers
+the receiver through that slot. The implementation can split it, settle
+the private obligations and release the original storage. The
+[jobs example](../examples/jobs.schwa) needs neither a second callback
+nor a stored allocation size. A named consumer works with `with-cleanup`.
 
-```scheme
-(layout stream
-  (exists S)
-  (on-destroy ending)
-  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
-  [ending (fn [s (@mut S)] (effects read write))]
-  [bytes  allocation-size]
-  [below  (@own? stream)]
-  [who    allocation-source])
-
-(layout counter (sub stream) [value i32])
-
-(func (tick [c (@mut counter)]) -> i32
-  (inc! (counter.value c))
-  (counter.value c))
-
-(func (end-counter [c (@mut counter)])
-  (set! (counter.value c) 0))
-
-(func (make-counter [n i32]) -> (@own stream)
-  (let ([c (new-owned counter
-             [turn (function stream.turn tick)]
-             [ending (function stream.ending end-counter)]
-             [below none]
-             [value n])])
-    (pack stream c)))
-
-(func (stream-turn! [s (@mut stream)]) -> i32
-  (effects read write)
-  (unpack (p s)
-    (call (stream.turn p) p)))
-
-(func (run) -> i32
-  (with-owned ([s (make-counter 40)])
-    (let ([a (stream-turn! s)]
-          [b (stream-turn! s)])
-      (+ a b))))
-```
-
-Four operations have distinct permissions.
-
-| Operation | Takes | Result | Runtime work |
-|---|---|---|---|
-| `new-owned counter` | Initializers | `(@own counter)` | Allocate and fill |
-| `pack stream c` | Concrete owner | `(@own stream)` | None |
-| `unpack (p s)` | Borrow | Body result | Body only |
-| `free! s` | Owner | No value | Cleanup and release |
-
-The same linear obligation passes through a pack into the package.
-The owner of a parent is responsible for every owned child.
-`(@own? T)` uses zero for `none`. A live owner is a single nonzero
-Wasm32 address. A frame allocation or borrowed pointer can never be
-promoted into an owner.
-
-For example, with a constructor that moves `lower` into `below`,
-
-```scheme
-(let ([a (make-counter 40)]
-      [b (wrap-stream a)])
-  (free! a)           ; error, moved into b
-  (free! b)
-  (stream-turn! b))   ; error, consumed by free!
-```
-
-**Destruction protocol**
-
-`(on-destroy ending)` designates an optional, compiler-only finalization
-slot. Reject manual invocation, extraction and replacement. To
-consume the parent, first take an exclusive borrow for the callback.
-It may mutate private state. It may neither consume the receiver,
-retain it, recursively destroy it nor throw. Then end that borrow,
-destroy owned common fields in a documented order (reverse field
-order in the pilot), and release the parent through its saved source
-with the original size. The lower stream is released once.
-
-A hidden tail may have fields whose cleanup the generic destructor
-cannot see. Start with scalar tails and no hidden owners. Extending
-this rule requires verified concrete cleanup in the existing ending
-slot, with no extra adapter dispatch. Similarly, a real network
-stream must account for its queues, error storage and host resources.
-
-Check M6D effects through every callback, including unused targets and
-session replacements. Account for allocation, writes, release and
-any other effects of the allocator itself. Extend owner selectors
-such as `(release s)` to consuming owner parameters. The whole
-destruction chain must be nonthrowing. Traps still bypass cleanup.
-The existing host contract and trap recovery restrictions apply.
+**Stream work remains separate.** The explicit-source layout in the
+cost discussion below models a hypothetical recursive stream with two
+borrowing slots, a size, a common optional child and a source word.
+It is a layout comparison. The order of ending, releasing children and
+returning storage for a real stream still needs a separate design.
 
 Start with private, unregistered records. The existing
 [watch registry](../ggg/net/stream.schwa#L212) stores global aliases.
@@ -741,8 +663,8 @@ destruction remains a separate M6E4 gate.
    rollback. See the [compiler cost report](../SCHWA-CHANGES.md).
 3. **Destruction and composition.** E3A implements owned fields,
    child loans and finite release. E3B adds sharing, handler removal
-   and optional heap identification. Revisit recursion, finalization
-   and their cost after the library milestones in the roadmap.
+   and optional heap identification. LF4 adds consuming openings.
+   Review recursion and release order separately for streams.
 4. **Erasure.** Build both positive examples with both compilers.
    Require the dynamic dispatchers to match the target bodies byte
    for byte. Compare allocation, construction, moves, nested cleanup

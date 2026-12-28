@@ -183,7 +183,7 @@ function diagnostics() {
   ]) reject(base.replace('(exists E)', binder));
   for (const field of [
     '(fn [p E] -> i32 (effects))',
-    '(fn [p (@own E)] -> i32 (effects))',
+    '(fn [p (@own E)] [q (@ E)] -> i32 (effects))',
     '(fn [p (@ E)] -> (@ E) (effects))',
     '(fn [p (@ E)] -> (@own E) (effects))',
     '(fn [p (@ F)] -> i32 (effects))',

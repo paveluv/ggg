@@ -40,6 +40,8 @@ assert.match(ask(0, 'describe', fields, 'split-owned')[0].signature,
 const streams = 'examples/streams.schwa';
 const [stream] = ask(0, 'describe', streams, 'stream');
 assert.equal(stream.existential, true);
+assert.equal(stream.structuralRelease, true);
+assert.deepEqual(stream.cleanupEffects, ['read', 'write', 'release']);
 assert.equal(stream.sizeBytes, 12);
 assert.equal(ask(0, 'describe', streams, 'counter')[0].sizeBytes, 16);
 assert.equal(ask(0, 'describe', streams, 'stepper')[0].sizeBytes, 24);
@@ -47,6 +49,22 @@ const [turn] = ask(0, 'describe', streams, 'stream.turn');
 assert.equal(turn.offsetBytes, 0);
 assert.equal(turn.slot, 'stream.turn');
 assert.deepEqual(turn.checkedEffects, ['read', 'write']);
+
+const jobs = 'examples/jobs.schwa';
+const [job] = ask(0, 'describe', jobs, 'job');
+assert.equal(job.existential, true);
+assert.equal(job.sizeBytes, 4);
+assert.equal(job.structuralRelease, false);
+assert.equal(job.cleanupEffects, undefined);
+assert.equal(job.linearField, undefined);
+assert.match(job.constraints, /unpack-owned/);
+const [slot] = ask(0, 'describe', jobs, 'job.finish');
+assert.equal(slot.consumesReceiver, true);
+assert.equal(slot.offsetBytes, 0);
+assert.match(slot.constraints, /same unpack-owned/);
+assert.deepEqual(slot.checkedEffects, ['read', 'write', 'release']);
+assert.equal(turn.consumesReceiver, undefined);
+assert.match(turn.mutations, /immutable/);
 
 const linear = 'examples/linear.schwa';
 const [voucher] = ask(0, 'describe', linear, 'voucher');
@@ -172,6 +190,7 @@ assert.deepEqual(part.guards.map(g => g.condition),
 
 for (const name of ['checked', 'no-checks', 'each', 'slice-prefix',
                     'wrap', 'unwrap', 'function', 'pack', 'unpack', 'call',
+                    'unpack-owned',
                     'slice-len', '^', 'with-frame', 'frame-zeroed', 'new',
                     'vec-of', 'with-view', 'with-view!', 'vec-count',
                     'vec-reserve!', 'vec-try-reserve!', 'vec-append-one!',

@@ -1647,8 +1647,8 @@
     (when-some (b (package-base l))
       (unless (and c dest) (bad-package row line))
       (let ([p (sure (layout-def.package b))] [fields (layout-def.names b)])
-        (for (j 0 (if (package.source p) 2 1))
-          (let ([f (sure (if j (package.source p) (package.bytes p)))])
+        (for (j 0 2)
+          (when-some (f (if j (package.source p) (package.bytes p)))
             (for (i 0 (vec-count fields))
               (when (= (vec-i32 fields i) (def.atom f))
                 (let ([key (vec-i32 names i)])
@@ -1831,13 +1831,19 @@
           (when (map-has? names name) (bad-package p line))
           (map-put! names name 1)
           (unless t
-            (let ([mut (headed? type w-@mut)])
-              (unless (and (or mut (headed? type w-@))
-                           (= (form-length type) 2)
-                           (= (form-car (form-cdr type)) witness))
+            ;; A transfer excludes every other use of this receiver in
+            ;; the same call. Shared slots can still take repeated loans.
+            (let ([mode (cond [(headed? type w-@) 5]
+                              [(headed? type w-@mut) 6]
+                              [(headed? type w-@own) 7]
+                              [else 0])])
+              (unless (and mode (= (form-length type) 2)
+                           (= (form-car (form-cdr type)) witness)
+                           (!= found 7) (or (not found) (!= mode 7)))
                 (bad-package p line))
-              (set! found 1)
-              (set! t (record-place l (+ 5 mut)))))
+              (set! found mode)
+              (when (= mode 7) (set! (layout-def.obligation l) who))
+              (set! t (record-place l mode))))
           (set! (^ (+ types n)) t)
           (inc! n)))
       (set! tail (form-cdr tail)))
@@ -1902,7 +1908,7 @@
   (bad-owner f line))
 
 ;; Composite records and existential prefixes have word fields only.
-;; A hidden tail may not add an owner invisible through the prefix.
+;; A hidden owner needs a consuming slot to settle it.
 (func (heap-field! [l (@ layout-def)] [witness (@? form)] [who i32]
                    [f (@? form)] [type (@? form)] [at i32] [line i32])
   -> (i32 i32 i32)
@@ -1913,7 +1919,8 @@
   (let ([t 0] [special 0] [slot 0])
     (cond
       [(owner-field? type)
-       (when (package-base l) (bad-package f line))
+       (when (and (package-base l) (not (consuming-tail? l)))
+         (bad-package f line))
        (unless (and (= (form-length type) 2)
                     (!= (form-car (form-cdr type)) witness))
          (bad-owner f line))
@@ -1930,7 +1937,8 @@
        (unless (form-id? type) (bad-word l f line))
        (set! t (type-of-name type))
        (unless (and (nominal? t) (is? alias-def (nominal-def t))
-                    (or (not (resource-mode t)) (not (packaged? l))))
+                    (or (not (resource-mode t)) (not (packaged? l))
+                        (consuming-tail? l)))
          (bad-word l f line))])
     (when (or t special) (set! type (form-symbol (sure c-forms) w-i32)))
     (let ([(end size) (word-field! l who type t at line)])
@@ -2203,7 +2211,11 @@
     (layout-in-hand! 0)
     (any-names! none)
     (when-some (p (layout-def.package (sure l)))
-      (unless (and slots (package.bytes p))
+      ;; A concrete consumer knows the extent. Only a structural
+      ;; release needs the dynamic size and a common traversal plan.
+      (unless (and slots (if (layout-def.obligation (sure l))
+                             (not (layout-def.children (sure l)))
+                             (!= (package.bytes p) none)))
         (bad-package form line)))
     ;; Padding can cross the limit even if the final field fits.
     (set! at (* most (/u (+ at (- most 1)) most)))
@@ -3211,7 +3223,7 @@
 (func (import-table! [l (@ lib)] [table (@ (map i32))] [kind i32]
                      [listed (@ (vec i32))] [prefix (@? str)] [line i32]
                      [by-file i32])
-  (when (and by-file (= prefix none))
+  (when (and by-file (= prefix none) (not (lib.checked l)))
     (import-table-of-file! l table kind listed line)
     (return))
   ;; all of the names or none: a name that the library's code has
@@ -3503,6 +3515,7 @@
                 (own-names! l ((@? form) form))
                 (set! (values form at) (read-form r))))
             (catch (mistake message in at)
+              (when expansion-stopped (throw mistake message in at))
               (set! amiss message)
               (set! amiss-in in)
               (set! amiss-at at)))
@@ -3839,22 +3852,22 @@
       (fail (string-of (str path) " is a library: a build begins from a "
                        "module's top file, (module " (str (lib-label top))
                        " ...)")))
-    (module-built)))
+    (module-built (lib.checked top))))
 
 ;; Says the mistakes of a file, a library too, which no module need import,
 ;; and of all that it imports: a module's top file is built, and what it
 ;; makes is not written.
 (func (check-file! [who (@? arena)] [path (@ str)])
-  (when (lib.module (file-loaded! who path))
-    (drop (module-built)))
+  (let ([top (file-loaded! who path)])
+    (when (lib.module top) (drop (module-built (lib.checked top)))))
   (drop (check-rest!)))
 
 ;; Returns the module that the files loaded make.
-(func (module-built) -> (@ wasm-module)
+(func (module-built [checked i32]) -> (@ wasm-module)
   ;; after a mistake nothing is linked: the functions are checked
   (when (vec-count (sure said)) (stop!))
   (let ([m (try
-             (link)
+             (link checked)
              (catch (mistake message path at)
                (said-in-fn! none message path at)
                (stop!)))])

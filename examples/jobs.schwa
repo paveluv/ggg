@@ -1,0 +1,45 @@
+(module (examples jobs) (checked))
+
+;; A pending job and a completed one hold the same linear ticket.
+;; Only the implementation knows where to find it and how to settle it.
+(handle ticket i32 (linear))
+(buffer receipt i32 1)
+(layout job (exists J)
+  [finish (fn [p (@own J)] (effects read write release))])
+(layout pending (sub job) [auth ticket])
+(layout completed (sub job) [auth ticket] [count i32])
+
+(func (ack! [t ticket] [n i32])
+  (let ([id (unwrap ticket t)] [r (mut (slice i32)) receipt])
+    (set! (^ (slice-at r 0))
+          (+ (* 31 (^ (slice-at r 0))) (+ id n)))))
+
+(func (cancel! [p (@own pending)])
+  (split-owned (mem p) ([auth t])
+    (ack! t 0)
+    (free! mem)))
+
+(func (complete! [p (@own completed)])
+  (split-owned (mem p) ([auth t] [count n])
+    (ack! t n)
+    (free! mem)))
+
+(func (finish! [j (@own job)]) (effects read write release)
+  (unpack-owned (p j) (call (job.finish p) p)))
+
+(func (cancel [id i32])
+  (let ([t (wrap ticket id)])
+    (finish! (pack job (new-owned pending
+                         [finish (function job.finish cancel!)]
+                         [auth t])))))
+
+(func (complete [id i32] [n i32])
+  (let ([t (wrap ticket id)])
+    (finish! (pack job (new-owned completed
+                         [finish (function job.finish complete!)]
+                         [auth t] [count n])))))
+
+(func (report) -> i32 (^ (slice-at receipt 0)))
+(expose "cancel" cancel)
+(expose "complete" complete)
+(expose "report" report)

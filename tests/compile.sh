@@ -388,6 +388,7 @@ node tests/linear-borrows.mjs
 node tests/linear-fields.mjs
 node tests/linear-session.mjs
 node tests/existential.mjs
+node tests/jobs.mjs
 node tests/existential-session.mjs
 node schwa-review/check-m6e.mjs
 node tests/composite.mjs

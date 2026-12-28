@@ -2367,6 +2367,7 @@
   (define (last? forms)
     (and (pair? forms) (list? forms)
          (branch? (car (last-pair forms)))))
+  (expansion-charge! 3 1)
   (cond
     [(number? form) #t]
     [(id? form)
@@ -2380,7 +2381,8 @@
          [else #f]))]
     [(not (pair? form)) #f]
     [(and (id? (car form)) (macro? (lookup (car form))))
-     (bare? (macro-expand (lookup (car form)) form) vars through?)]
+     (let ([m (lookup (car form))])
+       (in-macro m (bare? (macro-expand m form) vars through?)))]
     [else
      (let ([word (own-head form)] [rest (cdr form)])
        (cond
@@ -2458,6 +2460,10 @@
               '()
               (let ([n (if (narrower? (car types) wide)
                            (if (and (= since *set-clock*)
+                                    ;; A checked operand can carry a loan or
+                                    ;; an effect that must be recorded once.
+                                    (not (and (base-lib)
+                                              (lib-checked? (base-lib))))
                                     (bare? (car forms) vars #f))
                                (ex (car forms) vars wide)
                                (let ([b (unsaid-var (car forms) vars)])
@@ -4477,7 +4483,7 @@
           (when (or (pair? *placed-konsts*) (not (= *static-top* (car *kept*))))
             (memory-back!)))))))
 
-(define (folded-choice parts pick arm other? hint who names)
+(define (folded-choice parts pick arm other? hint who names branches)
   ;; Expand in source order, isolating each untaken arm. Materialize
   ;; a literal with its joined type even when its peer will be erased.
   (let* ([entry *facts*] [taken #f]
@@ -4487,7 +4493,10 @@
                       (begin (set! taken (arm x)) taken)
                       (probe (lambda () (set! *facts* entry) (arm x)))))
                 parts)]
-         [t (if other? (nodes-type arms hint who names) 'void)]
+         [t (cond [(not other?) 'void]
+                  [branches (if-result-type branches (car arms) (cadr arms)
+                                            hint)]
+                  [else (nodes-type arms hint who names)])]
          [result (if (and (eq? t 'void) taken (eq? (node-type taken) 'never))
                      'never t)]
          [code '()])
@@ -4533,7 +4542,7 @@
          (cond
            [(not static?)
             (folded-choice (if other? '(#f #t) '(#f)) no? arm other?
-                           hint 'if "branches")]
+                           hint 'if "branches" rest)]
            [(or (not no?) other?) (arm no?)]
            [else (make-node '(%seq) 'void)]))]
       [else
@@ -4550,12 +4559,19 @@
       (ex-body (cdr b) vars hint)
       (ex b vars hint)))
 
+;; Refuses an or that is one branch, where the other is a place.
 (define (or-of-places form n other)
   (when (and (eq? (node-type n) 'i32) (place? (node-type other))
              (eq? (own-head (branch-last form)) 'or))
     (schwa-error "if: its branches are i32 and ~a: (or a b) is 1 or 0, and \
                   (some-or a b) is the place a, or b where a is none"
                  (type-label (node-type other)))))
+
+;; Folded and dynamic arms use the same context and the same join.
+(define (if-result-type branches a b hint)
+  (or-of-places (car branches) a b)
+  (or-of-places (cadr branches) b a)
+  (branch-type a b hint))
 
 ;; An if of a test that is made already, and of its branches, one or
 ;; two. `yes` is what the first branch has in scope: more than the
@@ -4578,10 +4594,7 @@
                          `(br_if ,(cadar forms) ,test)
                          `(if ,test (then ,@forms)))
                      'void))
-        (let ([t (begin
-                   (or-of-places (car rest) a b)
-                   (or-of-places (cadr rest) b a)
-                   (branch-type a b hint))])
+        (let ([t (if-result-type rest a b hint)])
           (if (valued? t)
               (make-node `(if (result ,@(result-types t)) ,test
                               (then ,@(tail-forms a t "if"))
@@ -5211,7 +5224,7 @@
           (cond
             [ordinary?
              (folded-choice (if other (append clauses (list other)) clauses)
-                            pick arm other hint 'case "clauses")]
+                            pick arm other hint 'case "clauses" #f)]
             [pick (arm pick)]
             [else (make-node '(%seq) 'void)]))
         (let* ([index (co index 'i32 "a case's index")]
@@ -7733,7 +7746,7 @@
        (in-macro m
          (fluid-let ([*cur-forms* (cons form *cur-forms*)])
            (define-form! (definition-datum (macro-expand m form)))))]
-      [(hashtable-ref *outside* *cur-where* #f)
+      [(and (string? *cur-where*) (hashtable-ref *outside* *cur-where* #f))
        => (lambda (said)
             (schwa-error "~a is not a definition: ~a" (short-form form)
                          said))]
@@ -8739,11 +8752,6 @@
       (schwa-error "data is of u8, i8, u16, i16, i32, i64, f32 or f64, of \
                     (@ type), or of a layout")))
 
-;; How many bytes one value of data of a type is.
-(define (data-unit type)
-  (let ([l (data-layout type)])
-    (if l (layout-def-size l) (cadr (data-kind type)))))
-
 ;; A value of data that holds places of a type, as the address that it
 ;; is: a string, none, or a place that is known as the module is built.
 ;; A number is none of them. `x` was just worked out,
@@ -8766,6 +8774,7 @@
 ;; is one of data-kinds.
 (define (data-number! form kind bv at placed?)
   (let ([x (const-value form "data")])
+    (raw-interface! '() *const-type*)
     ((cddr kind) bv at
      (cond
        [(not (string? x)) x]
@@ -8777,14 +8786,15 @@
 ;; Writes one thing of a record, which is of a field of the type that
 ;; `gives` is a place of: a record in it, a place or a number. Returns
 ;; whether it holds an address.
-(define (data-thing! form gives who bv at placed?)
+(define (data-thing! form gives who bv at placed? depth)
+  (expansion-charge! 3 1)
   (let ([of (place-of gives)])
     (cond
       [(applied? of)
        (schwa-error "~a is of a layout that takes types, and data has no \
                      record of one"
                     who)]
-      [(layout-def? of) (data-record! form of bv at placed?)]
+      [(layout-def? of) (data-record! form of bv at placed? (+ depth 1))]
       [(place? of)
        (bytevector-u32-set! bv at
                             (mod (held-value (const-value form "data") of
@@ -8799,7 +8809,9 @@
 ;; Writes a record of data, a list of what each of its fields holds, in
 ;; the layout's order; what a field of several holds is a list too.
 ;; Returns whether it holds an address.
-(define (data-record! form l bv at placed?)
+(define (data-record! form l bv at placed? depth)
+  (when (> depth 200) (limit-hit "row depth" 200))
+  (when (sealed-tag l) (row-error l "expected row"))
   (let* ([ops (reverse (hashtable-ref *layout-ops* l '()))]
          [count (length ops)])
     ;; one that is short of a value, or has one more, is where that is
@@ -8824,7 +8836,7 @@
                    [value (car values)]
                    [here?
                     (if (not several)
-                        (data-thing! value gives who bv to placed?)
+                        (data-thing! value gives who bv to placed? depth)
                         (begin
                           (unless (and (list? value)
                                        (= (length value) several))
@@ -8834,7 +8846,8 @@
                             (if (null? value)
                                 here?
                                 (let ([one? (data-thing! (car value) gives
-                                                         who bv to placed?)])
+                                                         who bv to placed?
+                                                         depth)])
                                   (next (cdr value) (+ to (place-size gives))
                                         (or one? here?)))))))])
               (each (cdr ops) (cdr values) (or here? address?))))))))
@@ -8849,12 +8862,16 @@
     [(data-layout (caddr form))
      => (lambda (l)
           (let* ([size (layout-def-size l)]
-                 [bv (make-bytevector (* size (length (cdddr form))) 0)])
+                 [bytes (* size (length (cdddr form)))]
+                 [bv (begin
+                       (when (> bytes #x7fffffff)
+                         (schwa-error "data is too large"))
+                       (make-bytevector bytes 0))])
             (let each ([values (cdddr form)] [at 0] [address? #f])
               (if (null? values)
                   ;; an address waits for memory
                   (when (and address? (not placed?)) (raise later))
-                  (let ([here? (data-record! (car values) l bv at placed?)])
+                  (let ([here? (data-record! (car values) l bv at placed? 0)])
                     (each (cdr values) (+ at size) (or here? address?)))))
             bv))]
     [else (data-values form placed?)]))
@@ -10013,7 +10030,8 @@
           *exports*))
 
 (define (link!)
-  (let ([reached (make-eq-hashtable)] [defs '()])
+  (let ([reached (make-eq-hashtable)] [defs '()]
+        [exposed (remp for-tests? *exports*)])
     (define (reach! d)
       (unless (hashtable-ref reached d #f)
         (hashtable-set! reached d #t)
@@ -10037,12 +10055,18 @@
             [(fn-import d) (void)]
             [(not (fn-body d))
              (schwa-error "the hook ~s is not filled" (fn-name d))]
-            [else (expand-fn! d)
+            [else (unless (fn-wat d) (expand-fn! d))
                   (for-each reach! (fn-refs d))]))))
-    (let ([exposed (remp for-tests? *exports*)])
-      (for-each (lambda (e) (reach! (cdr e))) exposed)
-      (when (null? exposed)
-        (schwa-error "nothing is exposed to the host: the module is empty")))
+    (when (null? exposed)
+      (schwa-error "nothing is exposed to the host: the module is empty"))
+    ;; Expand checked entry points in source order before following
+    ;; dependencies. A second export of the same function reuses it.
+    (when (checked-fn? (cdar exposed))
+      (for-each (lambda (e)
+                  (let ([f (cdr e)])
+                    (unless (or (fn-import f) (fn-wat f)) (expand-fn! f))))
+                (reverse exposed)))
+    (for-each (lambda (e) (reach! (cdr e))) exposed)
     (when *start* (reach! *start*))
     ;; a function in the table is in the module, whoever took its
     ;; value: a variable's first value may, and that is worked out
@@ -10055,7 +10079,7 @@
           (loop (+ taken 1)))))
     ;; Check dependencies before clients, including unused imports.
     ;; No code or storage from an unused body reaches the module.
-    (let ([top (def-lib (cdar *exports*))] [seen (make-eq-hashtable)])
+    (let ([top (def-lib (cdar exposed))] [seen (make-eq-hashtable)])
       (define (visit lib)
         (unless (hashtable-contains? seen lib)
           (hashtable-set! seen lib #t)

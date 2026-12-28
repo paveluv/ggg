@@ -29,12 +29,13 @@
        (not (lib.module (sure (def.lib d))))))
 
 ;; The client sees eligibility and the bound, never the blocking field.
-(func (opaque-cleanup! [l (@ layout-def)])
+(func (release-contract! [l (@ layout-def)])
   (let ([blocked (layout-def.obligation l)])
     (attribute! "structuralRelease" (if blocked "false" "true"))
     (unless blocked
       (attribute! "cleanupEffects"
-        (if (layout-def.children l) "read write release" "write release")))))
+        (if (or (layout-def.children l) (layout-def.package l))
+            "read write release" "write release")))))
 
 (func (place-origin! [t i32] [result i32])
   (when (and (counts? t) (resource-mode t))
@@ -44,7 +45,7 @@
                     (lib-label (def.lib l)))
         (when result
           (attribute! "resultMode" "own")
-          (opaque-cleanup! l))))))
+          (release-contract! l))))))
 
 (func (parameters! [count i32] [names i32] [types i32])
   (let ([i 0])
@@ -112,7 +113,7 @@
                   (def-path d) (def.line d) form (text->str c-who signature))
     (when (and public (is? layout-def d))
       (attribute! "opaque" "true")
-      (opaque-cleanup! (sure-is layout-def d))
+      (release-contract! (sure-is layout-def d))
       (return))
     (when (and (or (is? fn d) (is? sig d)) (def.lib d)
                (lib.checked (sure (def.lib d))))
@@ -149,16 +150,20 @@
            (attribute! "representation" "i32")
            (attribute! "alias" (type-name (alias-def.type a))))]
       [(l layout-def)
-       (when (layout-def.package l) (attribute! "existential" "true"))
-       (when (layout-def.obligation l)
-         (attribute! "linearField"
-                     (atom-str (sure c-atoms) (layout-def.obligation l))))
+       (if (layout-def.package l)
+           (then (attribute! "existential" "true") (release-contract! l))
+           (when (layout-def.obligation l)
+             (attribute! "linearField"
+                         (atom-str (sure c-atoms) (layout-def.obligation l)))))
        (attribute! "size" (string-of (int (layout-def.size l))))]
       [(f field)
        (let ([name (def-name ((@ layout-def) (field.layout f)))])
          (parameter! "record" (string-of "(@ " (str name) ")")))
        (when-some (s (slot-kind f))
          (attribute! "slot" (def-name s))
+         (for (i 0 (sig.params s))
+           (when (= (resource-mode (^ (+ ((@ i32) (sig.param-types s)) i))) 3)
+             (attribute! "consumesReceiver" "true")))
          (attribute! "checkedEffects" (effect-names s 0)))
        (attribute! "offset" (string-of (int (field.offset f))))
        (let ([t (field.type f)])

@@ -120,12 +120,14 @@
 ;; Prefix and concrete layouts share one descriptor. A slot is a
 ;; nominal signature at machine level. Preserve the witness positions
 ;; and their permissions separately, keyed by that exact signature.
-(define-record-type package (fields prefix bytes source))
+(define-record-type package (fields prefix bytes source consumer))
 (define *packages* (make-weak-eq-hashtable))
 (define *slot-modes* (make-weak-eq-hashtable))
 (define (package-of l) (hashtable-ref *packages* l #f))
 (define (package-prefix? l)
   (let ([p (package-of l)]) (and p (eq? l (package-prefix p)))))
+(define (consumer-of l)
+  (let ([p (package-of l)]) (and p (package-consumer p))))
 (define (slot-modes t) (hashtable-ref *slot-modes* t #f))
 (define (slot-of op)
   (let* ([p (hashtable-ref *field-places* op #f)]
@@ -135,7 +137,7 @@
   (schwa-error "S6006: invalid existential record"))
 
 ;; Only a constructor can supply an implementation. Instantiate the
-;; formal loans with its concrete type before comparing source views.
+;; witness with its concrete type before comparing source permissions.
 (define (check-slot! id field sig f)
   (let* ([l (car (hashtable-ref *field-places* field #f))]
          [ps (and (fn? f) (fn-views f))])
@@ -155,7 +157,11 @@
   (let walk ([xs parts] [params '()] [modes '()])
     (cond
       [(or (null? xs) (eq? (car xs) '->) (clause? (car xs) 'effects))
-       (unless (exists symbol? modes) (bad-package))
+       ;; An owner cannot also be lent or transferred again in this call.
+       (unless (if (memq 'own modes)
+                   (= (length (filter symbol? modes)) 1)
+                   (exists symbol? modes))
+         (bad-package))
        (let* ([arrow (and (pair? xs) (eq? (car xs) '->))]
               [result (and arrow (pair? (cdr xs)) (cadr xs))])
          (when (and arrow (not (numeric? result))) (bad-package))
@@ -178,6 +184,7 @@
          (let* ([t (cadr p)]
                 [mode (cond [(equal? t `(@ ,witness)) 'read-loan]
                             [(equal? t `(@mut ,witness)) 'write-loan]
+                            [(equal? t `(@own ,witness)) 'own]
                             [(numeric? t) #f]
                             [else (bad-package)])])
            (walk (cdr xs)
@@ -232,7 +239,7 @@
   (define (data-field f)
     (let* ([t (cadr f)] [d (field-word t)])
       (cond
-        [(and (child-field? t) (not base))
+        [(and (child-field? t) (or (not base) (consumer-of base)))
          (unless (and (= (length f) 2) (list? t) (= (length t) 2)
                       (not (and prefix? (eq? (cadr t) (cadar fields))))
                       (let ([child (record-layout t (car t))])
@@ -244,7 +251,8 @@
               (or (memq t '(i32 i64 f32 f64))
                   (and (handledef? d)
                        (or (not (linear-handle? d))
-                           (not (or prefix? base)))))) f]
+                           (and (not prefix?)
+                                (or (not base) (consumer-of base))))))) f]
         [(or base prefix?) (bad-package)]
         [else (bad-linear)])))
   (define (distinct! fields bad)
@@ -264,7 +272,7 @@
     (distinct! (if base fields (cdr fields)) bad-package)
     (hashtable-set! *packages* l p)
     (before-seal! l))
-  (when (or (and (composite? base) (package-of base))
+  (when (or (and (composite? base) (package-of base) (not (consumer-of base)))
             (exists (lambda (f) (linear-field? (cadr f)))
                     (if prefix? (cdr fields) fields)))
     (when (or (and promised? (not prefix?) (not (package-of base)))
@@ -276,7 +284,7 @@
     (before-seal! l))
   (cond
     [prefix?
-     (let ([w (cadar fields)] [bytes #f] [source #f] [slot? #f])
+     (let ([w (cadar fields)] [bytes #f] [source #f] [slot? #f] [consumer #f])
        (define (transform f)
          (let ([name (car f)] [t (cadr f)])
            (unless (and (= (length f) 2) (not (eq? name 'exists))
@@ -293,13 +301,21 @@
               (list name 'i32)]
              [(clause? t 'fn)
               (set! slot? #t)
-              (list name (slot-type l w name (cdr t)))]
+              (let ([sig (slot-type l w name (cdr t))])
+                (when (memq 'own (slot-modes sig))
+                  (set! consumer (sigdef-name sig)))
+                (list name sig))]
              [else (data-field f)])))
        (when (or base (and (pair? (cdr fields)) (eq? (caadr fields) 'sub)))
          (bad-package))
        (let ([result (map-in-order transform (cdr fields))])
-         (unless (and bytes slot?) (bad-package))
-         (register (make-package l bytes source))
+         ;; A consuming implementation knows its own extent. Record the
+         ;; required operation in the same plan used by enclosing owners.
+         (unless (and slot? (or bytes consumer)) (bad-package))
+         (when consumer
+           (when (composite? l) (bad-package))
+           (hashtable-set! *composites* l #t))
+         (register (make-package l bytes source consumer))
          result))]
     [(package-of base)
      => (lambda (pkg)
@@ -326,7 +342,7 @@
   (define depth 0)
   ;; A ticket anywhere below this layout rules out structural release.
   ;; Keep all the linear fields for the split completeness check.
-  (define obligation #f)
+  (define obligation (and (package-prefix? l) (consumer-of l)))
   (define optional? #f)
   (define (link? f)
     (let ([of (place-of (field-place f))])
@@ -351,7 +367,7 @@
                  (make-fn* (sym "release'" (layout-def-name l))
                            (list (list 'p 'own l)) #f '((free! p)) #f #f))])
     (when obligation
-      (when (package-of l) (bad-package))
+      (when (and (package-of l) (not (consumer-of l))) (bad-package))
       (when optional? (bad-linear)))
     (when f (def! (fn-name f) f))
     (hashtable-set! *composites* l
@@ -362,7 +378,7 @@
                      slice-at slice-at? each each-view ^ if-some is?
                      case-is wrap unwrap effects with-frame with-saved
                      frame-zeroed new new-owned split-owned with-cleanup
-                     free! pack unpack call @mut @own @own? borrow
+                     free! pack unpack unpack-owned call @mut @own @own? borrow
                      exists fn allocation-size allocation-source
                      vec-of with-view with-view! vec-count vec-reserve!
                      vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
@@ -715,11 +731,13 @@
     (let ([b (and (id? x) (assq x vars))])
       (when (and b (storage? (cdr b))) (bad-linear))
       (and b (resource? (cdr b)) (cdr b))))
-  ;; An unpack borrows the package and binds a fresh receiver. Keep
+  ;; Each opening binds a fresh loan or a fresh linear receiver. Keep
   ;; the receiver itself (not just the layout) alongside every loaded
   ;; callback, even when it is saved under a local name.
   (define (opened? v)
-    (and (resource? v) (memq (resource-mode v) '(open-read open-write))))
+    (and (resource? v)
+         (memq (resource-mode v) '(open-read open-write open-own))))
+  (define (obligated? v) (memq (resource-mode v) '(own open-own)))
   (define (callback? v)
     (and (resource? v) (eq? 'slot (resource-mode v))))
   (define (pack x vars)
@@ -731,18 +749,24 @@
         (bad-package))
       (let ([taken (take! v vars)])
         (make-resource l (resource-code taken) (resource-mode taken)))))
-  (define (unpack x vars)
+  (define (unpack x vars own?)
     (unless (and (>= (length x) 3) (list? (cadr x))
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (bad-package))
     (let* ([v (resource-id (cadadr x) vars)] [t (and v (resource-type v))])
       (unless (and (package-prefix? t) (not (opened? v))) (bad-package))
+      (when (and own? (not (consumer-of t))) (bad-package))
       (let* ([write? (not (eq? 'read-loan (resource-mode v)))]
+             [outer (if own? (begin (take! v vars) vars) (lend v write? vars))]
              [id (private (id-name (caadr x)))]
-             [p (bind t id (if write? 'open-write 'open-read))]
-             [scope (cons (cons (caadr x) p) (lend v write? vars))])
-        `(let ([,id ,(resource-code v)]) ,@(body (cddr x) scope)))))
+             [mode (cond [own? 'open-own] [write? 'open-write]
+                         [else 'open-read])]
+             [p (bind t id mode)]
+             [forms (body (cddr x) (cons (cons (caadr x) p) outer))])
+        (when (memq p live) (unspent))
+        `(let ([,id ,(resource-code v)]) ,@forms))))
   (define (invoke x vars)
+    (define outer-pending pending)
     (unless (pair? (cdr x)) (bad-package))
     (let ([v (value (cadr x) vars)])
       (unless (callback? v) (bad-package))
@@ -751,15 +775,25 @@
         (define (operands modes args vars)
           (cond
             [(null? modes)
+             (set! pending outer-pending)
              (effect-call! sig '() (loan-stack vars))
              '()]
             [(car modes)
-             (unless (eq? p (resource-id (car args) vars))
+             (unless (eq? p (value (car args) vars))
                (schwa-error
                 "S6006: use the receiver from the same unpack as the callback"))
-             (cons (resource-code p)
-                   (operands (cdr modes) (cdr args)
-                             (lend p (eq? (car modes) 'write-loan) vars)))]
+             (let ([scope
+                    (if (eq? (car modes) 'own)
+                        (begin
+                          (unless (eq? (resource-mode p) 'open-own)
+                            (schwa-error
+                             "S6005: use unpack-owned for a consuming slot"))
+                          (consume! p vars)
+                          (set! pending #t)
+                          vars)
+                        (lend p (eq? (car modes) 'write-loan) vars))])
+               (cons (resource-code p)
+                     (operands (cdr modes) (cdr args) scope)))]
             [else
              (let ([a (scalar (car args) vars)])
                (cons a (operands (cdr modes) (cdr args) vars)))]))
@@ -770,10 +804,10 @@
                      (operands modes (cddr x) vars))))))
   (define (bind type id mode)
     (let ([v (make-resource type id mode)])
-      (when (eq? mode 'own) (set! live (cons v live)))
+      (when (obligated? v) (set! live (cons v live)))
       v))
   (define (check-use! v vars write?)
-    (when (or (and (eq? (resource-mode v) 'own) (not (memq v live)))
+    (when (or (and (obligated? v) (not (memq v live)))
               (and write? (memq (resource-mode v) '(read-loan open-read)))
               (exists (lambda (b)
                         (and (lent? (cdr b)) (eq? (lent-value (cdr b)) v)
@@ -791,15 +825,17 @@
   (define (lend v write? vars)
     (check-use! v vars write?)
     (cons (cons #f (make-lent v write?)) vars))
+  (define (consume! v vars)
+    (when (and frozen (memq v frozen)) (bad-linear))
+    (check-use! v vars #t)
+    (set! live (remq v live)))
   (define (take! v vars)
     (unless (resource? v) (bad-linear))
     (case (resource-mode v)
-      [(open-read open-write slot) (bad-package)]
+      [(open-read open-write open-own slot) (bad-package)]
       [(fresh constructed) v]
       [(own)
-       (when (and frozen (memq v frozen)) (bad-linear))
-       (check-use! v vars #t)
-       (set! live (remq v live))
+       (consume! v vars)
        (make-resource (resource-type v) (resource-code v) 'fresh)]
       [else
        (schwa-error "S6005: cannot consume a borrowed or scoped value")]))
@@ -1410,8 +1446,10 @@
            fields)
           (set! fields
                 (append fields
-                        (list (list (package-bytes pkg)
-                                    (layout-def-size layout)))
+                        (if (package-bytes pkg)
+                            (list (list (package-bytes pkg)
+                                        (layout-def-size layout)))
+                            '())
                         (if (package-source pkg)
                             (list (list (package-source pkg) 1))
                             '())))))
@@ -1521,6 +1559,7 @@
                  [linear? (or (linear-handle? of)
                               (and (place? of) plan (not (place-maybe? of))))]
                  [local (if linear? (private 'part) name)])
+            (when (slot-modes of) (bad-package))
             (when (or (cdr (hashtable-ref *field-makers* f #f))
                       (not (or linear? (owned-field? of))))
               (bad-linear))
@@ -1528,8 +1567,11 @@
                             (own (if (place? of) (place-of of) of) local)
                             'scalar))
             (list local (list (private who) id)))))
-      (when (package-of l) (bad-package))
-      (unless (and (layout-def? l) (not (layout-base l)) (not (sealed-tag l)))
+      (when (and (package-of l)
+                 (or (package-prefix? l) (not (consumer-of l))))
+        (bad-package))
+      (unless (and (layout-def? l) (not (sealed-tag l))
+                   (or (not (layout-base l)) (consumer-of l)))
         (bad-linear))
       (unless (eq? (layout-def-lib l) home)
         (schwa-error "S6005: only the defining library can split this owner"))
@@ -1774,7 +1816,7 @@
         [(vec-pop!) (vector-op x vars 'vector-pop!)]
         [(vec-clear!) (vector-op x vars 'vector-clear!)]
         [(pack) (pack x vars)]
-        [(unpack) (unpack x vars)]
+        [(unpack unpack-owned) (unpack x vars (eq? head 'unpack-owned))]
         [(call) (invoke x vars)]
         [(new new-owned) (construct x vars)]
         [(split-owned) (split-owned x vars)]
@@ -1923,7 +1965,7 @@
               [else
                (let ([v (cdr d)])
                  (when (storage? v) (bad-linear))
-                 (when (and (resource? v) (eq? (resource-mode v) 'own)
+                 (when (and (resource? v) (obligated? v)
                             (not (memq v live)))
                    (schwa-error "S6005: linear value already consumed"))
                  (if (resource? v) v (access v vars)))])]

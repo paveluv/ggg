@@ -824,10 +824,11 @@ may be absent.
   parent suspends other paths through that parent, including siblings.
   A loan keeps every ancestor alive. You cannot return, replace or
   free a child through a projection.
-- Composite records live on the heap. Use a stand-alone layout or
-  the common prefix of an existential record. A hidden tail cannot
-  add owned fields. Recursive ownership layouts are unsupported.
-- In a tree without linear handles, `free!` releases present children
+- Composite records live on the heap. Owned fields belong in a
+  stand-alone record, a structurally releasable package's prefix or
+  a [consuming package](#consuming-an-existential-record)'s concrete
+  implementation. The compiler must know who settles each field.
+- In a structurally releasable tree, `free!` releases present children
   in reverse field declaration order, then releases the parent.
   `with-owned` does the same on each exit.
   This adds `read` to the heap's `release write` effects. A nullable
@@ -909,11 +910,12 @@ models a connection whose ticket must be acknowledged.
   to register a consuming procedure. Only that procedure may consume
   the scoped owner. Keep a manual binding to choose between disposal
   and detaching.
-- Splitting requires a local, concrete, stand-alone layout. No
-  optional child can be split. A layout requiring explicit settlement
-  cannot itself contain optional links or occur behind one. Keep
-  these obligations out of packages, frames, raw storage and
-  sublayouts. A checked library may export the [opaque owner](#opaque-records)
+- Splitting requires a local concrete layout, either stand-alone or
+  implementing a package with a consuming slot. You cannot split an
+  optional child or bind a callback as a split field. A layout needing
+  explicit settlement cannot contain optional links or occur behind one.
+  Keep these obligations out of frames and raw storage.
+  A checked library may export the [opaque owner](#opaque-records)
   and its operations. The handle and the fields remain private.
   Ordinary structural trees retain their existing optional links.
 
@@ -955,18 +957,19 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   (with-owned ([f (make-above n)]) (accepts? f x)))
 ```
 
-- Declare one witness first. Each `fn` slot requires a borrow of
-  the witness, an explicit effect bound, and optionally numeric
-  arguments and a numeric result. Use `(@ E)` for reading or
-  `(@mut E)` for exclusive access. Argument order is significant.
+- Declare one witness first. Each `fn` slot requires a receiver of
+  the witness type, an explicit effect bound, and optionally numeric
+  arguments and a numeric result. Use `(@ E)` for reading, `(@mut E)`
+  for exclusive access or `(@own E)` for consumption. Argument order
+  is significant.
 - Give each concrete implementation a direct `sub` prefix. Use
   `new-owned` and initialize every user field. The checker substitutes
   the concrete type in each slot, including unused ones. The slot name,
   receiver permissions and other types must match exactly. The target's
   effects must fit the bound. Ordinary fields can hold numbers or
-  non-linear handles. Common fields can also own records. Prefix
-  fields are immutable, even before packing.
-- Reserve one `allocation-size` field. It holds the concrete byte
+  non-linear handles. Prefix fields are immutable, even before packing.
+- With only borrowing slots, put owned children in the common
+  prefix and reserve one `allocation-size` field. It holds the concrete byte
   size before the heap rounds up to a multiple of eight. The single
   private heap needs no allocator identifier. If you also declare
   `[who allocation-source]`, it occupies one word at that position
@@ -983,6 +986,51 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   come from that same opening, even if two openings borrow the very
   same package. A mismatched receiver or slot reports `S6006`.
   Loan conflicts still report `S6005` and effect mismatches `S6003`.
+
+#### Consuming an existential record
+
+A job carries a ticket. Only its concrete implementation knows how
+to settle that ticket. Give the existing callback the receiver by
+ownership. A caller needs just the prefix and the callback's contract.
+
+```scheme
+(layout job (exists J)
+  [finish (fn [p (@own J)] (effects read write release))])
+
+(func (finish! [j (@own job)]) (effects read write release)
+  (unpack-owned (p j) (call (job.finish p) p)))
+```
+
+In [jobs](../examples/jobs.schwa), the two implementations occupy
+8 and 12 bytes. The first word of either allocation is the index of
+`finish`. The selected callback receives the original address. It can
+use `split-owned` on its concrete record, acknowledge the ticket and
+release the storage at its known size. The entire dispatch is
+
+```wat
+(call_indirect (param i32) (local.get $p) (i32.load (local.get $p)))
+```
+
+- Any slot with an `(@own J)` parameter makes the package linear with
+  explicit disposal. This also prevents structural release of a parent
+  that owns the package. Use a named consumer directly, transfer the
+  owner elsewhere or register the consumer with `with-cleanup`.
+- A consuming slot takes a single receiver. Numeric arguments may
+  precede or follow it. The slot may return a number. Its declared
+  effects apply at the call. An operation that might throw or call the
+  host cannot serve as a cleanup. Earlier arguments must remain valid
+  until the callee receives them.
+- `unpack` still borrows. `unpack-owned` takes a named, unborrowed
+  owner of a package with a consuming slot. It moves that owner into
+  the fresh receiver. The body can call borrowing slots first. On every
+  completing path it must transfer the receiver exactly once through a
+  consuming slot from this opening. It can choose between several such
+  slots. Neither the receiver nor a saved callback may escape.
+- Keep linear handles and owned fields in the concrete tail of a
+  consuming package. The common prefix can hold immutable data and
+  operations. Both `allocation-size` and `allocation-source` are optional
+  here. Declaring either adds one initialized word. The package still
+  needs explicit disposal even if both are present.
 
 ### Checked effects and audio profiles
 

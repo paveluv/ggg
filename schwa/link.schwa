@@ -2,7 +2,7 @@
 ;;; that the host is given reaches, whole, with the functions, globals
 ;;; and the rest that those name and no others.
 ;;;
-;;;   (link)   returns the module of what the host is given, a tree
+;;;   (link checked) returns the module of what the host is given, a tree
 ;;;            (wasm.schwa), which the encoder writes as bytes
 ;;;   (piece label own count)
 ;;;            returns a few definitions as a module of their own, for
@@ -1171,7 +1171,7 @@
              (set! (wasm-type.words t) (written-types theirs results)))])))))
 
 ;; Returns the module of what the host is given and what that names.
-(func (link) -> (@ wasm-module)
+(func (link [checked i32]) -> (@ wasm-module)
   (begin-link!)
   (set! piece-defs none)
   (let ([memory-given own-memory-given]
@@ -1192,6 +1192,14 @@
     (set! reached-asides (vec-of c-who i32))
     (set! reached-types (vec-of c-who i32))
     (set! sigrefs-reached (vec-of c-who i32))
+    ;; First use assigns table slots and static addresses. Expand the
+    ;; checked entry points in source order before their dependencies.
+    ;; reach! reuses each expanded body and visits its dependencies once.
+    (when checked
+      (for (i 0 (vec-count (sure c-exports)))
+        (when (for-tests? (vec-at (sure c-exports) i)) (continue))
+        (let ([f ((@ fn) (export-entry.def (vec-at (sure c-exports) i)))])
+          (unless (fn.module f) (expand-fn! f)))))
     ;; from what the host is given, the last said first; what is for
     ;; tests is given if something else reaches it
     (for (i (- (vec-count (sure c-exports)) 1) -1 -1)

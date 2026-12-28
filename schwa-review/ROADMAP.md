@@ -1,11 +1,11 @@
 # Schwa after M6E3B
 
-**[LF3](#lf3-opaque-library-composition) is complete.** A single client
-works with two private representations. LF4 will consider consuming
-a hidden existential receiver. Keep stream recursion separate.
+**[LF4](#lf4-consuming-existential-opening) is complete.** A caller can
+settle an obligation hidden inside an existential package. Next review
+optional recursion and release order on a private stream.
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#opaque-release-contracts).
+and [measurements](../SCHWA-CHANGES.md#consuming-existential-opening).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -19,7 +19,7 @@ and [measurements](../SCHWA-CHANGES.md#opaque-release-contracts).
 | LF1 done | Move and split linear fields | Two layers, disposal and transfer |
 | LF2 done | Keep snapshots on the stack | 708-byte WAT and exit traces |
 | LF3 done | Consume an opaque owner | 596 and 623 bytes, same client |
-| LF4 | Consume a hidden receiver | One existing dispatch when needed |
+| LF4 done | Consume a hidden receiver | 685-byte WAT, one dispatch |
 | Stream | Evaluate optional recursion separately | Depth, order and cost |
 | CPU default | Make unchecked boundaries explicit | Audited application |
 
@@ -536,12 +536,43 @@ lives or how many allocations that procedure returns.
   and then withdrawing structural release both recheck the client.
   Failed edits leave the old program running.
 
-### Remaining linear-field work
+### LF4. Consuming existential opening
 
-**LF4. Consuming existential opening.** Test one hidden obligation.
-Preserve today's borrowing `unpack`. Demonstrate how to consume the
-hidden receiver and dispatch through the existing operation when
-the WAT calls for it. Require no extra pointer, tag or dispatch.
+**Complete.** A caller can now settle an obligation hidden in a
+package. The [jobs example](../examples/jobs.schwa) shares this code
+between a pending job with a ticket and a completed one with a ticket
+and a count.
+
+```scheme
+(layout job (exists J)
+  [finish (fn [p (@own J)] (effects read write release))])
+
+(func (finish! [j (@own job)]) (effects read write release)
+  (unpack-owned (p j) (call (job.finish p) p)))
+```
+
+- Keep `unpack` as a loan. `unpack-owned` spends a named owner and
+  binds a fresh linear receiver. Only a consuming slot from the same
+  opening may receive it by ownership. The ordinary rules for loans,
+  evaluation order, live obligations and effects apply. A callback can
+  use `split-owned` on the concrete record. The caller cannot extract
+  hidden fields or substitute a different receiver.
+- A consuming slot rules out structural release of the package and
+  any enclosing record. Keep linear handles and owned children in the
+  concrete tail of such a package. Structural packages retain their
+  common owned links and mandatory size word. A consuming implementation
+  already knows its extent. Omit both metadata fields unless used.
+- Both compilers match the entire
+  [685-byte WAT](../tests/reference-jobs.wat). One index at offset zero,
+  one receiver address and one 12-byte dispatcher suffice. The concrete
+  jobs use 8 and 12 bytes. Opening adds no pointer, tag, allocation or
+  call.
+- [Tests](../tests/jobs.mjs) cover saved slots, lending before transfer,
+  alternative consumers, child settlement, failures and early exits.
+  [Session edits](../tests/existential-session.mjs) change receiver
+  permissions and effect bounds, including an edit that invalidates
+  structural release of a parent with unchanged Wasm types. Both
+  engines preserve the last accepted program after a rejected edit.
 
 ### Streams
 
@@ -555,9 +586,9 @@ This argument still works for recursive *types*.
   use up to the longest constructible chain. An iterative reference
   must preserve observable ending and release order and account for
   any extra writes or space. Defer mutual recursion and link replacement.
-- **Retire the E3C proposal.** The [proposed hook](M6E.md#L523)
-  takes a mutable loan. Such a loan cannot consume a hidden obligation.
-  Use a named consuming procedure and `with-cleanup`. Review host
+- **E3C retired.** A [mutable loan](M6E.md#m6e3c-existential-finalization)
+  cannot consume a hidden obligation. Use a named consuming procedure
+  with `unpack-owned` and register it with `with-cleanup`. Review host
   calls, non-reentry, failure and trap recovery separately before
   applying the CPU example to external resources.
 - **Use the real ordering test.** [Stream release](../ggg/net/stream.schwa#L141)
@@ -600,9 +631,9 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After LF3](../SCHWA-CHANGES.md#opaque-release-contracts) the core is
-386,431 bytes, 2,413 below E2 and 11.95% above M0. Keep the existing
-5,000-byte growth reference from E2 and compare LF4 to LF3.
+[After LF4](../SCHWA-CHANGES.md#consuming-existential-opening) the core
+is 386,938 bytes, 1,906 below E2 and 41,758 (+12.10%) above M0. Keep the
+5,000-byte growth reference from E2 and compare the next change to LF4.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -660,7 +691,8 @@ for comparative claims.
    The 0.37 ms rise on tiny did not repeat. Keep the separate Wasm
    startup and compiler entry measurements for investigating changes
    in fresh-process timings.
-7. **LF3 timing follow-up.** For cached modules, measure both module
-   construction orders while alternating execution. The fixed-input
+7. **LF3 timing follow-up, measured.** The fixed-input
    [increase on one CPU](../SCHWA-CHANGES.md#lf3-compilation-time)
-   reversed when the new compiler was constructed first.
+   reversed when the new compiler was constructed first. Both CPUs and
+   [both orders](../SCHWA-CHANGES.md#lf4-compilation-time) stayed within
+   1% at LF4. Keep measuring both orders with alternating execution.

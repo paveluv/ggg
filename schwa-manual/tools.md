@@ -243,8 +243,15 @@ For [existential records](language.md#checked-existential-records),
 run `./schwa-tool describe examples/streams.schwa stream.turn --jsonl`.
 The result includes `slot`, `offsetBytes` and the slot's `checkedEffects`
 upper bound. Describing `stream` gives `existential` set to true.
-Inspect `pack`, `unpack` and `call` for executable examples. `S6006`
-covers invalid declarations, sealed fields and mixed openings.
+Inspect `pack`, `unpack`, `unpack-owned` and `call` for executable
+examples. `S6006` covers invalid declarations, sealed fields and mixed
+openings. `S6005` covers unspent or already consumed receivers.
+
+In [jobs](../examples/jobs.schwa), `describe` reports
+`structuralRelease` as false on `job` and `consumesReceiver` as true
+on `job.finish`. Call it inside `unpack-owned`. For a package with only
+borrowing slots, `structuralRelease` is true and `cleanupEffects`
+includes `read` for the concrete size.
 
 For [checked vectors](language.md#checked-vectors), try `describe`
 on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of

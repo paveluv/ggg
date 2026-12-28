@@ -26,15 +26,15 @@ function example() {
       else e.cancel(id, n);
       receipt = (Math.imul(receipt, 31) + id + n + extra) | 0;
       assert.equal(e.report(), receipt);
-      checkHeap(memory, 32);
+      checkHeap(memory);
     }
   }
   console.log('cancel and resume match complete WAT,', bytes.length, 'bytes');
 }
 
-// The receipt sorts before the allocator in examples/ and after it in out/.
-function checkHeap(memory, sentinel) {
-  assert.equal(memory.getInt32(sentinel + 4, true), 48);
+// The exported report reads the receipt before the allocator is linked.
+function checkHeap(memory) {
+  assert.equal(memory.getInt32(36, true), 48);
   assert.equal(memory.getInt32(48, true), 65536);
   assert.equal(memory.getInt32(52, true), 0);
 }
@@ -97,7 +97,7 @@ function forwarded() {
   assert.equal(e.report(), 31 * 75 + 38);
   e.reversed(7, 12);
   assert.equal(e.report(), 31 * (31 * 75 + 38) + 47);
-  checkHeap(new DataView(e.memory.buffer), 16);
+  checkHeap(new DataView(e.memory.buffer));
 }
 
 function exits() {
@@ -135,7 +135,7 @@ function exits() {
       for (const [op, id, n] of expected)
         if (op === 'ack') receipt = (Math.imul(receipt, 31) + id + n) | 0;
       assert.equal(e.report(), receipt);
-      checkHeap(memory, 16);
+      checkHeap(memory);
     }
     e.cancel(10, 1);
     check([...first, ...dispose]);

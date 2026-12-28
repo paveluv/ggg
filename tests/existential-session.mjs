@@ -30,10 +30,37 @@ ${make}
 (run)
 `;
 
-function check(flags, input, expected, errors) {
+const job = `(layout job (exists S)
+  [finish (fn [p (@own S)] [n i32] -> i32 (effects read write release))])`;
+const sizedJob = job.slice(0, -1) + ' [bytes allocation-size])';
+const ticketed = `
+${job}
+(handle ticket i32 (linear))
+(layout task (sub job) [id ticket])
+(tag (lost))
+(func (delta) -> i32 2)
+(func (credit [t ticket] [n i32]) -> i32 (+ (unwrap ticket t) n))
+(func (settle [p (@own task)] [n i32]) -> i32
+  (split-owned (m p) ([id t])
+    (free! m)
+    (credit t n)))
+(func (issue) -> (@own job)
+  (let ([t (wrap ticket 40)])
+    (pack job (new-owned task [finish (function job.finish settle)] [id t]))))
+(func (collect [s (@own job)]) -> i32
+  (unpack-owned (p s)
+    (let ([f (job.finish p)]) (call f p (delta)))))
+(func (run) -> i32
+  (let ([i 0] [n 0])
+    (while (< i 10000) (set! n (collect (issue))) (inc! i))
+    n))
+(run)
+`;
+
+function check(flags, input, expected, errors, start = defs) {
   const args = ['tools/repl.mjs', ...flags, '(checked)'];
   const r = spawnSync(process.execPath, args, {
-    input: defs + input, encoding: 'utf8', timeout: 30000,
+    input: start + input, encoding: 'utf8', timeout: 30000,
   });
   if (r.error) throw r.error;
   const text = r.stdout + r.stderr;
@@ -42,6 +69,7 @@ function check(flags, input, expected, errors) {
   assert.deepEqual(results.map(m => +m[1]), [42, ...expected], text);
   assert.deepEqual(text.match(/S\d{4}:/g) ?? [],
                    errors.map(n => 'S' + n + ':'), text);
+  return text;
 }
 
 for (const flags of [[], ['--chez']]) {
@@ -89,5 +117,52 @@ ${swapped}
 ${make.replace('box.get read-item', 'box.get second')}
 (run)
 `, [42, 42, 42, 42, 1], [6006, 6003, 6006]);
+
+  // A throw in a later argument would strand a receiver in transit.
+  // A throw in credit would exceed the installed callback's bound.
+  // Moving the ticket by adding or removing a size word must update
+  // construction, field snapshots and the extent that settle releases.
+  // The final edit only widens the slot bound. It invalidates a cleanup
+  // through two calls even though the installed target is still safe.
+  check(flags, `
+(func (delta) -> i32 (throw lost))
+(run)
+(func (credit [t ticket] [n i32]) -> i32 (drop (unwrap ticket t)) (throw lost))
+(run)
+(func (settle [p (@mut task)] [n i32]) -> i32 n)
+(run)
+(func (delta) -> i32 3)
+(run)
+${sizedJob}
+(run)
+${job}
+(run)
+(func (finish! [s (@own job)]) (drop (collect s)))
+(func (run) -> i32 (with-cleanup ([s (issue) finish!]) 44))
+(run)
+${job.replace('write release', 'write release throw')}
+(run)
+`, [42, 42, 42, 43, 43, 43, 44, 44], [6005, 6003, 6006, 6005], ticketed);
+
+  // The only client when the slot changes is a structural release of
+  // the parent. All offsets and Wasm types stay the same. After rollback
+  // a fresh client can still borrow the original slot and free the parent.
+  const edit = check(flags, `
+${sizedJob}
+(layout task (sub job) [x i32])
+(func (read [p (@ task)] [n i32]) -> i32 (+ (task.x p) n))
+(func (run) -> i32
+  (let ([s (pack job (new-owned task [finish (function job.finish read)]
+                                      [x 40]))]
+        [n (unpack (p s) (call (job.finish p) p 2))])
+    (discard (new-owned envelope [item s]))
+    n))
+(run)
+`, [], [6005], `
+${sizedJob.replace('@own S', '@ S')}
+(layout envelope [item (@own job)])
+(func (discard [p (@own envelope)]) (free! p))
+`);
+  assert.match(edit, /S6005: cannot free envelope .*job\.finish/);
 }
 console.log('existential slot edits, indirect effects and rollback agree');

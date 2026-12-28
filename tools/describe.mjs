@@ -84,6 +84,7 @@ export function descriptions(read, locate) {
       const field = read(key), value = read(val);
       switch (field) {
         case 'opaque': case 'existential': case 'linear':
+        case 'consumesReceiver':
           info[field] = true; break;
         case 'structuralRelease':
           info[field] = value === 'true'; break;
@@ -127,10 +128,13 @@ export function descriptions(read, locate) {
       ? numericExample(name, args) : null;
     const fallback = '(' + [name, ...args].join(' ') + ')';
     uses.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
-    const cleanup = info.structuralRelease === false ? {
-      constraints: 'Call a consuming procedure or use with-cleanup. ' +
-        'Only the defining library can split the owner.',
-    } : {};
+    const cleanup = info.structuralRelease !== false ? {} :
+      info.existential ? {
+        constraints: 'Use unpack-owned and call a consuming slot exactly once.',
+      } : {
+        constraints: 'Call a consuming procedure or use with-cleanup. ' +
+          'Only the defining library can split the owner.',
+      };
     const details = {
       name, definition: resolved, ...fields,
       signature: info.opaque ? name : signature || patterns[0] || fallback,
@@ -156,6 +160,15 @@ export function descriptions(read, locate) {
     return {
       ...details,
       ...properties(resolved.kind, operations, only), ...cleanup,
+      ...(info.slot ? {
+        mutations: 'The installed callback is immutable.',
+        constraints: info.consumesReceiver
+          ? 'Use the receiver from the same unpack-owned as the slot.'
+          : 'Borrow the receiver from the same opening as the slot.',
+        invalidation: info.consumesReceiver
+          ? 'Calling this slot consumes the receiver.'
+          : 'The slot expires at the end of the opening.',
+      } : {}),
       ...(info.projection === 'borrow' ? {
         mutations: 'Access lends the field. The stored binding is fixed.',
         invalidation: 'The loan keeps the parent live.',

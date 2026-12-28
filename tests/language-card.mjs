@@ -289,12 +289,17 @@ ${examples(checkedDescription, ['split-owned'])}
 \`\`\`
 
 An existential record keeps its callback in the same allocation. Use
-the receiver from the same opening as the callback.
+the receiver from the same opening as the callback. Use \`unpack\` to
+borrow and \`unpack-owned\` to move. A slot taking \`(@own J)\` requires
+the latter. Its concrete implementation can settle hidden fields.
 
 \`\`\`scheme
 ${checkedDescription('pack').exampleContext}
 
 ${examples(checkedDescription, ['pack', 'unpack', 'call'])}
+
+${checkedDescription('unpack-owned').exampleContext}
+${examples(checkedDescription, ['unpack-owned'])}
 \`\`\`
 
 A vector stores initialized words. End its view before changing

@@ -12,9 +12,128 @@ the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
 of linear handles, checked opaque records, drawing scopes and linear
-fields (LF1 and LF2) and opaque release contracts (LF3). See the
+fields (LF1 and LF2), opaque release contracts (LF3) and consuming
+existential openings (LF4). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Consuming existential opening
+
+[LF4](schwa-review/ROADMAP.md#lf4-consuming-existential-opening) lets a
+callback take ownership of a hidden receiver. In the
+[jobs example](examples/jobs.schwa) both jobs carry a linear ticket.
+Only the completed job carries a count. A caller sees the contract of
+`finish`, including its effect bound. The concrete implementation knows
+how to acknowledge the ticket and how much memory to return.
+
+```scheme
+(layout job (exists J)
+  [finish (fn [p (@own J)] (effects read write release))])
+
+(func (finish! [j (@own job)]) (effects read write release)
+  (unpack-owned (p j) (call (job.finish p) p)))
+```
+
+The existing `unpack` borrows. A consuming opening moves a named
+owner to a fresh receiver. The checker compares the binding after
+macro expansion. It permits transfer only to a consuming slot of that
+opening. Existing loan, path and effect checks protect the receiver
+even while later arguments are computed. A saved slot holds an index
+and carries no extra loan. A consuming slot blocks structural release
+through the same layout fact as a linear field. This extends through
+parents. The [tool](schwa-manual/tools.md) reports `consumesReceiver`
+on the slot and `structuralRelease` on the package.
+
+We wrote the [WAT target](tests/reference-jobs.wat) first. Both
+compilers reproduce all 685 bytes, including the private heap, two
+table entries and three exports. The 8-byte and 12-byte jobs store
+the callback index at offset zero. The entire dispatcher is 12 bytes.
+It loads one index and passes the original address to one indirect
+call. There is no extra pointer, allocation, tag, size word or thunk.
+
+**Linking.** The first build was also 685 bytes. Four bytes differed
+because the linker visited the last export first, reversing the two
+callback indices. Reversing the entire traversal changed static data
+placement and grew the 708-byte LF2 target to 714 bytes. Both compilers
+now expand checked entry points once in `expose` order before following
+their dependencies in the existing order. This preserves both targets.
+Other checked modules can see different private table indices and
+addresses. Ordinary modules keep their old order. Arbitrary table
+permutations independent of first use remain an open question.
+
+The [jobs test](tests/jobs.mjs) verifies a running receipt and complete
+heap recovery after each of 24,000 calls. It also exercises 36,000 mixed
+loans and transfers, 12,000 nested cleanups including early returns and
+throws, saved callbacks, alternate consumers and 37 refusals. Both
+[session engines](tests/existential-session.mjs) recheck changes in
+receiver permissions, offsets, callback effects and structural release
+of an enclosing owner. Rejected edits leave the old program runnable.
+
+### Cost against LF3
+
+Baseline `bf3702a`. Schwa compiler sources grew by 59 lines and 3,081
+bytes. Chez and successive self-builds agree byte for byte. The core
+is 41,758 bytes above M0 (+12.10%) and 1,906 below E2.
+
+| Metric | LF3 | LF4 | Change |
+|---|---:|---:|---:|
+| Core bytes | 386,431 | 386,938 | +507 (+0.131%) |
+| REPL bytes | 336,578 | 337,015 | +437 (+0.130%) |
+| Tool backend bytes | 398,672 | 399,273 | +601 (+0.151%) |
+| Core static bytes | 144,336 | 144,416 | +80 |
+| REPL static bytes | 132,768 | 132,848 | +80 |
+| Tool static bytes | 144,848 | 144,944 | +96 |
+| Self-build requests | 1,249,171 | 1,250,488 | +1,317 |
+| Requested bytes | 39,495,970 | 39,535,962 | +39,992 |
+| Rounded bytes | 39,918,704 | 39,959,120 | +40,416 |
+| Peak arena bytes | 41,015,192 | 41,018,000 | +2,808 |
+
+For frozen LF3 inputs all seven modules are byte-identical and all
+[arena peaks](tools/compiler-arena.mjs) unchanged. The last three
+columns give changes in allocation counts and bytes.
+
+| Input | Output bytes | Requests | Requested | Rounded |
+|---|---:|---:|---:|---:|
+| Compiler | 386,431 | +2 | +81 | +80 |
+| Tailwind | 63,550 | −9 | −243 | −264 |
+| Tiny | 71 | +1 | +17 | +16 |
+| Linear fields | 708 | −1 | −35 | −40 |
+| Streams | 864 | +1 | +17 | +16 |
+| Predicate | 568 | +1 | +17 | +16 |
+| Delivery | 596 | +3 | +69 | +72 |
+
+The repeated-layout [series](schwa-review/check-mission.mjs) remains
+517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes.
+
+### LF4 compilation time
+
+Node 26.14.0 on two pinned CPUs of a shared Threadripper PRO 9965WX.
+[Fresh processes](tools/compiler-growth.mjs) ran 61 alternating pairs
+after three warmups. The last column gives median change within pairs.
+
+| Input | CPU | Median ms, LF3 → LF4 | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| Self | 7 | 134.89 → 135.16 | +0.21% | 138.75 → 137.42 | −0.01% |
+| Self | 15 | 135.90 → 136.27 | +0.27% | 138.49 → 137.97 | +0.28% |
+| Tailwind | 7 | 58.48 → 58.54 | +0.09% | 59.34 → 59.98 | +0.35% |
+| Tailwind | 15 | 59.26 → 59.11 | −0.25% | 61.12 → 60.85 | −0.58% |
+| Tiny | 7 | 20.64 → 20.42 | −1.07% | 21.88 → 21.72 | −0.37% |
+| Tiny | 15 | 20.73 → 20.67 | −0.33% | 21.72 → 22.04 | −0.61% |
+
+[Fixed input](schwa-review/cleanup-cost.mjs) timed compiler entry on
+frozen LF3 compiler sources with cached Wasm modules and fresh instances.
+We measured both module construction orders, each with 101 alternating
+pairs after five warmups.
+
+| Built first | CPU | Median ms, LF3 → LF4 | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| LF3 | 7 | 46.538 → 46.233 | −0.65% | 50.719 → 51.145 | −0.21% |
+| LF3 | 15 | 47.508 → 47.773 | +0.56% | 51.787 → 52.399 | +0.70% |
+| LF4 | 7 | 46.921 → 46.933 | +0.03% | 51.254 → 50.955 | +0.16% |
+| LF4 | 15 | 47.689 → 47.800 | +0.23% | 52.225 → 51.579 | −0.37% |
+
+Self-build medians stayed within 1.5%. Fixed-input medians stayed
+within 1% in both orders. The sign varied by CPU and order.
 
 ## Opaque release contracts
 
@@ -1134,8 +1253,10 @@ required and optional owned fields.
   the generated tree to the inline budget, including unused code.
 - Allow only complete, earlier child types. Reject recursive edits,
   hidden owners in concrete tails and raw storage of composites.
-  E3B will share destruction code and handle recursive layouts and
-  optional allocation-source metadata. E3C will add `on-destroy`.
+  E3B later shared destruction code and made allocation-source
+  metadata optional. [LF4](#consuming-existential-opening) allows
+  hidden obligations and retires the proposed `on-destroy` hook.
+  Recursive layouts remain separate.
 
 ### Generated code and verification
 

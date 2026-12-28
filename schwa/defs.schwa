@@ -103,7 +103,7 @@
    konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
-   package package-base slot-kind owned-field
+   package package-base consuming-tail? slot-kind owned-field
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
    asidedef aside-new memdef memory-new
@@ -1867,7 +1867,7 @@
   [sum (@? sum-def)]                    ; a family's sum
   [package (@? package)]                ; only on a prefix with a witness
   [children (@? owned-field)]           ; linear fields, last to first
-  [obligation i32]                      ; contained linear handle field atom
+  [obligation i32]                      ; linear field or consuming slot atom
   [depth i32] [weight i32]              ; height and capped release cost
   [helper i32])                         ; private release function atom
 
@@ -1875,6 +1875,11 @@
   (when-some (b (layout-def.base l))
     (when (layout-def.package b) (return b)))
   none)
+
+;; Only a consuming operation can settle a concrete owner's hidden fields.
+(func (consuming-tail? [l (@ layout-def)]) -> i32
+  (when-some (b (package-base l)) (return (layout-def.obligation b)))
+  0)
 
 ;; Intern a single place without first requesting a raw place type.
 (func (record-place [l (@ layout-def)] [how i32]) -> i32

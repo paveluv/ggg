@@ -286,7 +286,7 @@ add('free!', [['owner', 'consume']],
   'binding releases only its own allocation.',
   '(begin (free! (new-owned point [x 2])) 42)', 42, {
     ...owners, mutations: 'Return storage to the private heap.',
-    constraints: 'A record containing a linear handle at any depth ' +
+    constraints: 'A linear handle or consuming package at any depth ' +
       'requires explicit disposal.',
     invalidation: 'The owner or storage binding is spent.',
   });
@@ -340,6 +340,22 @@ add('unpack', [binding, body],
   '(with-owned ([b (box-42)]) (unpack (p b) (box.bytes p)))', 16, {
     ...packages, signature: '(unpack (receiver package) body ...)',
     invalidation: 'The receiver and its slots expire together.',
+  });
+add('unpack-owned', [binding, body],
+  'Move the package into a fresh receiver and consume it through a slot.',
+  `(let ([t (wrap ticket 42)]
+      [j (pack job (new-owned item [finish (function job.finish settle)]
+                                   [auth t]))])
+  (unpack-owned (p j) (call (job.finish p) p)))`, 42, {
+    ...packages, signature: '(unpack-owned (receiver package) body ...)',
+    exampleContext: `(handle ticket i32 (linear))
+(layout job (exists J)
+  [finish (fn [p (@own J)] -> i32 (effects read write release))])
+(layout item (sub job) [auth ticket])
+(func (settle [p (@own item)]) -> i32
+  (split-owned (m p) ([auth t]) (free! m) (unwrap ticket t)))`,
+    constraints: 'Use a named owner. Call one matching @own slot exactly once.',
+    invalidation: 'The package is spent. Its receiver and slots cannot escape.',
   });
 add('call', ['slot', 'arguments ...'],
   'Read the slot first, then evaluate arguments from left to right.',
