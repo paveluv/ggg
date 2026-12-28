@@ -1,15 +1,16 @@
 # Schwa development handoff
 
-Continue on **`schwa/checked` in `~/git/ggg-schwa`**. Keep the separate
-`~/git/ggg` checkout untouched. The branch includes main through
-`fa5c287`. Use `0327ad0` as the [baseline](#baseline-for-the-next-change).
+Work in **`~/git/ggg-schwa`**. Keep the separate `~/git/ggg` checkout
+untouched. The cost review is on `schwa/cost-review`. Once it lands,
+continue on `schwa/checked`. The branch includes main through `fa5c287`.
+Use `a44a578` as the [baseline](#baseline-for-the-next-change).
 **Next work is exact function table layout.** No compiler change for
 that item has started.
 
 ## Restore on the other computer
 
-Check that the transferred branch includes `0327ad0` before continuing
-this line of work. Run `git merge-base --is-ancestor 0327ad0 HEAD` in
+Check that the transferred branch includes `a44a578` before continuing
+this line of work. Run `git merge-base --is-ancestor a44a578 HEAD` in
 the checkout. The archive made before the rebase contains the previous
 branch at `5606ccf`. Use the following steps only to restore that
 historical snapshot.
@@ -79,7 +80,7 @@ root. Run `./build repl` and `./build tool` again after compiler edits.
 
 Read [MISSION.md](MISSION.md) first, then the
 [active roadmap](schwa-review/ROADMAP.md#next-composition-tests) and the
-[latest results](SCHWA-CHANGES.md#hiding-a-borrowed-implementation).
+[latest results](SCHWA-CHANGES.md#compiler-cost-after-the-rebase).
 The [manual](schwa-manual/language.md) covers current behavior.
 [M6E](schwa-review/M6E.md) gives design history. The original review's
 `DESIGN.md` and `REPORT.md` live outside this checkout. The roadmap
@@ -140,7 +141,7 @@ Keep these gaps open until they are actually solved.
 > exact function table layout. Freeze the independent WAT targets before
 > changing either compiler. Preserve the old jobs target, nullable values,
 > session behavior and safety checks. Measure compiler size, compilation
-> time and arena use against 0327ad0. Update the tests, manual, roadmap
+> time and arena use against a44a578. Update the tests, manual, roadmap
 > and SCHWA-CHANGES.md. Commit locally. Leave ~/git/ggg untouched.
 
 Start with [jobs](examples/jobs.schwa), its
@@ -169,17 +170,18 @@ target. Decide whether syntax is needed only after comparing references.
 
 ## Baseline for the next change
 
-| Metric at 0327ad0 | Bytes |
+| Metric at a44a578 | Bytes |
 |---|---:|
-| Compiler | 401,487 |
-| REPL | 350,659 |
-| Tool backend | 413,556 |
-| Self-build peak arena | 42,727,016 |
+| Compiler | 399,944 |
+| REPL | 349,376 |
+| Tool backend | 412,092 |
+| Self-build peak arena | 41,415,848 |
 
-The [dependency and import changes](SCHWA-CHANGES.md#space-and-work)
-recovered about half of the rebase slowdown. Keep measuring input
-growth separately from the cost of compiling fixed sources. The
-compiler and inspector use `(ggg program-base)` for string arguments.
+After the [cost review](SCHWA-CHANGES.md#compiler-cost-after-the-rebase)
+fresh self-builds remained roughly 2.2% slower than before the rebase
+on pinned CPUs. With cached modules they were slightly faster. Keep
+measuring input growth separately from the cost of compiling fixed
+sources. The compiler and inspector use `(ggg program-base)` for strings.
 Clients that need numeric options can still import `(ggg program)`.
 
 Make a separate baseline once. Set `base` again in later shells.
@@ -189,7 +191,7 @@ The detached checkout needs only the local history.
 cd "$HOME/git/ggg-schwa"
 base=$(mktemp -d)
 git clone --quiet --no-local --no-checkout . "$base"
-git -C "$base" checkout --quiet --detach 0327ad0
+git -C "$base" checkout --quiet --detach a44a578
 (cd "$base" && ./build repl && ./build tool)
 printf 'Baseline directory %s\n' "$base"
 ```
@@ -210,9 +212,7 @@ node schwa-review/check-mission.mjs
 
 Report paired medians, p95, both module construction orders and
 variability. Review increases above 1.5% for self-build and 1% for
-fixed input. Three of eight previous fixed-input comparisons crossed
-1%, with no repeat on the same CPU and order. Re-establish timings on
-the new machine. Track cumulative growth from M0 (345,180 bytes) and
-the 5,000-byte growth reference from E2 (388,844 bytes). Keep the
-repeated-layout series and all safety checks. Record findings in
-[SCHWA-CHANGES.md](SCHWA-CHANGES.md).
+fixed input. Re-establish timings on the new machine. Track cumulative
+growth from M0 (345,180 bytes) and the 5,000-byte growth reference from
+E2 (388,844 bytes). Keep the repeated-layout series and all safety
+checks. Record findings in [SCHWA-CHANGES.md](SCHWA-CHANGES.md).

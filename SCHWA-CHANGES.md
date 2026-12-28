@@ -19,6 +19,128 @@ across libraries, followed by borrowed existential records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## Compiler cost after the rebase
+
+The four changes through `a44a578` recover about two thirds of the
+remaining slowdown. A fresh self-build takes about 3 ms longer than
+before the rebase on either pinned CPU. With the Wasm modules already
+compiled, the candidate builds itself slightly faster than `5606ccf`.
+Both compilers still check unused bodies. No language rules, diagnostics,
+proofs, limits or reference modules changed.
+
+### Separating the workload from the compiler
+
+| Measure | Pre-rebase 5606ccf | Start a26bb58 | End a44a578 |
+|---|---:|---:|---:|
+| Compiler bytes | 387,301 | 401,487 | 399,944 |
+| Source files | 39 | 40 | 40 |
+| Source bytes | 1,725,768 | 1,789,058 | 1,789,004 |
+| Bodies queued by `check-rest!` | 315 | 336 | 337 |
+
+Swapping the runner, compiler and source independently put the original
+gap in two places. Over 24 fresh rounds per CPU, changing just the Node
+runner cost 0.37–0.65 ms on the old build. Using that runner and the old
+input, switching to `a26bb58` cost 4.07–4.62 ms. Switching that compiler
+to its own input cost 3.47–4.71 ms. These paired medians depend on the
+other two choices and need not add up.
+
+After the changes, the compiler still reads 63,236 more bytes than
+before the rebase, mostly in expansion and library building. With the
+same runner, cached modules, fresh instances and 64 rounds per CPU,
+`a44a578` spent 4.66–5.43% less time in `main` than `5606ccf` on the old
+input and reproduced all 387,301 bytes. Feeding it its own sources
+cost 3.37–4.69% more than feeding it the old sources. The net saving
+on self-builds was 0.90–1.45%. These measurements include file I/O.
+
+### Work removed
+
+| Change | Compiler bytes | Delta |
+|---|---:|---:|
+| 9580731 Read each token with one skip | 401,367 | −120 |
+| 1e0def4 Collect numeric agreement during expansion | 400,582 | −785 |
+| 590d9b6 Share ordering and simplify linking | 400,241 | −341 |
+| a44a578 Reuse encoder buffers and write directly | 399,944 | −297 |
+
+- The reader carries the initial byte into dispatch and scans tokens
+  with a local cursor. A quote still checks depth before skipping again.
+- Expansion records scalar operand types as it goes. The operator
+  groups in `words.schwa` must stay contiguous. The rules for places,
+  mutation and replay of checked expressions are unchanged.
+- Linking and checking unused bodies share a stable binary insertion
+  sort. Ordered entries need one comparison. Others move a run with
+  one overlapping copy after all equal keys. Comparisons are bounded
+  by O(n log n). Bytes moved can still be quadratic.
+- The encoder copies each completed section before reusing its buffer.
+  Function bodies use a separate buffer within the code section.
+  The driver writes the vector after checking the remaining bodies.
+  It preserves the temporary file and rename when `keep` is requested.
+
+| Measure | a26bb58 | a44a578 | Delta |
+|---|---:|---:|---:|
+| Compiler bytes | 401,487 | 399,944 | −1,543 |
+| REPL bytes | 350,659 | 349,376 | −1,283 |
+| Tool bytes | 413,556 | 412,092 | −1,464 |
+| Self-build arena requests | 1,301,529 | 1,288,150 | −13,379 |
+| Peak arena bytes | 42,727,016 | 41,415,848 | −1,311,168 |
+
+On fixed `a26bb58` input the candidate made 9,960 fewer arena requests
+and saved 1,179,680 peak bytes. The difference came from 8,218 fewer
+vector growth requests and 1,742 fewer vector creations. Counts for
+forms, nodes and instructions agreed. Compiler size remains 54,764
+bytes above M0 and 11,100 above E2.
+
+### Fresh self-builds
+
+Node 26.14.0, Chez 10.0.0, Linux x86-64, Threadripper PRO 9965WX.
+Each build started a fresh Node process with its own tree's runner,
+compiler and sources. Six warmups preceded 48 rounds per pinned run,
+cycling through all six orders. The unpinned run used 36 rounds.
+Each output matched its compiler. Times are median / p95 in ms.
+The last two columns are median percentage changes within rounds,
+first from `a26bb58` to `a44a578`, then from `5606ccf` to `a44a578`.
+
+| CPU | 5606ccf | a26bb58 | a44a578 | Change | Gap |
+|---|---:|---:|---:|---:|---:|
+| 19 | 139.60 / 142.73 | 148.52 / 152.19 | 142.64 / 146.53 | −3.94% | +2.24% |
+| 24 | 143.31 / 146.51 | 151.68 / 155.89 | 146.81 / 149.22 | −3.27% | +2.11% |
+| 19 | 136.03 / 139.12 | 144.34 / 147.65 | 139.62 / 142.89 | −3.47% | +2.24% |
+| 24 | 133.76 / 137.70 | 141.65 / 146.70 | 136.68 / 141.07 | −3.83% | +2.25% |
+| Any | 101.38 / 105.34 | 106.60 / 111.93 | 102.86 / 105.83 | −3.50% | +1.40% |
+
+The first two rows measured a 6.12–6.36% gap before these changes.
+The next two repeated the comparison after the other tests finished.
+Pinning also restricts the engine's helper threads. Compare within a
+row. The runs establish a fresh-process gap but do not isolate a
+particular engine phase.
+
+With `tools/compiler-growth.mjs` over 61 pairs on each CPU, self-build
+medians fell 3.46–3.88%, Tailwind fell 0.90–1.45% and the tiny program
+varied from −0.68% to +0.58%. With `schwa-review/import-cost.mjs` on
+fixed `a26bb58` sources, 101 pairs per CPU in both module construction
+orders saved 3.31–5.84% in `main`.
+
+### Scaling and checks
+
+At 8,192 functions, 21 pairs with cached modules took 49.80 → 20.94 ms
+when the linker encountered definitions in reverse order, 20.78 →
+20.38 ms in order and 19.20 → 4.04 ms with all functions unused.
+Every module matched and ran. A generic comparator added 437 bytes
+over binary insertion without a clear gain at this size.
+
+Each commit self-hosted byte for byte. Both compilers produced identical
+modules for 104 programs on each of two fixed source trees. The reader
+agreed on 377 files and ten edge cases. The compiler suite ran in
+sections, including the 46 checked commands and independent WAT tests.
+All 113 decoder and encoder round trips matched. The instrumented
+compiler agreed on 102 programs and 778 diagnostics. Session rollback,
+the high heap, CLI tools and mission probes passed. Platform tests
+outside this scope, including browser and GPU tests, were not run.
+
+Keep the larger input visible in future measurements. A trial that
+trimmed file helpers saved 393,216 peak bytes but only 0.4–0.6 ms
+with cached modules. Defer a file library split until a complete
+implementation shows a repeatable fresh-process gain.
+
 ## Program dependencies and import processing
 
 The starting point was `beeea35`. [Program-base](ggg/program-base.schwa)
