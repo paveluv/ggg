@@ -60,6 +60,9 @@
   array.new_data array.new_elem array.init_data array.init_elem
   memory.size memory.grow memory.fill memory.copy memory.init data.drop
   i8x16.load i16x8.load i32x4.load i64x2.load f32x4.load f64x2.load
+  ;; Keep binary arithmetic through copysign, unary through nearest,
+  ;; comparisons through >=u and bit operations through shr-u together.
+  ;; expand.schwa uses these groups for operand and result typing.
   + - * / /u rem rem-u min max min-u max-u copysign abs
   sqrt floor ceil trunc nearest
   = != < <= > >= <u <=u >u >=u not and or

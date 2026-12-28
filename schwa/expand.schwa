@@ -1297,11 +1297,11 @@
       (form-atom (form-car form))
       0))
 
-;; Whether an operator leaves what its operands are, a number.
+;; Numeric operator groups are contiguous in words.schwa. Unary
+;; arithmetic preserves the type too. Comparisons only share operands.
 (func (arithmetic? [word i32]) -> i32
-  (one-of word w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min w-max w-min-u
-          w-max-u w-copysign w-bit-and w-bit-or w-bit-xor w-shl w-shr
-          w-shr-u w-abs w-sqrt w-floor w-ceil w-trunc w-nearest))
+  (or (and (>= word w-+) (<= word w-nearest))
+      (and (>= word w-bit-and) (<= word w-shr-u))))
 
 ;; The type that an operator's operands are wanted as, where the operator
 ;; is wanted as `want`: that one, if it is an f64, which no number
@@ -1431,33 +1431,25 @@
 ;; out that stands before the one that says the type is taken again as
 ;; that type. Not where an operand sets a variable, which it might read.
 (func (agree! [who (@ str)] [nodes (@ (@ node))] [forms (@? form)]
-              [count i32] [vars (@? binding)] [since i32])
-  (let ([wide 0]
-        [first 0])
-    (for (i 0 count)
-      (let ([t (node.type (word nodes i))])
-        (when (at-type? t) (return))
-        (when (= first 0)
-          (when (one-of t t-i32 t-i64 t-f32 t-f64) (set! first t)))
-        (when (and (= wide 0) (one-of t t-i64 t-f64)) (set! wide t))))
-    (unless wide (return))
-    (for (i 0 count)
-      (let ([form (form-car forms)]
-            [t (node.type (word nodes i))])
-        (when (and (narrower? t wide) (not (str? (word nodes i))))
-          (cond
-            ;; Never replay the checked program's proof or effect tracking.
-            [(and (= since set-clock) (not (lib.checked (sure (base-lib))))
-                  (bare? form vars 0))
-             (set! (word nodes i) (ex form vars wide))]
-            [else
-             (when-some (b (unsaid-var form vars))
-               (oops (string-of (str who) ": " (str (type-name first))
-                                " and "
-                                (str (type-name (if (= first t) wide t)))
-                                " don't mix"
-                                (str (unsaid-text b t wide)))))])))
-      (set! forms (form-cdr forms)))))
+              [count i32] [vars (@? binding)] [since i32]
+              [first i32] [wide i32])
+  (for (i 0 count)
+    (let ([form (form-car forms)]
+          [t (node.type (word nodes i))])
+      (when (narrower? t wide)
+        (cond
+          ;; Never replay the checked program's proof or effect tracking.
+          [(and (= since set-clock) (not (lib.checked (sure (base-lib))))
+                (bare? form vars 0))
+           (set! (word nodes i) (ex form vars wide))]
+          [else
+           (when-some (b (unsaid-var form vars))
+             (oops (string-of (str who) ": " (str (type-name first))
+                              " and "
+                              (str (type-name (if (= first t) wide t)))
+                              " don't mix"
+                              (str (unsaid-text b t wide)))))])))
+    (set! forms (form-cdr forms))))
 
 ;; What is said after "x is not defined" of a call's head: of a name
 ;; that is one of schwa's own with -s after it, the two that schwa has.
@@ -2917,26 +2909,34 @@
         [nodes ((@ (@ node)) (mem-alloc c-who (max 4 (shl count 2))))]
         [who (atom-str (sure c-atoms) op-word)]
         [since set-clock]
-        [alike (one-of op-word w-+ w-- w-* w-/ w-/u w-rem w-rem-u w-min
-                       w-max w-min-u w-max-u w-= w-!= w-< w-<= w-> w->=
-                       w-<u w-<=u w->u w->=u w-bit-and w-bit-or w-bit-xor
-                       w-shl w-shr w-shr-u w-copysign)]
+        [alike (or (and (>= op-word w-+) (<= op-word w-copysign))
+                   (and (>= op-word w-=) (<= op-word w->=u))
+                   (and (>= op-word w-bit-and) (<= op-word w-shr-u)))]
         [hint (operand-hint op-word want)]
-        [forms operands]
+        [first 0] [wide 0] [places 0]
         [strings 0]                     ; operands that are strings
                                         ; written out
         [checked (and tee-operands (= operands tee-operands))]) ; ex-check
     (when (and count (one-of op-word w-and w-or))
       (return (ex-logic op-word operands vars nodes count who)))
     (for (i 0 count)
-      (let ([n (ex (form-car operands) vars hint)])
+      (let ([n (ex (form-car operands) vars hint)]
+            [t (node.type n)])
         (set! (word nodes i) n)
-        (when (str? n) (set! strings (+ strings 1)))
-        (when (and alike (= hint 0) (not (lit? n)) (not (str? n))
-                   (one-of (node.type n) t-i32 t-i64 t-f32 t-f64))
-          (set! hint (node.type n))))
+        (when (= t t-str) (inc! strings))
+        ;; Collect the agreement context as we expand each operand.
+        ;; The four Wasm scalars exclude literals and string nodes.
+        (when alike
+          (cond
+            [(and (>= t t-f64) (<= t t-i32))
+             (unless first (set! first t))
+             (when (and (not wide) (one-of t t-i64 t-f64))
+               (set! wide t))
+             (unless hint (set! hint t))]
+            [(at-type? t) (set! places 1)])))
       (set! operands (form-cdr operands)))
-    (when alike (agree! who nodes forms count vars since))
+    (when (and wide (not places))
+      (agree! who nodes (form-cdr source) count vars since first wide))
     (when strings
       ;; a string that is written out is its address, and two that
       ;; hold the same are not the same string, unless both are known
@@ -4431,9 +4431,6 @@
       (set! forms (form-cdr forms)))
     (make-seq first last (ex (form-car forms) vars hint) hint)))
 
-(func (def-kind-of [d (@? def)]) -> i32
-  (if-some (d d) (def.kind d) -1))
-
 ;; What is said after a form that is no type, of one that is written as
 ;; something else: several results, and a signature's name.
 (func (type-hint [form (@? form)]) -> (@ str)
@@ -4450,7 +4447,7 @@
      ""]
     [(and (headed? form w-function) (= (form-length form) 2)
           (form-id? (form-car (form-cdr form)))
-          (= (def-kind-of (lookup (form-car (form-cdr form)))) def-sig))
+          (is? sig (lookup (form-car (form-cdr form)))))
      (string-of ": " (str (name-of (form-car (form-cdr form))))
                 " by itself is the type")]
     [else ""]))
@@ -9736,8 +9733,8 @@
                                (or (= word w-function)
                                    (and (= word w-wrap) (not d))))
                           (and (>= word w-+) (<= word w-shr-u))
-                          (one-of word w-i32 w-i64 w-f32 w-f64 w-i64-u w-f32-u
-                                  w-size-of w-offset-of w-type-is?
+                          (and (>= word w-i32) (<= word w-i64-u))
+                          (one-of word w-size-of w-offset-of w-type-is?
                                   w-for-step w-built-for?
                                   w-shared-memory? w-interruptible? w-shading?
                                   w-static-if w-static-case))))
