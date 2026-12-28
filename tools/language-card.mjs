@@ -1,5 +1,5 @@
 // Shared by describe and the executable language card. Examples are
-// bodies of () -> i32 functions. Targets name tested builds. Effects
+// bodies of () -> i32 functions or tests. Targets name tested builds. Effects
 // describe the form itself, in addition to those of its operands.
 const forms = new Map(), checkedForms = new Map();
 export const descriptions = () => [...forms.values(), ...checkedForms.values()];
@@ -639,12 +639,14 @@ add('static-assert', [key, ['message', 'syntax']],
   '(begin (static-assert 1 "ok") 3)', 3, {
     failure: 'A false assertion in reachable code stops the build.',
   });
+const inTest = {
+  constraints: 'Only in (test name form ...). A passing test returns 0.',
+};
 add('check', [test], 'Test once and return a diagnostic on failure.',
-  '(begin (check 1) 0)', 0, { constraints: 'For test bodies.' });
+  '(check 1)', 0, inTest);
 add('check-near', ['x', 'y', 'epsilon'],
   'Check that the absolute difference is smaller than epsilon.',
-  '(begin (check-near 1.0 1.01 0.1) 0)', 0,
-  { constraints: 'For test bodies.' });
+  '(check-near 1.0 1.01 0.1)', 0, inTest);
 for (const name of ['call', 'inline', 'return_call']) {
   const operation = { call: 'Make an out-of-line call.',
     inline: 'Expand the body at the call site.',

@@ -14,7 +14,7 @@ No collector. Three kinds, cheapest first:
 - **A frame's**: `(frame-alloc n)`: a bump of a pointer, all taken back
   when the next frame begins (`string-of` uses it). A program of the
   command line has one frame for all it does: what it builds there in
-  a loop it takes back, `(with-frame body ...)`, which has no value, or
+  a loop it takes back with `(with-frame (r) body ...)` or
   `(let ([mark (frame-mark)]) ... (frame-back! mark))`, keeping what
   lasts elsewhere: `(str-make who (str-span s))` is a copy of a string,
   in memory from `who`, freed by `(heap-free (i32 s) (str-room (str-len

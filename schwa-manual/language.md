@@ -124,7 +124,9 @@ apply. For example, change the client above to use
 `(import (prefix (only (examples lib words) total) words:))` and call
 `(words:total (slice-prefix words n))`. The permission and effect
 checks follow the original declaration through aliases. The same name
-in a different library denotes a separate declaration.
+in a different library denotes a separate declaration. Checked files
+reject conflicting definitions and imports even when a library is
+imported whole. Use a prefix or import only the names you need.
 
 - Use numeric scalar parameters or [borrowed slices](#borrowing-slices).
   A shared `(slice i32)` permits reads. A `(mut (slice i32))` borrows
@@ -1347,8 +1349,8 @@ perform the checked lookup before entering the assertion.
 
 - A name is its library's own unless exported. A library may export
   what it imports.
-- A name means one thing in all of a file. What the file defines goes
-  before what a library that it imports whole gives, and so does what
+- A name means one thing in all of a file. In ordinary files, a local
+  definition takes precedence over a whole import, and so does what
   an `(only ...)` names: a library's new name breaks no file that has it
   already. A layout of the file's goes before a library's with all its
   fields. A name that two libraries both give, imported whole, is
@@ -1595,8 +1597,10 @@ typed functions for access across library boundaries.
   constants come first. (A field that is a place may name a later
   layout.) If one stands too low, the mistake says where: `meters is not
   a type: it is defined further down, on line 12`.
-- **A table of records.** `(data tracks track ("one" 1.5 12) ("two" 2.5
-  7))` is `data` of a layout: a list for each record, with what each of
+- **Positional records in ordinary modules.** Checked modules require
+  [named rows](#static-rows-and-field-offsets). An ordinary module can
+  also use `(data tracks track ("one" 1.5 12) ("two" 2.5 7))`. This
+  gives a layout a list for each record, with what each of
   its fields holds, in the layout's order. `tracks` is an `(@ track)`,
   and `(track.bars (+ tracks 1))` is 7. Each value is of its field's type
   or refused, and a list with too few or too many is too. A field that is
@@ -1676,8 +1680,10 @@ not. There are no implicit conversions between variables: `(f32 n)`,
   Without a context, `(if sun 1 (f64 2))` and `(if (not sun) (f64 2) 1)`
   both give an `f64`. A literal must fit its peer. Two concrete numeric
   types must agree. A branch that always jumps contributes no type.
-- A choice of just literals defaults at that choice. When nesting
-  choices, give the whole expression a type if needed, as in
+- A choice of numeric literals can take its type from a later operand,
+  as in `(* (if soft 0.5 1.0) x64)` for an `f64` variable `x64`. The
+  test runs once. When nesting choices, give the whole expression a
+  type if needed, as in
   `(let ([x f64 (if sun (f64 1) (if area 2 4))]) x)`. The first arm
   cannot set the type of a choice inside the second.
 - Numbers alone are worked out exactly: `(/ 7 2)` is 3.5, and no whole

@@ -17,6 +17,10 @@ function examples() {
 (expose "offset" offset)` + get('(point.y corners)');
   const checked = build(input);
   const raw = build(input, undefined, '');
+  // Ordinary positional rows and named rows describe the same bytes.
+  const positional = point + '(data corners point (0 0) (20 10))';
+  assert.deepEqual(build(positional + input.slice(corners.length),
+                         undefined, ''), raw);
   assert.deepEqual(bodies(checked), bodies(raw));
   const e = instantiate(checked);
   assert.equal(e.offset(), 4);
@@ -104,13 +108,14 @@ function errors() {
     ['(row [x 1])', 'missing field y'],
     ['(row [x 1] [x 2])', 'duplicate field x'],
     ['(row [z 3])', 'unknown field z'],
-    ['42', 'expected row'], ['(row [x])', 'expected .field value.'],
+    ['(row [x])', 'expected .field value.'],
     ['(row [x (run)] [y 1])', 'invalid field x'],
     ['(row [y 1] [x ((@ i32) 16)])', 'invalid field x'],
   ]) {
     reject(point + '(func (run) -> i32 3)\n(data t point ' + item + ')',
            new RegExp('S5001: point: ' + why), '');
   }
+  reject(point + '(data t point 42)', /S5001: point: expected row/);
   const ptr = '(layout link [p (@ i32)])\n';
   for (const body of [
     '(buffer a (@ i32) 1)', '(buffer a link 1)',

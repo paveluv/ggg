@@ -50,15 +50,16 @@ function must(what, { status, said }, wanted, to) {
 }
 
 write('programs/song.schwa', `(module (programs song)
-  (import (ggg base) (ggg host) (ggg args) (ggg program)))
+  (import (ggg base) (ggg say) (ggg args) (ggg program)))
 (var plays i32 0)
 (func (twice [x f64]) -> f64
   (inc! plays)
   (* x 2.0))
 (impl (main) -> i32
-  (host-log (string-of (int (i32 (twice (arg-f64 "speed" 1.5)))) " "
-                       (int (arg-i32 "bars" 7))))
-  0)
+  (let ([mark (frame-mark)])
+    (say (int (i32 (twice (arg-f64 "speed" 1.5)))) " "
+         (int (arg-i32 "bars" 7)))
+    (!= mark (frame-mark))))
 `);
 write('tests/song.schwa', `(module (tests song)
   (import (ggg base) (internals (programs song))))

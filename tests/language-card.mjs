@@ -35,7 +35,12 @@ assert.ok(numeric.length >= 300);
 
 // Run the exact examples used by describe. Isolate their state in
 // separate instances so that writes cannot affect a later example.
-function sample({ example }, i) {
+function inTest({ name }) {
+  return name === 'check' || name === 'check-near';
+}
+function sample(row, i) {
+  const { example } = row;
+  if (inTest(row)) return `(test f${i} ${example})`;
   return `(func (sample-${i}) -> i32 ${example})\n(expose "f${i}" sample-${i})`;
 }
 const groups = Map.groupBy([...records, ...numeric], r =>
@@ -56,7 +61,8 @@ for (const rows of groups.values()) {
     const compiled = new WebAssembly.Module(readFileSync(output));
     rows.forEach((r, i) => {
       assert.ok((mode + r.example).includes('(' + r.name), r.name);
-      const value = new WebAssembly.Instance(compiled).exports['f' + i]();
+      const name = (inTest(r) ? 'test:f' : 'f') + i;
+      const value = new WebAssembly.Instance(compiled).exports[name]();
       assert.equal(value, r.expected, r.example);
     });
   } finally {
