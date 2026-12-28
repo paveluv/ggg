@@ -2,14 +2,14 @@
 
 Continue on **`schwa/checked` in `~/git/ggg-schwa`**. Keep the separate
 `~/git/ggg` checkout untouched. The branch includes main through
-`fa5c287`. Use `ccb3e4c` as the [baseline](#baseline-for-the-next-change).
+`fa5c287`. Use `0327ad0` as the [baseline](#baseline-for-the-next-change).
 **Next work is exact function table layout.** No compiler change for
 that item has started.
 
 ## Restore on the other computer
 
-Check that the transferred branch includes `ccb3e4c` before continuing
-this line of work. Run `git merge-base --is-ancestor ccb3e4c HEAD` in
+Check that the transferred branch includes `0327ad0` before continuing
+this line of work. Run `git merge-base --is-ancestor 0327ad0 HEAD` in
 the checkout. The archive made before the rebase contains the previous
 branch at `5606ccf`. Use the following steps only to restore that
 historical snapshot.
@@ -140,7 +140,7 @@ Keep these gaps open until they are actually solved.
 > exact function table layout. Freeze the independent WAT targets before
 > changing either compiler. Preserve the old jobs target, nullable values,
 > session behavior and safety checks. Measure compiler size, compilation
-> time and arena use against ccb3e4c. Update the tests, manual, roadmap
+> time and arena use against 0327ad0. Update the tests, manual, roadmap
 > and SCHWA-CHANGES.md. Commit locally. Leave ~/git/ggg untouched.
 
 Start with [jobs](examples/jobs.schwa), its
@@ -169,16 +169,18 @@ target. Decide whether syntax is needed only after comparing references.
 
 ## Baseline for the next change
 
-| Metric at ccb3e4c | Bytes |
+| Metric at 0327ad0 | Bytes |
 |---|---:|
-| Compiler | 401,542 |
-| REPL | 350,786 |
-| Tool backend | 413,655 |
-| Self-build peak arena | 45,271,104 |
+| Compiler | 401,487 |
+| REPL | 350,659 |
+| Tool backend | 413,556 |
+| Self-build peak arena | 42,727,016 |
 
-The [rebase measurements](SCHWA-CHANGES.md#rebase-onto-fa5c287) crossed
-both time thresholds. Separate the cost of the larger input from the
-cost of the compiler on unchanged input when investigating.
+The [dependency and import changes](SCHWA-CHANGES.md#space-and-work)
+recovered about half of the rebase slowdown. Keep measuring input
+growth separately from the cost of compiling fixed sources. The
+compiler and inspector use `(ggg program-base)` for string arguments.
+Clients that need numeric options can still import `(ggg program)`.
 
 Make a separate baseline once. Set `base` again in later shells.
 The detached checkout needs only the local history.
@@ -187,7 +189,7 @@ The detached checkout needs only the local history.
 cd "$HOME/git/ggg-schwa"
 base=$(mktemp -d)
 git clone --quiet --no-local --no-checkout . "$base"
-git -C "$base" checkout --quiet --detach ccb3e4c
+git -C "$base" checkout --quiet --detach 0327ad0
 (cd "$base" && ./build repl && ./build tool)
 printf 'Baseline directory %s\n' "$base"
 ```
@@ -198,6 +200,8 @@ runs to a quiet CPU and repeat on a second one.
 
 ```sh
 node tools/compiler-growth.mjs "$base" 61
+node schwa-review/import-cost.mjs "$base" 101
+node schwa-review/import-cost.mjs "$base" 101 --new-first
 node schwa-review/cleanup-cost.mjs "$base" 201
 node schwa-review/cleanup-cost.mjs "$base" 201 --new-first
 node tools/compiler-arena.mjs

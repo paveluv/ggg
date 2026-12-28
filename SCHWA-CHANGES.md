@@ -19,6 +19,141 @@ across libraries, followed by borrowed existential records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## Program dependencies and import processing
+
+The starting point was `beeea35`. [Program-base](ggg/program-base.schwa)
+supplies the entry hook, argument strings and build identity. The compiler and
+inspection tool use it directly. [Program](ggg/program.schwa) re-exports
+the same bindings and adds the numeric options. This keeps decimal and
+math out of the compiler's input graph without suppressing checks in
+unreachable code. The split alone reproduced the compiler, REPL, tool
+and all 15 direct command-line fixtures byte for byte.
+
+The [Schwa loader](schwa/build.schwa) selects each binding once and
+stages its final name and export slot. It checks for the alphabetically
+first conflict before publishing names. When no selected name was
+already bound, publication skips a second lookup. The scope, explicit
+choices and ambiguities still belong to each library. Session loans,
+reloads and rollback use those same tables.
+
+Both loaders index the names in `only` and `except`. Unchecked layouts
+include their fields. Checked layouts import only the nominal identity.
+Two disjoint selections from the same checked library used to fail with
+`S4000` in Schwa when the first included an opaque layout. Selection
+now precedes lookup and compares binding identity. A field access still
+has to pass the private layout check.
+
+### Space and work
+
+| Measure | Before | Split e5af67c | Final 0327ad0 |
+|---|---:|---:|---:|
+| Compiler bytes | 401,542 | 401,542 | 401,487 |
+| REPL bytes | 350,786 | 350,786 | 350,659 |
+| Tool bytes | 413,655 | 413,655 | 413,556 |
+| Files opened | 43 | 40 | 40 |
+| Source bytes read | 1,888,367 | 1,788,797 | 1,789,058 |
+| Bodies queued by `check-rest!` | 458 | 337 | 336 |
+| Arena requests | 1,370,433 | 1,309,390 | 1,301,529 |
+| Peak arena bytes | 45,271,104 | 43,219,000 | 42,727,016 |
+
+On fixed `beeea35` input the new compiler reproduced the 401,542 bytes
+and saved 7,918 arena requests and 524,288 peak bytes. The final
+compiler remains 56,307 bytes above M0 and 12,643 above E2.
+
+On fixed split input, temporary counters around `import-table!` recorded
+288 tables and 33,699 selected names in both builds. Calls to
+`binding-ref` fell from 67,398 to 33,699 and calls to `map-find` fell
+from 347,992 to 180,462. Timings below use uninstrumented compilers.
+
+Scratch space holds only atom numbers and slot indices. A recursive
+load finishes before the parent acquires the filter. Each filtered
+import clears the map, including after a failed import. With 32 clients
+selecting 512 of 1,024 exports, allocating a fresh index per client
+increased peak bytes from 2,555,904 to 2,752,512. Reusing it brought
+the peak to 2,228,224. Clearing costs one walk of the retained capacity.
+
+### Compilation time after the split
+
+Node 26.14.0 and Chez 10.0.0 on a Threadripper PRO 9965WX. Fresh
+processes compile each tree's own sources. A four-way run
+used 40 rounds per CPU after four warmups, rotating the orders
+0132, 1203, 2310 and 3021. Each output matched its own compiler.
+The cells give median and p95 in milliseconds.
+
+| CPU | 5606ccf | beeea35 | Split | Final |
+|---|---:|---:|---:|---:|
+| 18 | 144.11 / 148.24 | 160.55 / 166.21 | 154.09 / 158.78 | 152.75 / 157.94 |
+| 22 | 144.52 / 147.96 | 160.94 / 164.70 | 155.10 / 158.22 | 153.23 / 155.86 |
+
+Within rounds, the split saved a median 6.21–6.35 ms. The subsequent
+changes saved another 1.49–1.52 ms. The total saving was 4.75–4.80%.
+The final build still took 6.07% longer than the pre-rebase branch
+on both CPUs.
+
+[Fresh-process comparisons](tools/compiler-growth.mjs) used 61 pairs
+per CPU, alternating execution after three warmups. Times include
+loading Node, building the module and writing the output.
+
+| Input | CPU | Before | Final |
+|---|---:|---:|---:|
+| Self | 19 | 151.24 / 153.31 | 143.16 / 146.07 |
+| Tailwind | 19 | 60.42 / 62.62 | 60.53 / 62.28 |
+| Tiny | 19 | 20.68 / 22.05 | 20.83 / 22.29 |
+| Self | 24 | 145.57 / 149.95 | 138.48 / 142.29 |
+| Tailwind | 24 | 58.73 / 60.45 | 58.49 / 60.86 |
+| Tiny | 24 | 20.21 / 21.78 | 20.60 / 22.21 |
+
+Tiny rose by 1.90% on CPU 24. A repeat of 201 fresh pairs per CPU
+gave +0.59% on CPU 19 and -0.08% on CPU 24. With modules cached,
+501 pairs per CPU had medians within 0.001 ms of each other. The
+cached p95 rose from 0.366 to 0.509 ms and 0.411 to 0.545 ms.
+The increase did not persist in 2,001-pair repeats in both module
+orders on both CPUs. The p95 difference ranged from -0.007 to
++0.021 ms and paired median changes stayed within 0.61%.
+
+[Fixed-input comparisons](schwa-review/import-cost.mjs) use the same
+`beeea35` sources and libraries for both compilers. Each run cached
+the two Wasm modules, started a fresh instance per sample and timed
+`main` including file I/O. We alternated execution for 101 pairs after
+ten warmups and repeated with reversed module construction order.
+The change column is the median within-pair percentage change.
+
+| CPU | Built first | Before | Final | Change |
+|---|---|---:|---:|---:|
+| 19 | Before | 52.05 / 55.74 | 51.27 / 55.03 | -1.58% |
+| 19 | Final | 52.39 / 56.03 | 51.61 / 55.14 | -1.45% |
+| 24 | Before | 50.43 / 54.41 | 49.12 / 53.53 | -2.20% |
+| 24 | Final | 50.34 / 54.98 | 49.99 / 53.67 | -1.17% |
+
+The same runs measured a generated 1,024-export library and 32 clients.
+Each client uses one constant. The filters list 512 names. All runs
+check the complete output bytes and execute the generated program.
+Ranges below cover all four runs.
+
+| Import | Before median ms | Final median ms | Paired reduction |
+|---|---:|---:|---:|
+| whole | 2.11–2.20 | 1.73–1.78 | 16.52–20.37% |
+| only | 6.10–6.47 | 2.03–2.11 | 66.62–67.39% |
+| except | 6.13–6.52 | 1.95–2.03 | 68.27–69.03% |
+| prefix | 4.00–4.34 | 2.50–2.63 | 37.79–39.59% |
+
+### Import verification
+
+- All 104 module inputs across tests, apps, games and the desktop
+  produced identical Wasm with the old and new schwac on each fixed
+  source tree. Across trees, only the two programs embedding the
+  compiler and the extended map unit tests changed.
+- The compiler suite passed, including repeated self-hosting, the
+  heap above 2 GiB, all 46 checked commands and the frozen WAT tests.
+  The 406 meta checks and 166 instrumented units passed. Both compilers
+  agreed on 708 diagnostic fixtures and 70 header cases.
+- Checked imports cover private layout identity, re-exports, hooks,
+  inherited fields, empty filters and conflicting bindings. Session
+  checks include retry after failure, edits, child sessions and sweeping
+  on every answer. The compiler built with `checks` agreed with the
+  normal build on 102 programs and 778 diagnostic inputs and handled
+  240 malformed forms without trapping.
+
 ## Rebase onto fa5c287
 
 Replayed 86 commits from the original branch ending at `5606ccf`.

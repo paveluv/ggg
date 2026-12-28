@@ -840,3 +840,11 @@ for comparative claims.
    reversed when the new compiler was constructed first. Both CPUs and
    [both orders](../SCHWA-CHANGES.md#lf4-compilation-time) stayed within
    1% at LF4. Keep measuring both orders with alternating execution.
+8. **Import processing, measured.** The command-line core removes
+   numeric parsing from the compiler's dependencies. Reuse scratch
+   storage only after recursive loads. Keep [the timing
+   cases](import-cost.mjs) and [rollback tests](../tests/library-session.mjs).
+   A large filter followed by many small filters still clears the
+   largest table each time. Measure that mix before changing the map
+   representation. Keep checking unused bodies and preserving private
+   layout boundaries. See the [comparison](../SCHWA-CHANGES.md#space-and-work).
