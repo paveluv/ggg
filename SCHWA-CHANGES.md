@@ -17,6 +17,128 @@ existential openings (LF4). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
 
+## Recursive stream targets
+
+[The roadmap](schwa-review/ROADMAP.md#streams) now starts from a working
+[checked chain](examples/stream-chain.schwa). The independent WAT targets
+were committed first in `646c678`. Both use the
+[reference heap](tests/reference-release-heap.wat), relocated by 16 bytes
+as in LF4. A valid call resets a receipt at 16 and builds a chain
+bottom up. A leaf owns a ticket. Each wrapper owns a ticket and the
+stream beneath it. Offset 0 holds the turn index, 4 the finish index,
+8 the ticket and 12 the child address in wrappers only. Indices 1 and 2
+serve leaves, 3 and 4 serve wrappers. The table keeps a null entry at 0.
+
+A turn visits every node and returns the depth. Finish marks each node
+on entry and each wrapper again after the child returns. A mark stores
+`10 * receipt + ticket` modulo 2³². Each node returns its original
+extent, leaf first. A full 64 KiB heap holds 4,096 nodes after rounding
+both 12 and 16 up to 16. Invalid depths return zero without touching
+memory. The host must provide enough stack. Traps bypass cleanup.
+
+### Whole-module comparison
+
+| Construction and dispatch | Reference | Checked | Gap |
+|---|---:|---:|---:|
+| [Recursive, shared](tests/reference-stream-chain.wat) | 777 | 809 | +32 |
+| [Loop, inline](tests/reference-stream-chain-loop.wat) | 782 | 797 | +15 |
+
+**Both gaps remain open.** The first checked version uses named
+dispatchers and `with-cleanup`. The second opens at each call site and
+explicitly settles the root after saving the result. The turn bound
+excludes throws. Both checked versions still build recursively. We tried
+replacing the root with a wrapper in a loop. Reassigning the owner with
+`set!` fails with `S6005`. The two WAT targets initialize adjacent
+callback indices with one aligned `i64.store`. Schwa emits two word
+stores. The loop target also reuses the receiver parameter when turning
+the child. Construction is iterative there, but turn and finish still
+use the call stack.
+
+The shared target and its checked counterpart match in eight complete
+bodies, including both 12-byte dispatchers. The remaining five bodies
+account for all 32 extra bytes. The independent mark function takes an
+address, reads the ticket and returns the address. The checked layer
+splits the owner and saves the child and ticket before the first mark.
+The checked caller gives the root its own local. Both versions leave the
+turn result on the operand stack across cleanup.
+
+| Function body | Shared WAT | Checked | Difference |
+|---|---:|---:|---:|
+| Build | 68 | 83 | +15 |
+| Mark | 23 | 18 | −5 |
+| Finish leaf | 10 | 15 | +5 |
+| Finish layer | 19 | 34 | +15 |
+| Run | 36 | 38 | +2 |
+
+The [test](tests/stream-chain.mjs) compares both compilers byte for
+byte for each spelling. It pins the assembled reference bytes by digest
+and compares each checked module with its target. All four builds pass
+depths 1 through 4,096 on the same instance per build, including receipt,
+free-list and invalid-input checks. The final receipt loses information
+as it wraps. At six sampled runs through full depth, separate instrumented
+copies check every allocation, turn, finish, receipt write and release
+in order, including the exact addresses and extents. Depth three marks
+3, 2, 1, 2, 3 and releases 12, 16, 16 bytes. Both compilers reject
+abandoning the child, consuming it twice or calling `free!` on it.
+
+Run `node tests/stream-chain.mjs` for the regression checks and byte
+differences. Add `--exact=shared` or `--exact=loop` to require the
+selected target. These stricter checks currently fail. Add `--measure`
+for the [timing and stack probe](schwa-review/stream-cost.mjs).
+
+### Runtime and stack
+
+Node 26.14.0 on two pinned CPUs of a shared Threadripper PRO 9965WX.
+The table gives median nanoseconds per node for the entire run,
+including construction, traversal and cleanup. Each cell gives CPU 7
+then CPU 15. We rotated the starting build for 44 timed batches of
+65,536 nodes per depth after eight warmups. The loop target was fastest
+at every tested depth on both CPUs. The variants change construction
+and dispatch together, so these timings cannot isolate either effect.
+
+| Depth | Shared WAT | Loop WAT | Checked | Checked at call sites |
+|---:|---:|---:|---:|---:|
+| 1 | 8.65 / 8.62 | 6.88 / 6.83 | 8.62 / 8.59 | 7.98 / 7.95 |
+| 4 | 9.79 / 8.65 | 6.48 / 6.28 | 9.02 / 9.70 | 8.58 / 8.30 |
+| 64 | 12.55 / 12.29 | 6.16 / 6.05 | 9.25 / 11.11 | 8.99 / 8.04 |
+| 4,096 | 13.78 / 13.79 | 6.33 / 6.44 | 10.39 / 11.34 | 9.80 / 8.70 |
+
+At depth 4,096 the corresponding p95 ranges across the two CPUs were
+13.87–14.17, 6.38–6.67, 10.47–11.54 and 8.80–9.87 ns per node.
+
+| Stack requested | Shared WAT | Loop WAT | Checked | Checked at call sites |
+|---|---:|---:|---:|---:|
+| 128 KiB | 1,119 | 1,958 | 1,044 | 1,740 |
+| 256 KiB | 2,289 | 4,006 | 2,137 | 3,561 |
+| 512 KiB | 4,096 | 4,096 | 4,096 | 4,096 |
+
+The probe searches for the deepest successful complete call in V8's
+baseline tier with a fresh instance per attempt. Exact limits depend
+on the runtime and process. These are observations up to the heap
+limit. They neither identify the first failing phase nor guarantee
+these depths on another host.
+
+### Compiler cost against LF4
+
+No compiler or runtime sources changed. A clean build of `4cc2614`
+and the checkout have identical core, REPL and tool binaries at
+386,938, 337,015 and 399,273 bytes. Chez and two self-builds agree.
+Peak self-build arena use remains 41,018,000 bytes. Since the compiler
+is identical, the table gives absolute times for a single build.
+
+| Input | CPU 7 median / p95 ms | CPU 15 median / p95 ms |
+|---|---:|---:|
+| Fresh self-build | 133.98 / 135.93 | 134.43 / 136.99 |
+| Fresh Tailwind | 59.14 / 62.44 | 59.00 / 60.57 |
+| Fresh tiny | 21.61 / 23.34 | 20.55 / 22.37 |
+| Cached compiler, LF4 sources | 49.17 / 54.26 | 46.78 / 51.73 |
+| Cached compiler, checked chain | 0.566 / 2.082 | 0.556 / 2.239 |
+
+Fresh processes ran 61 times after three warmups. For cached modules we
+timed 101 calls to compiler entry after five warmups, including file I/O
+and excluding instantiation and byte comparison. Keep LF4 as the
+baseline for the next compiler change.
+
 ## Consuming existential opening
 
 [LF4](schwa-review/ROADMAP.md#lf4-consuming-existential-opening) lets a

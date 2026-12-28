@@ -1032,6 +1032,13 @@ release the storage at its known size. The entire dispatch is
   here. Declaring either adds one initialized word. The package still
   needs explicit disposal even if both are present.
 
+The [stream chain](../examples/stream-chain.schwa) builds a chain of
+runtime-selected depth. Only a layer has a `[below (@own stream)]`
+field. A leaf has no child. Both implement the same previously declared
+prefix. A caller registers one cleanup for the outer owner. Each layer
+decides what to do before and after consuming its child. Recursive
+calls still require host stack space.
+
 ### Checked effects and audio profiles
 
 Place `(profile render audio)` after `(checked)` to constrain `render`

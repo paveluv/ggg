@@ -1,11 +1,12 @@
 # Schwa after M6E3B
 
-**[LF4](#lf4-consuming-existential-opening) is complete.** A caller can
-settle an obligation hidden inside an existential package. Next review
-optional recursion and release order on a private stream.
+**[Recursive stream targets](#streams) are frozen.** Both checked
+spellings preserve the protocol. Exact reproduction is still open.
+Next allow private existential implementations behind
+[checked library interfaces](#next-composition-tests).
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#consuming-existential-opening).
+and [measurements](../SCHWA-CHANGES.md#recursive-stream-targets).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -20,7 +21,12 @@ and [measurements](../SCHWA-CHANGES.md#consuming-existential-opening).
 | LF2 done | Keep snapshots on the stack | 708-byte WAT and exit traces |
 | LF3 done | Consume an opaque owner | 596 and 623 bytes, same client |
 | LF4 done | Consume a hidden receiver | 685-byte WAT, one dispatch |
-| Stream | Evaluate optional recursion separately | Depth, order and cost |
+| Streams frozen | Recursive chains, two WAT targets | 777 and 782, gaps open |
+| Next | Private existentials in libraries | Same delivery client |
+| Ownership | Store an imported opaque owner | Wrapper settles child |
+| Loans | Hide a borrowed implementation | Eight-byte predicate |
+| Tables | Preserve a chosen index layout | Both jobs targets |
+| Network | Review common links, depth and host | Ordered stream release |
 | CPU default | Make unchecked boundaries explicit | Audited application |
 
 The original Schwa review’s DESIGN.md predates the mission. Its M0–M6
@@ -576,27 +582,140 @@ and a count.
 
 ### Streams
 
-Keep linear handles, `with-cleanup`, the `with-owned` macro, immutable
-ownership links and `pack`/`unpack`. A fresh parent acquires existing
-children. Following ownership edges always leads to older allocations.
-This argument still works for recursive *types*.
+**Two independent targets frozen. Whole-module parity remains open.**
+A private CPU stream already supports a chain of runtime-selected
+depth in [checked Schwa](../examples/stream-chain.schwa). The prefix
+is complete before either implementation is declared.
 
-- **Recursive ownership.** Start with one optional self link and a
-  private, unregistered stream. Reject mandatory cycles. Measure stack
-  use up to the longest constructible chain. An iterative reference
-  must preserve observable ending and release order and account for
-  any extra writes or space. Defer mutual recursion and link replacement.
-- **E3C retired.** A [mutable loan](M6E.md#m6e3c-existential-finalization)
-  cannot consume a hidden obligation. Use a named consuming procedure
-  with `unpack-owned` and register it with `with-cleanup`. Review host
-  calls, non-reentry, failure and trap recovery separately before
-  applying the CPU example to external resources.
-- **Use the real ordering test.** [Stream release](../ggg/net/stream.schwa#L141)
-  unwatches, ends, releases the lower stream, drops error storage and
-  queues, then returns the record. Reverse field order alone cannot
-  reproduce this protocol. Separate protocol actions from mechanical
-  storage release. Keep checked streams out of the global registry
-  until registration transfers ownership or holds a tracked loan.
+```scheme
+(layout stream (exists S)
+  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
+  [finish (fn [s (@own S)] (effects read write release))])
+
+(layout leaf (sub stream) [auth ticket])
+(layout layer (sub stream) [auth ticket] [below (@own stream)])
+```
+
+A leaf needs no link. A layer always owns a previously constructed
+stream. Fresh parents and immutable ownership links rule out cycles.
+The caller registers one cleanup regardless of depth.
+
+```scheme
+(with-cleanup ([s (build n) finish])
+  (turn s))
+```
+
+The concrete layer splits its owner, marks its ticket, consumes its
+child, marks the same ticket again and releases its own storage. Its
+implementation sets that order. The checker rejects dropping the child,
+transferring it twice or substituting structural release. A type-correct
+reordering could still break the protocol, so the
+[test](../tests/stream-chain.mjs) checks each event.
+
+| Independent target | WAT bytes | Checked bytes | Difference |
+|---|---:|---:|---:|
+| [Shared](../tests/reference-stream-chain.wat) | 777 | 809 | +32 |
+| [Loop](../tests/reference-stream-chain-loop.wat) | 782 | 797 | +15 |
+
+The shared target builds recursively. The second builds
+in a loop and dispatches at the call sites. Both turn and finish
+recursively. Both store adjacent callback indices together. The checked
+call-site variant still builds recursively. The
+[measurements](../SCHWA-CHANGES.md#recursive-stream-targets) favor the
+loop for speed and stack depth on this host. Keep both targets.
+
+**Work toward exact WAT.** Try a loop carrying a single owner from
+one iteration to the next. Every back edge must supply a replacement
+of the same type. No stale loan may survive the move, and every exit
+must account for the live owner. First try to express this with existing
+checked control flow. The obvious `set!` of an owner fails with
+`S6005`. Also investigate combining adjacent immutable callback stores
+after table assignment, retaining the original type checks. Preserve
+the order of child access, marks and releases. Prove a snapshot can
+be read later before delaying its load. Keep these as general problems.
+Do not introduce a special stream form or change a reference to close
+the gap.
+
+### Next composition tests
+
+Keep the [two tests](#the-target) together. Freeze each independent WAT
+before implementing the feature. Record the natural checked spelling as
+well as the closest safe spelling. Keep a missed target open, even when
+the result, size or speed matches.
+
+1. **Private existential records in checked libraries.** Keep
+   [delivery](../examples/delivery.schwa) unchanged. Supply a third
+   implementation of [connections](../examples/lib/connections.schwa)
+   that selects a representation per value at runtime. Keep the same
+   five public names, effect bounds and refusal of structural release.
+   `received` borrows and `finish!` consumes. An opaque type hides the
+   library's choice. An existential inside it lets two values make
+   different choices.
+
+   Both compilers currently reject even a private `exists` in a checked
+   library with `S4000`. Allow the defining library to implement, pack
+   and open its own records. Export opaque identities and procedures.
+   Reject client construction, extension, field access and even
+   `(unpack (p c) 42)` through imports, macros, aliases and re-exports.
+   Public descriptions must hide all slots and private types. Test both
+   implementations, early return, failed edits and rollback. A change
+   in receiver permission or effects must trigger rechecking even when
+   the Wasm signature stays the same. Run the client exercise below.
+
+   Reject impossible slots at declaration. Every receiver must come
+   from the same opening, so a slot taking `@mut` cannot also borrow
+   that receiver again. Currently only the call fails. Preserve repeated
+   shared parameters for ABIs that need them.
+
+2. **Ownership across libraries.** A separate wrapper should be able
+   to own an imported opaque connection, lend it to its public reader
+   and transfer it to its public consumer. Today the boundary
+   [test](../tests/point-library.mjs#L151) rejects this field. Require
+   the exact type and propagate its release and effect contract through
+   the wrapper, including after an edit. Only the wrapper may split its
+   own record. It cannot inspect or split its child. Decide separately
+   whether to let clients implement a library's existential interface.
+
+3. **Hide a loan.** Test two dynamically selected predicates in a
+   caller's existing frame. Freeze an eight-byte record with a callback
+   index and threshold. A walker may borrow the hidden implementation.
+   Reject escape of either the loan or the callback, recovery of an
+   owner and release through the loan. No heap allocation, size word
+   or dummy consuming slot. The [owned example](../examples/predicate.schwa)
+   uses 12 bytes before rounding. Keep the size where structural release
+   needs it. A statically known predicate should still have a direct path.
+
+   Separately review `allocation-source`. It currently stores 1 on the
+   single heap. Retire the special form if an ordinary immutable field
+   reproduces its ABI and tests. Multiple allocators would require a
+   checked connection between allocation and release.
+
+4. **Exact table layout.** Retain the [jobs target](../tests/reference-jobs.wat)
+   with a reserved null entry. Also test its two non-null callbacks
+   at indices 0 and 1. The review found two 685-byte modules that
+   differed in four bytes and had identical receipts and heap recovery
+   across 24,000 calls. Schwa reserves entry zero.
+   Investigate how to express both layouts and orders independently
+   of first use. Preserve nullable and session conventions. No source
+   switch until the independent targets establish what is needed.
+
+5. **Real streams.** Reassess [the network ABI](../ggg/net/stream.schwa#L104)
+   separately. The common prefix has mutable state and embedded queues.
+   [Release](../ggg/net/stream.schwa#L141) unwatches and ends the layer,
+   releases the child, then error storage, queues and the record. The
+   implementation must enforce this order. A mutable `on-destroy` loan
+   cannot settle hidden fields.
+   [E3C stays retired](M6E.md#m6e3c-existential-finalization).
+
+   Review a common optional self link if a shared traversal or the
+   chosen ABI requires one. Defer mutual recursion and link replacement.
+   For bounded stack use, test construction, turn and disposal separately.
+   An iterative alternative must preserve observable order and account
+   for extra writes and storage. Keep registration out until it transfers
+   ownership or holds a tracked loan. Review host calls, non-reentry,
+   failure and trap recovery before moving
+   [TCP cleanup](../ggg/net/tcp.schwa#L247) into a checked scope.
+   A trap can bypass cleanup.
 
 ## 6. Retire the split between ordinary and checked Schwa
 

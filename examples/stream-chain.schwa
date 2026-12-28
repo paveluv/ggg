@@ -1,0 +1,68 @@
+(module (examples stream-chain) (checked))
+
+;; A private stream is either a leaf or a layer owning another stream.
+;; Only the layer knows about the child. Both have a ticket to settle.
+(handle ticket i32 (linear))
+(buffer trace i32 1)
+
+(layout stream (exists S)
+  [turn   (fn [s (@mut S)] -> i32 (effects read write))]
+  [finish (fn [s (@own S)] (effects read write release))])
+
+(layout leaf (sub stream) [auth ticket])
+(layout layer (sub stream) [auth ticket] [below (@own stream)])
+
+(func (build [n i32]) -> (@own stream) (effects alloc write)
+  (let ([t (wrap ticket n)])
+    (if (= n 1)
+        (pack stream
+          (new-owned leaf [turn (function stream.turn leaf-turn)]
+                          [finish (function stream.finish leaf-finish)]
+                          [auth t]))
+        (let ([child (build (- n 1))])
+          (pack stream
+            (new-owned layer [turn (function stream.turn layer-turn)]
+                             [finish (function stream.finish layer-finish)]
+                             [auth t] [below child]))))))
+
+(func (turn [s (@mut stream)]) -> i32 (effects read write)
+  (unpack (p s) (call (stream.turn p) p)))
+
+(func (finish [s (@own stream)]) (effects read write release)
+  (unpack-owned (p s) (call (stream.finish p) p)))
+
+(func (mark [n i32])
+  (let ([xs (mut (slice i32)) trace])
+    (set! (^ (slice-at xs 0)) (+ (* (^ (slice-at xs 0)) 10) n))))
+
+(func (leaf-turn [s (@mut leaf)]) -> i32 1)
+
+(func (leaf-finish [s (@own leaf)])
+  (split-owned (mem s) ([auth t])
+    (mark (unwrap ticket t))
+    (free! mem)))
+
+(func (layer-turn [s (@mut layer)]) -> i32
+  (+ (turn (layer.below s)) 1))
+
+(func (layer-finish [s (@own layer)])
+  (split-owned (mem s) ([below child] [auth t])
+    (let ([id (unwrap ticket t)])
+      (mark id)
+      (finish child)
+      (mark id)
+      (free! mem))))
+
+;; The 64 KiB heap rounds both extents to 16. With sufficient host stack,
+;; run returns the depth and report gets n..1..n in base ten modulo 2^32.
+;; Invalid depths leave the previous receipt alone.
+(func (run [n i32]) -> i32
+  (when (or (< n 1) (> n 4096)) (return 0))
+  (let ([xs (mut (slice i32)) trace])
+    (set! (^ (slice-at xs 0)) 0))
+  (with-cleanup ([s (build n) finish])
+    (turn s)))
+
+(func (report) -> i32 (^ (slice-at trace 0)))
+(expose "run" run)
+(expose "report" report)
