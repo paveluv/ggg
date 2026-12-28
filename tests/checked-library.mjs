@@ -62,6 +62,48 @@ const entry = expr => `(func (run) -> i32 ${expr})
 (expose "run" run)`;
 const words = '(buffer words i32 8)\n';
 
+// A whole import yields to an explicit choice in either order. The
+// relay's total must still call the score chosen in its own file, and
+// the imported hook must still reach the client's implementation.
+function ordinaryImports() {
+  const leaf = library('leaf', 'shape score adjust', `
+(layout pair [x i32])
+(layout shape (sub pair) [y i32])
+(func (score) -> i32 2)
+(hook (adjust [x i32]) -> i32 x)`, '(layer 0)');
+  const relay = library('relay', 'shape score adjust total',
+    '(func (total) -> i32 (adjust (score)))', `(layer 1) (import ${leaf})`);
+  const other = library('other', 'score', '(func (score) -> i32 10)',
+                        '(layer 0)');
+  if (!args.includes('--positive')) {
+    // A local layout also hides the imported layout's inherited fields.
+    const use = `(import ${relay})`;
+    build('(layout shape [z i32])\n' + entry('(offset-of shape.x)'),
+          /S5001: offset-of needs a layout field/, use);
+    build('(func (adjust [x i32]) -> i32 x)\n' + entry('42'),
+          /adjust is a hook of/, use);
+  }
+  if (args.includes('--diagnostics')) return;
+  const picked = `(only ${other} score)`;
+  const body = `
+(layout shape [z i32])
+(impl (adjust [x i32]) -> i32 (* 3 x))
+(buffer a p:shape 1)
+(buffer b shape 1)
+` + entry(`
+  (set! (p:shape.x a) (total))
+  (set! (p:shape.y a) (score))
+  (set! (shape.z b) 26)
+  (+ (p:shape.x a) (p:shape.y a) (shape.z b))`);
+  for (const specs of [`${relay} ${picked}`, `${picked} ${relay}`,
+                       `${relay} ${other} ${picked}`,
+                       `(except ${relay} score) ${other}`]) {
+    const use = `(import ${specs} (prefix (only ${leaf} shape) p:))`;
+    const bytes = build(body, undefined, use);
+    assert.equal(instantiate(bytes).run(), 42);
+  }
+}
+
 function identity(mode) {
   // Two libraries and the client have private functions of the same
   // name and ABI. Every call must resolve in its defining library.
@@ -81,6 +123,11 @@ function identity(mode) {
 (func (pure) -> i32 (effects) (r:value))
 ` + entry('(+ (private) (pure) (next) (step f))'), undefined, use);
   assert.equal(instantiate(bytes).run(), 112);
+
+  // Empty only imports nothing. Empty except imports every name.
+  const empty = imports(`(only ${a}) (except ${b})`);
+  assert.equal(instantiate(build(entry('(value)'), undefined, empty)).run(),
+               10);
 
   // The same declaration imported under two aliases has one identity.
   const two = imports(`(prefix ${a} a:) (prefix ${a} b:)`);
@@ -180,7 +227,18 @@ function boundaries() {
   build(main, bad, imports(plain));
   build(main, bad, imports(library('middle', 'y', '(func (y) -> i32 (x))',
                                    imports(plain))));
-  const checked = library('checked', 'unit', '(func (unit) (nop))');
+  // Checked files reject conflicting names even when unused. The
+  // first clash by name is reported regardless of declaration order.
+  const local = '(func (unit) (nop))';
+  const shared = local + '\n(func (extra) (nop))';
+  const checked = library('checked', 'unit extra', shared);
+  const other = library('other', 'unit extra', shared);
+  build(local + '\n' + main, /unit is imported from/, imports(checked));
+  build(main, /extra comes from both/, imports(`${checked} ${other}`));
+  build(main, /unit comes from both/,
+        imports(`${checked} (only ${other} unit)`));
+  build(main, /extra comes from both/,
+        imports(`${checked} (except ${other})`));
   build(main, bad, `(import ${checked})`);
   build(main, /internals|S4000/, imports(`(internals ${checked})`));
   build('(expose "total" total)', bad, imports('(examples lib words)'));
@@ -215,6 +273,7 @@ function boundaries() {
 }
 
 try {
+  ordinaryImports();
   if (!args.includes('--diagnostics')) {
     parity();
     for (const mode of ['', 'inline ']) {

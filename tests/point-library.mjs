@@ -67,12 +67,23 @@ function connections(a, b) {
     const n = i % 2 ? 0 : Math.imul(i, 314159);
     assert.equal(e.run(n), (4 * n + (n ? 19 : 17)) | 0);
   }
+  // Selecting an opaque layout separately from its operations, even
+  // twice, must give the same declaration as a single import.
+  const type = `(only ${a} point)`;
+  const ops = `(only ${a} make-point read-x)`;
+  const read = entry(`(let ([p (@own point) (make-point n 7)])
+    (with-owned ([q p]) (read-x q)))`);
+  const all = `(only ${a} point make-point read-x)`;
+  for (const specs of [`${type} ${ops}`, `${all} ${type}`]) {
+    const bytes = build(read, undefined, imports(specs));
+    assert.equal(instantiate(bytes).run(42), 42);
+  }
   // Inference carries the original declaration and release extent
   // without importing the type name. A local namesake cannot capture it.
-  const ops = imports(`(only ${a} make-point read-x)`);
   const hidden = instantiate(build(`
 (layout point [a i64] [b i64] [c i64])
-` + entry(`(with-owned ([p (make-point n 7)]) (read-x p))`), undefined, ops));
+` + entry(`(with-owned ([p (make-point n 7)]) (read-x p))`), undefined,
+    imports(ops)));
   for (let i = 0; i < 10000; i++) assert.equal(hidden.run(i), i);
   console.log('nominal imports, re-exports, frame and heap loans agree');
 }

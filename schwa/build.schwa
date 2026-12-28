@@ -1222,7 +1222,7 @@
                              (vec-i32 theirs i) 0))])
           (when-some (now now)
             (when (and (one-of (def.kind now) def-field def-accessor)
-                       (not (listed? names (vec-i32 theirs i))))
+                       (not (vec-has? names (vec-i32 theirs i))))
               (lib-forget! (vec-i32 theirs i)))))))))
 
 ;; (array name type) defines an array that the collector keeps, of
@@ -3083,10 +3083,23 @@
                            "none is a module's top file, (module "
                            (lib-label l) " ...)"))])))
 
-;; Adds to a vector the names that a listed name stands for among the
-;; definitions in a table. Only unchecked layouts include fields.
-(func (listed-names! [table (@ (map i32))] [name (@? form)] [from (@? lib)]
-                     [listed (@ (vec i32))] [line i32])
+;; Unchecked layouts and structs bring their fields with them, both
+;; in a filter and when a file shadows the whole definition.
+(func (include-fields! [names (@ (map i32))] [d (@ def)])
+  (let ([fields (case-is d
+                  [(layout layout-def) (layout-def.names layout)]
+                  [(record structdef) (structdef.names record)]
+                  [else (return)])])
+    (for (i 0 (vec-count fields))
+      (map-put! names (vec-i32 fields i) 1))))
+
+;; One filter per compiler. Its lifetime starts after load-library!
+;; and ends before the next import. Only atom numbers are kept here.
+(var import-filter (@? (map i32)) none)
+
+;; Validate each name once and index the full set before selection.
+(func (listed-names! [table (@ (map i32))] [name (@? form)] [from (@ lib)]
+                     [listed (@ (map i32))] [line i32])
   (let ([d ((@? def)
             (if (= (form-kind name) kind-symbol)
                 (map-get table (form-atom name) 0)
@@ -3097,19 +3110,8 @@
       (fail-at c-path line
                (join-text (lib-label from) " doesn't export "
                           (form-said name))))
-    (vec-push-i32! listed (form-atom name))
-    (when (lib.checked (sure from)) (return))
-    (when (one-of (def.kind (sure d)) def-layout def-struct)
-      (let ([names (if (= (def.kind (sure d)) def-layout)
-                       (layout-def.names (sure-is layout-def d))
-                       (structdef.names (sure-is structdef d)))])
-        (for (i 0 (vec-count names))
-          (vec-push-i32! listed (vec-i32 names i)))))))
-
-(func (listed? [listed (@ (vec i32))] [atom i32]) -> i32
-  (for (i 0 (vec-count listed))
-    (when (= (vec-i32 listed i) atom) (return 1)))
-  0)
+    (map-put! listed (form-atom name) 1)
+    (unless (lib.checked from) (include-fields! listed (sure d)))))
 
 ;;; Which of two meanings a name has in a file, one of them by an import:
 ;;;
@@ -3132,8 +3134,9 @@
 ;;; it is defined, if an import gives it. An import that a session is
 ;;; typed, and one with a prefix, may give no name a second meaning.
 
-;; Notes the names that a form of a file defines as the file's own.
+;; Only ordinary files have local precedence over whole imports.
 (func (own-names! [l (@ lib)] [form (@? form)])
+  (when (lib.checked l) (return))
   (when (and (= (form-kind form) kind-pair) (form-id? (form-car form)))
     (let ([head (form-atom (form-car form))])
       (cond
@@ -3149,33 +3152,28 @@
                      w-shader-texture w-elem-aside w-data-aside)
              (one-of head w-host-func w-host-tag w-host-table w-host-memory
                      w-host-var))
-         (let ([names (vec-of c-who i32)])
+         (let ([names (scratch-names)])
            (form-names! form names)
            (for (i 0 (vec-count names))
              (map-put! (lib.own l) (vec-i32 names i) 1)))]))))
 
-;; Whether an import of a file gives way for a name that it brings, as
-;; `d`, to what the file has of it: `whole` is whether it is of a library
-;; whole. If two give it and neither goes before, it is neither's.
-(func (gives-way? [l (@ lib)] [atom i32] [given (@ def)] [whole i32]) -> i32
-  ;; each as it is now: of a library that is loaded again the file has a
-  ;; definition that was, of the same name
-  (let ([d (open-now given)]
-        [old (if-some (was ((@? def) (map-get (lib.scope l) atom 0)))
-               (then (open-now was))
-               (else none))])
+;; A whole import gives way to explicit choices. Only bindings in
+;; this file participate here. A name on loan lives in a parent session.
+(func (gives-way? [l (@ lib)] [atom i32] [given (@ def)]
+                  [local (@? def)] [whole i32]) -> i32
+  (let ([old (if-some (was local) (then (open-now was)) (else none))])
     (cond
       [(not whole)
-       (when (and old (!= old d) (!= (def.lib (sure old)) l)
+       (when (and old (!= old (open-now given))
+                  (!= (def.lib (sure old)) l)
                   (not (map-has? (lib.listed l) atom)))
          (map-remove! (lib.scope l) atom))
        (map-remove! (lib.both l) atom)
        0]
-      [(map-has? (lib.both l) atom) 1]
-      [(map-has? (lib.own l) atom) (not (hook? d))]
-      [(or (= old none) (= old d) (= (def.lib (sure old)) l)
-           (lent? l atom (sure old)))
-       0]
+      [(and (map-count (lib.both l)) (map-has? (lib.both l) atom)) 1]
+      [(map-has? (lib.own l) atom) (not (hook? (open-now given)))]
+      [(or (= old none) (= old (open-now given))
+           (= (def.lib (sure old)) l)) 0]
       [else
        (unless (map-has? (lib.listed l) atom)
          (map-remove! (lib.scope l) atom)
@@ -3188,26 +3186,26 @@
 
 ;; Gives a library's code a name that an import brings. Two imports may
 ;; not give one name two meanings, but as gives-way? says.
-(func (import-name! [l (@? lib)] [atom i32] [given (@? def)] [line i32])
-  (when (and l (lib.checked (sure l)))
+(func (import-name! [l (@ lib)] [atom i32] [given (@ def)] [line i32]
+                    [overlap i32])
+  (when (lib.checked l)
     (checked-name! atom line)
     (when (schwas? atom)
       (fail-at c-path line "S4000: reserved import name")))
-  (let ([old (binding-ref l atom)]
-        ;; what a library loaded open has under the name now
-        [d (if-some (g given) (then (open-now g)) (else none))])
+  (let ([old (if overlap (binding-ref l atom) none)]
+        [d (open-now given)])
     (cond
       ;; what a session has on loan, and imports, is its own from then on
-      [(and (= old d) (or (= old none) (not (lent? (sure l) atom (sure old)))))
+      [(and (= old d) (or (= old none) (not (lent? l atom (sure old)))))
        (nop)]
-      [(and old (!= old d) (not (and (lent? (sure l) atom (sure old))
-                                     (unlend! (sure l) (sure old)))))
+      [(and old (!= old d) (not (and (lent? l atom (sure old))
+                                     (unlend! l (sure old)))))
        (fail-at c-path line
                 (join-text (atom-str (sure c-atoms) atom)
                            " comes from both "
                            (lib-label (def.lib (sure old))) " and "
                            (lib-label (def.lib (sure d)))))]
-      [else (map-put! (lib.scope (sure l)) atom (i32 d))])))
+      [else (map-put! (lib.scope l) atom (i32 d))])))
 
 ;; The name that an import gives a library's name: with the import's
 ;; prefix before it, where it has one.
@@ -3221,84 +3219,61 @@
        named))
     (else atom)))
 
-;; Gives a library's code the names of a table that an import brings; of
-;; those that the file defines, or has otherwise, none, if the import is
-;; one of a file's.
-(func (import-table! [l (@ lib)] [table (@ (map i32))] [kind i32]
-                     [listed (@ (vec i32))] [prefix (@? str)] [line i32]
-                     [by-file i32])
-  (when (and by-file (= prefix none) (not (lib.checked l)))
-    (import-table-of-file! l table kind listed line)
-    (return))
-  ;; all of the names or none: a name that the library's code has
-  ;; already, as something else, is said before any is given, and
-  ;; of several the first by its letters, whatever order the table
-  ;; has them in
-  (let ([i (map-next table 0)]
-        [clash -1])
-    (while (>= i 0)
-      (let ([atom (map-key-at table i)]
-            [old (lib-ref l (prefixed prefix (map-key-at table i)))])
-        (when (and (wanted? kind listed atom)
-                   old (!= old ((@? def) (map-value-at table i)))
-                   (not (lent? l (prefixed prefix atom) (sure old)))
-                   (or (< clash 0)
-                       (name<? atom (map-key-at table clash))))
-          (set! clash i)))
-      (set! i (map-next table (+ i 1))))
-    (when (>= clash 0)
-      (import-name! l (prefixed prefix (map-key-at table clash))
-                    ((@? def) (map-value-at table clash)) line)))
+;; A file's own layout shadows all the imported fields, including
+;; those encountered before the layout in the export table.
+(func (shadow-fields! [own (@ (map i32))] [table (@ (map i32))])
   (let ([i (map-next table 0)])
     (while (>= i 0)
-      (when (wanted? kind listed (map-key-at table i))
-        (import-name! l (prefixed prefix (map-key-at table i))
-                    ((@? def) (map-value-at table i)) line))
+      (let ([d ((@ def) (map-value-at table i))])
+        (when (and (one-of (def.kind d) def-layout def-struct)
+                   (map-has? own (map-key-at table i)))
+          (include-fields! own d)))
       (set! i (map-next table (+ i 1))))))
 
-;; The same of an import of a file's, with no prefix: what the file has
-;; goes before it.
-(func (import-table-of-file! [l (@ lib)] [table (@ (map i32))] [kind i32]
-                             [listed (@ (vec i32))] [line i32])
-  (let ([whole (!= kind w-only)]
-        [own (lib.own l)]
-        [names (vec-of c-who i32)]
+;; Select once, keeping the final name and table slot in export order.
+;; Only ordinary file imports give way. Check binding identity here,
+;; including opaque names, without opening a layout for use in code.
+(func (import-table! [l (@ lib)] [table (@ (map i32))] [kind i32]
+                     [listed (@ (map i32))] [prefix (@? str)] [line i32]
+                     [by-file i32])
+  (let ([file (and by-file (= prefix none) (not (lib.checked l)))]
+        [whole (!= kind w-only)]
+        [names (scratch-names)]
+        [overlap 0]
+        [clash -1]
         [i (map-next table 0)])
-    ;; a layout that the file defines too goes with all its fields
+    (when (and file whole (map-count (lib.own l)))
+      (shadow-fields! (lib.own l) table))
     (while (>= i 0)
-      (let ([d ((@ def) (map-value-at table i))])
-        (when (and whole (map-has? own (map-key-at table i))
-                   (one-of (def.kind d) def-layout def-struct))
-          (let ([fields (if (= (def.kind d) def-layout)
-                            (layout-def.names (sure-is layout-def d))
-                            (structdef.names (sure-is structdef d)))])
-            (for (k 0 (vec-count fields))
-              (map-put! own (vec-i32 fields k) 1)))))
+      (let ([atom (map-key-at table i)])
+        (when (wanted? kind listed atom)
+          (let ([name (prefixed prefix atom)]
+                [d ((@ def) (map-value-at table i))]
+                [local ((@? def) (map-get (lib.scope l) name 0))])
+            (unless (and file (gives-way? l name d local whole))
+              ;; A local definition may have just given way to only.
+              ;; On a miss, continue directly in the enclosing scope.
+              (when-some (old (binding-ref (if local l (lib.above l)) name))
+                (set! overlap 1)
+                (when (and (!= old (open-now d)) (not (lent? l name old))
+                           (or (< clash 0)
+                               (name<? name (vec-i32 names clash))))
+                  (set! clash (vec-count names))))
+              (vec-push-i32! names name)
+              (vec-push-i32! names i)))))
       (set! i (map-next table (+ i 1))))
-    ;; those it brings, of which the first by its letters that has two
-    ;; meanings is said, before any is given
-    (set! i (map-next table 0))
-    (let ([clash -1])
-      (while (>= i 0)
-        (let ([atom (map-key-at table i)]
-              [d ((@ def) (map-value-at table i))])
-          (when (and (wanted? kind listed atom)
-                     (not (gives-way? l atom d whole)))
-            (vec-push-i32! names i)
-            (let ([old (lib-ref l atom)])
-              (when (and old (!= old d) (not (lent? l atom (sure old)))
-                         (or (< clash 0)
-                             (name<? atom (map-key-at table clash))))
-                (set! clash i)))))
-        (set! i (map-next table (+ i 1))))
-      (when (>= clash 0)
-        (import-name! l (map-key-at table clash)
-                      ((@? def) (map-value-at table clash)) line)))
-    (for (k 0 (vec-count names))
-      (let ([at (vec-i32 names k)])
-        (unless whole (map-put! (lib.listed l) (map-key-at table at) 1))
-        (import-name! l (map-key-at table at)
-                      ((@? def) (map-value-at table at)) line)))))
+    ;; Report the alphabetically first clash before publishing any name.
+    (when (>= clash 0)
+      (let ([at (vec-i32 names (+ clash 1))])
+        (import-name! l (vec-i32 names clash)
+                      ((@ def) (map-value-at table at)) line overlap)))
+    ;; A fixed prefix preserves distinct keys. If no name was bound,
+    ;; publication can skip the second lookup for the whole table.
+    (for (k 0 (vec-count names) 2)
+      (let ([name (vec-i32 names k)]
+            [at (vec-i32 names (+ k 1))])
+        (when (and file (not whole)) (map-put! (lib.listed l) name 1))
+        (import-name! l name ((@ def) (map-value-at table at)) line overlap)))))
 
 ;; The name of the library that an import names.
 (func (import-named [spec (@? form)]) -> (@? form)
@@ -3349,7 +3324,8 @@
       (set! names (form-cdr (form-cdr spec))))
     (let ([from (load-library! name line)]
           [table (if (= kind w-internals) (lib.defs from) (lib.exports from))]
-          [listed (vec-of c-who i32)])
+          ;; A recursive load has finished with its filter by now.
+          [listed (sure import-filter)])
       (when (or (!= (lib.checked l) (lib.checked from))
                 (and (lib.checked l) (= kind w-internals)))
         (fail-at (lib.path l) line
@@ -3361,6 +3337,9 @@
                  (string-of (str (lib-label from)) " is a module's top "
                             "file, which nothing imports but a test, as "
                             "(internals " (str (lib-label from)) ")")))
+      ;; Even an empty only or except starts with a fresh set. A failed
+      ;; import need not restore it. Whole imports never consult it.
+      (when kind (map-clear! listed))
       (while names
         (listed-names! table (form-car names) from listed line)
         (set! names (form-cdr names)))
@@ -3393,10 +3372,10 @@
 
 ;; Whether an import of a kind, all, only or except some names that are
 ;; listed, brings a name.
-(func (wanted? [kind i32] [listed (@ (vec i32))] [atom i32]) -> i32
+(func (wanted? [kind i32] [listed (@ (map i32))] [atom i32]) -> i32
   (case kind
-    [(w-only) (listed? listed atom)]
-    [(w-except) (not (listed? listed atom))]
+    [(w-only) (map-has? listed atom)]
+    [(w-except) (not (map-has? listed atom))]
     [else 1]))
 
 ;; Whether one name comes before another by its letters.
@@ -3775,14 +3754,20 @@
         (ex-rest!)
         (in-lib! l)))))
 
+;; Lend this buffer to one leaf form or import table at a time.
+;; A begin descends before taking it and import! finishes loading the
+;; dependency first. No operation on the buffer calls back into the
+;; loader. Keep only atom numbers and slots here, never definitions.
+(var names-found (@? (vec i32)) none)
+(func (scratch-names) -> (@ (vec i32))
+  (vec-clear! (sure names-found))
+  (sure names-found))
+
 ;; Whether a form of a file defines a name, an atom.
 (func (defines-name? [form (@? form)] [atom i32]) -> i32
-  (when (= names-found none) (set! names-found (vec-of none i32)))
-  (vec-clear! (sure names-found))
-  (form-names! form (sure names-found))
-  (vec-has? (sure names-found) atom))
-
-(var names-found (@? (vec i32)) none)
+  (let ([names (scratch-names)])
+    (form-names! form names)
+    (vec-has? names atom)))
 
 ;; Adds every name that a form of a file defines to a vector, atoms. The
 ;; name is after the form's head, or is the first of the list there, as
@@ -3957,6 +3942,8 @@
         [fs (forms-new who atoms)])
     (words-intern! atoms)
     (compiler-new! who atoms fs)
+    (set! names-found (vec-of who i32))
+    (set! import-filter (map-of who i32))
     (set! said (vec-of who i32))
     (set! refused (vec-of who i32))
     (set! said-in (vec-of who i32))
@@ -4020,4 +4007,5 @@
 
 ;; What of all this holds places, for a sweep (sweep.schwa).
 (roots (build-roots!)
-  spans lib-folders said refused said-in left-outside names-found)
+  spans lib-folders said refused said-in left-outside names-found
+  import-filter)

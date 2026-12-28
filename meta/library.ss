@@ -70,15 +70,24 @@
      (values (cadr spec) (car spec) (cddr spec) #f)]
     [else (values spec 'all '() #f)]))
 
-;; Returns the names that a listed name stands for among the definitions
-;; in table: itself, and with a layout's name the names it defines.
-(define (listed-names table name from)
-  (let ([d (hashtable-ref table name #f)])
-    (cond
-      [(not d) (schwa-error "~a doesn't export ~s" (lib-label from) name)]
-      [(layout-def? d) (cons name (layout-def-names d))]
-      [(structdef? d) (cons name (structdef-names d))]
-      [else (list name)])))
+;; Index only and except once. A checked layout names its type alone,
+;; even if a public function happens to have a private field's name.
+(define (import-filter table names from)
+  (and (pair? names)
+       (let ([listed (make-eq-hashtable)])
+         (define (add! n) (hashtable-set! listed n #t))
+         (for-each
+          (lambda (name)
+            (let ([d (hashtable-ref table name #f)])
+              (unless d
+                (schwa-error "~a doesn't export ~s" (lib-label from) name))
+              (add! name)
+              (unless (lib-checked? from)
+                (cond
+                  [(layout-def? d) (for-each add! (layout-def-names d))]
+                  [(structdef? d) (for-each add! (structdef-names d))]))))
+          names)
+         listed)))
 
 ;; Whether a library's code has a name already that an import would
 ;; bring as something else.
@@ -221,9 +230,7 @@
                            keys defs))
                         all)
                       (lib-exports from))]
-           [listed (apply append
-                          (map (lambda (n) (listed-names table n from))
-                               names))])
+           [listed (import-filter table names from)])
       (unless (layer-may-import? (lib-layer lib) (lib-layer from))
         (schwa-error "~a, of ~a, may not import ~a, of ~a"
                      (lib-label lib) (layer-label (lib-layer lib))
@@ -244,10 +251,12 @@
         (define by-file?
           (and (not prefix) (not (lib-checked? lib))
                (hashtable-ref *own-names* lib #f) #t))
+        (define (listed? n)
+          (and listed (hashtable-contains? listed n)))
         (define (wanted? n)
           (case kind
-            [(only) (memq n listed)]
-            [(except) (not (memq n listed))]
+            [(only) (listed? n)]
+            [(except) (not (listed? n))]
             [else #t]))
         ;; those that the import gives: what gives way is asked once, for
         ;; it takes away what is neither's
@@ -509,7 +518,8 @@
         (for-each (lambda (table)
                     (hashtable-set! table lib (make-eq-hashtable)))
                   (list *own-names* *listed-names* *both-names*))
-        (for-each (lambda (x) (own-names! lib (form-datum x))) (cdr forms))
+        (unless (lib-checked? lib)
+          (for-each (lambda (x) (own-names! lib (form-datum x))) (cdr forms)))
         (for-each (lambda (spec) (import! lib spec)) (clause 'import))
         ;; what a session is typed later is no file's
         (hashtable-delete! *own-names* lib)

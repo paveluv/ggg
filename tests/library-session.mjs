@@ -65,6 +65,15 @@ async function imports(want) {
   await want('(p:peek words)', /S4000/);
   library('bad', `${head} (effects read) 9)`);
   await want(`(import (prefix ${lib} p:) ${bad})`, /imported/);
+  // A clash after a successful import must preserve both the old
+  // binding and the ability to retry with a distinct prefix.
+  await want(`(import (prefix ${lib} q:) (only ${lib} peek))`,
+             /peek comes from both/);
+  await want('(peek words)', '9');
+  await want('(q:peek words)', /S4000/);
+  // An empty except must forget peek from the failed filter.
+  await want(`(import (prefix (except ${lib}) q:))`, /imported/);
+  await want('(q:peek words)', '4');
   await want(`${pure} (peek xs))`, /S6003/);
   await want(`${pure} (p:peek xs))`, /defined client/);
   await want(call, '4');
