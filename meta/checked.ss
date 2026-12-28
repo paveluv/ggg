@@ -42,13 +42,16 @@
 (define (record-layout x name)
   (and (list? x) (= (length x) 2) (named? (car x) name)
        (id? (cadr x))
-       (let ([d (lookup (cadr x))])
-         (if (opaque-layout? d)
-             (opaque-layout-declaration d)
-             (and (layout-def? d) (not (sealed-tag d))
-                  (null? (layout-params d)) (positive? (layout-def-size d))
-                  (eq? (layout-def-lib d) (base-lib))
-                  (begin (before-seal! d) d))))))
+       (let* ([d (lookup (cadr x))]
+              [l (if (opaque-layout? d)
+                     (opaque-layout-declaration d)
+                     (and (layout-def? d) (not (sealed-tag d))
+                          (null? (layout-params d))
+                          (positive? (layout-def-size d))
+                          (eq? (layout-def-lib d) (base-lib))
+                          (begin (before-seal! d) d)))])
+         (when (and (not (eq? name '@)) (loan-only? l)) (bad-package))
+         l)))
 
 (define (owned-layout x) (record-layout x '@own))
 
@@ -120,10 +123,15 @@
 ;; Prefix and concrete layouts share one descriptor. A slot is a
 ;; nominal signature at machine level. Preserve the witness positions
 ;; and their permissions separately, keyed by that exact signature.
-(define-record-type package (fields prefix bytes source consumer))
+(define-record-type package (fields prefix bytes consumer))
 (define *packages* (make-weak-eq-hashtable))
 (define *slot-modes* (make-weak-eq-hashtable))
 (define (package-of l) (hashtable-ref *packages* l #f))
+;; Without an extent or a consumer the prefix and every implementation
+;; can only be passed as shared loans.
+(define (loan-only? l)
+  (let ([p (package-of l)])
+    (and p (not (or (package-bytes p) (package-consumer p))))))
 (define (package-prefix? l)
   (let ([p (package-of l)]) (and p (eq? l (package-prefix p)))))
 (define (consumer-of l)
@@ -290,7 +298,8 @@
     (before-seal! l))
   (cond
     [prefix?
-     (let ([w (cadar fields)] [bytes #f] [source #f] [slot? #f] [consumer #f])
+     (let ([w (cadar fields)] [bytes #f] [slot? #f] [consumer #f]
+           [exclusive? #f])
        (define (transform f)
          (let ([name (car f)] [t (cadr f)])
            (unless (and (= (length f) 2) (not (eq? name 'exists))
@@ -301,13 +310,10 @@
               (when bytes (bad-package))
               (set! bytes name)
               (list name 'i32)]
-             [(eq? t 'allocation-source)
-              (when source (bad-package))
-              (set! source name)
-              (list name 'i32)]
              [(clause? t 'fn)
               (set! slot? #t)
               (let ([sig (slot-type l w name (cdr t))])
+                (when (memq 'write-loan (slot-modes sig)) (set! exclusive? #t))
                 (when (memq 'own (slot-modes sig))
                   (set! consumer (sigdef-name sig)))
                 (list name sig))]
@@ -317,11 +323,13 @@
        (let ([result (map-in-order transform (cdr fields))])
          ;; A consuming implementation knows its own extent. Record the
          ;; required operation in the same plan used by enclosing owners.
-         (unless (and slot? (or bytes consumer)) (bad-package))
+         (unless (and slot? (or bytes consumer
+                                (not (or exclusive? (composite? l)))))
+           (bad-package))
          (when consumer
            (when (composite? l) (bad-package))
            (hashtable-set! *composites* l #t))
-         (register (make-package l bytes source consumer))
+         (register (make-package l bytes consumer))
          result))]
     [(package-of base)
      => (lambda (pkg)
@@ -336,7 +344,7 @@
       (lambda (f)
         (let ([t (cadr f)])
           (when (or (eq? (car f) 'exists) (clause? t 'fn)
-                    (memq t '(allocation-size allocation-source)))
+                    (eq? t 'allocation-size))
             (bad-package))
           (unless (linear-field? t) (check-storage! t))))
       fields)
@@ -391,7 +399,7 @@
                      case-is wrap unwrap effects with-frame with-saved
                      frame-zeroed new new-owned split-owned with-cleanup
                      free! pack unpack unpack-owned call @mut @own @own? borrow
-                     exists fn allocation-size allocation-source
+                     exists fn allocation-size
                      vec-of with-view with-view! vec-count vec-reserve!
                      vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
     (schwa-error "S4000: reserved checked operation ~a" name)))
@@ -759,18 +767,35 @@
     (and (package-prefix? t) (eq? (layout-def-lib t) home)))
   (define (pack x vars)
     (unless (= (length x) 3) (bad-package))
-    (let* ([l (layout-named (cadr x))] [v (value (caddr x) vars)])
-      (unless (and (local-prefix? l) (resource? v)
-                   (memq (resource-mode v) '(own fresh constructed auto))
-                   (eq? (layout-base (resource-type v)) l))
+    (let* ([l (layout-named (cadr x))] [v (value (caddr x) vars)]
+           [t (cond [(proof? v) (proof-mode v)]
+                    [(resource? v) (resource-type v)]
+                    [else #f])])
+      (unless (and (local-prefix? l) (eq? (layout-base t) l))
         (bad-package))
-      (let ([taken (take! v vars)])
-        (make-resource l (resource-code taken) (resource-mode taken)))))
+      (cond
+        ;; Hiding a loan preserves the caller's scope and initializer.
+        [(loan-only? l)
+         (cond
+           [(proof? v) (scoped l (base v) (proof-steps v))]
+           [(eq? (resource-mode v) 'read-loan)
+            (check-use! v vars #f)
+            (scoped l (resource-code v) '())]
+           [else (bad-package)])]
+        [(and (resource? v)
+              (memq (resource-mode v) '(own fresh constructed auto)))
+         (let ([taken (take! v vars)])
+           (make-resource l (resource-code taken) (resource-mode taken)))]
+        [else (bad-package)])))
   (define (unpack x vars own?)
     (unless (and (>= (length x) 3) (list? (cadr x))
                  (= (length (cadr x)) 2) (id? (caadr x)))
       (bad-package))
-    (let* ([v (resource-id (cadadr x) vars)] [t (and v (resource-type v))])
+    (let* ([arg (cadadr x)] [b (and (id? arg) (assq arg vars))]
+           [v (if (and b (scoped? (cdr b)))
+                  (make-resource (proof-mode (cdr b)) (base (cdr b)) 'read-loan)
+                  (resource-id arg vars))]
+           [t (and v (resource-type v))])
       (unless (and (local-prefix? t) (not (opened? v))) (bad-package))
       (when (and own? (not (consumer-of t))) (bad-package))
       (let* ([write? (not (eq? 'read-loan (resource-mode v)))]
@@ -1449,24 +1474,16 @@
       (when (and (not owned?) (composite? layout)) (bad-linear))
       (let ([pkg (package-of layout)])
         (when pkg
-          (unless (and owned? (not (eq? layout (package-prefix pkg))))
+          (when (or (eq? owned? (loan-only? layout))
+                    (eq? layout (package-prefix pkg)))
             (bad-package))
-          (for-each
-           (lambda (f)
-             (when (and (pair? f) (id? (car f))
-                        (memq (id-name (car f))
-                              (list (package-bytes pkg) (package-source pkg))))
-               (bad-package)))
-           fields)
-          (set! fields
-                (append fields
-                        (if (package-bytes pkg)
-                            (list (list (package-bytes pkg)
-                                        (layout-def-size layout)))
-                            '())
-                        (if (package-source pkg)
-                            (list (list (package-source pkg) 1))
-                            '())))))
+          (let ([bytes (package-bytes pkg)])
+            (when bytes
+              (when (exists (lambda (f) (and (pair? f) (named? (car f) bytes)))
+                            fields)
+                (bad-package))
+              (let ([size (list bytes (layout-def-size layout))])
+                (set! fields (append fields (list size))))))))
       (when (or (sealed-tag layout) (pair? (layout-params layout))
                 (zero? (layout-def-size layout)))
         (row-error layout "expected a fixed layout"))
@@ -1483,6 +1500,15 @@
                 [of (place-of (field-place f))])
            (define (write! v)
              (set! writes (cons (list 'set! slot v) writes)))
+           ;; Every candidate is checked against this concrete witness.
+           (define (target x)
+             (unless (and (list? x) (= (length x) 3)
+                          (named? (car x) 'function)
+                          (named? (cadr x) (sigdef-name of))
+                          (eq? (slot-of (lookup (cadr x))) of)
+                          (id? (caddr x)))
+               (bad-package))
+             (list 'function (private (op-name f)) (caddr x)))
            (when (and owned? (not (owned-field? of))
                       (not (composite? layout)))
              (bad-linear))
@@ -1511,13 +1537,12 @@
                   (lifetime))
                 (write! (car (capture v (list (base v))))))]
              [(slot-modes of)
-              (unless (and (list? init) (= (length init) 3)
-                           (named? (car init) 'function) (id? (cadr init))
-                           (eq? (id-name (cadr init)) (sigdef-name of))
-                           (id? (caddr init)))
-                (bad-package))
-              ;; The inherited field identifies the concrete witness.
-              (write! (list 'function (private (op-name f)) (caddr init)))]
+              (write!
+               (if (and (list? init) (= (length init) 4)
+                        (named? (car init) 'select))
+                   (let* ([a (target (cadr init))] [b (target (caddr init))])
+                     (list 'select a b (scalar (cadddr init) vars)))
+                   (target init)))]
              [(or (nominal? of) (memq of '(i32 i64 f32 f64)))
               (write! (scalar init vars))]
              [else (unsupported)])))))
@@ -1776,6 +1801,7 @@
                   [(projected? v) (project x v vars layout of)]
                   [(resource? v) (bad-linear)]
                   [(and (scoped? v) (eq? (proof-mode v) layout))
+                   (when (slot-modes of) (bad-package))
                    (let ([code (list (car x) (base v))])
                      (cond
                        [word? (car (capture v (list code)))]
@@ -1850,6 +1876,7 @@
          (let* ([arg (cadr x)] [b (and (id? arg) (assq arg vars))]
                 [mem? (and b (storage? (cdr b)))]
                 [v (if mem? (storage-obligation (cdr b)) (value arg vars))])
+           (when (scoped? v) (lifetime))
            (cost 'call x (dispose! (take! v vars) mem?)))]
         [(with-cleanup)
          (carry (with-cleanup x vars)

@@ -67,10 +67,13 @@ function paths() {
         (if stop (return (call other (pass p) n))
             (call go (call (action.inc p) p) p))))))
 (expose "run" run)`;
-  for (const metadata of ['', '[src allocation-source]',
-                          '[bytes allocation-size] [src allocation-source]']) {
-    const e = instantiate(build(prefix.slice(0, -1) + metadata + ')' +
-                                impl + run));
+  const tagged = impl.replace('[count 5]', '[count 5] [src 1]');
+  for (const [fields, body] of [
+    ['', impl], ['[bytes allocation-size]', impl],
+    ['[src i32]', tagged], ['[bytes allocation-size] [src i32]', tagged],
+  ]) {
+    const layout = prefix.slice(0, -1) + fields + ')';
+    const e = instantiate(build(layout + body + run));
     for (let i = 0; i < 12000; i++)
       assert.equal(e.run(i, i % 2), i + (i % 2 ? 10 : 12));
   }

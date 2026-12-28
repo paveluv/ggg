@@ -1,12 +1,13 @@
 # Schwa after M6E3B
 
-**Ownership crosses checked library boundaries.** One parcel library
-wraps three connection implementations. Each complete module matches
-its WAT. The [recursive stream targets](#streams) remain open. Next
-test [hiding a borrowed implementation](#next-composition-tests).
+**A shared loan can hide its implementation.** The eight-byte
+predicate needs only its callback index and threshold. The dynamic
+walk matches every executable byte. Its helper name and the
+[recursive stream targets](#streams) remain open. Next test
+[exact table layout](#next-composition-tests).
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#ownership-across-libraries).
+and [measurements](../SCHWA-CHANGES.md#hiding-a-borrowed-implementation).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -24,8 +25,8 @@ and [measurements](../SCHWA-CHANGES.md#ownership-across-libraries).
 | Streams frozen | Recursive chains, two WAT targets | 777 and 782, gaps open |
 | Libraries done | Hide per-value dispatch | 755 bytes, same delivery client |
 | Ownership done | Store an opaque child | 690, 717 and 849 bytes |
-| Next | Hide a borrowed implementation | Eight-byte predicate |
-| Tables | Preserve a chosen index layout | Both jobs targets |
+| Loans implemented | Eight-byte predicate | 238 core bytes, name gap open |
+| Next | Preserve a chosen index layout | Both jobs targets |
 | Network | Review common links, depth and host | Ordered stream release |
 | CPU default | Make unchecked boundaries explicit | Audited application |
 
@@ -168,13 +169,11 @@ Emit code only for reachable releases. Reuse the same plan for `free!`,
   Rebuild affected plans and callers on edits, even if offsets stay
   unchanged. Verify release order, identity, original extent and exactly
   one release per live owner with a separately instrumented run.
-- Retire mandatory `allocation-source` on the single private heap.
-  [Construction](../schwa/build.schwa#L1619) stores a constant 1.
-  [Release](../meta/checked-runtime.schwa#L118) takes address and size.
-  Honor an explicitly requested field. Keep the true allocation size
-  where erasure hides it and the allocator needs it. Without the source
-  word the example counter and stepper would occupy 16 and 24 heap bytes
-  instead of 24 and 32 after rounding.
+- E3B made `allocation-source` optional. The borrowed predicate review
+  retired it. [Release](../meta/checked-runtime.schwa#L118) takes
+  address and size. Keep the true allocation size where erasure hides
+  it and the allocator needs it. Omitting the source word brought the
+  counter and stepper down to 16 and 24 heap bytes after rounding.
 
 **E3B, second change.** Use verified nonthrowing bounds to omit handlers
 for `with-cleanup` and `with-frame`. Include argument evaluation, later
@@ -567,7 +566,7 @@ and a count.
   any enclosing record. Keep linear handles and owned children in the
   concrete tail of such a package. Structural packages retain their
   common owned links and mandatory size word. A consuming implementation
-  already knows its extent. Omit both metadata fields unless used.
+  already knows its extent. Omit the size unless needed.
 - Both compilers match the entire
   [685-byte WAT](../tests/reference-jobs.wat). One index at offset zero,
   one receiver address and one 12-byte dispatcher suffice. The concrete
@@ -683,19 +682,33 @@ the result, size or speed matches.
    effects and release eligibility reach the wrapper and its caller.
    See the [client exercise](../SCHWA-CHANGES.md#ownership-across-libraries).
 
-3. **Hide a loan.** Test two dynamically selected predicates in a
-   caller's existing frame. Freeze an eight-byte record with a callback
-   index and threshold. A walker may borrow the hidden implementation.
-   Reject escape of either the loan or the callback, recovery of an
-   owner and release through the loan. No heap allocation, size word
-   or dummy consuming slot. The [owned example](../examples/predicate.schwa)
-   uses 12 bytes before rounding. Keep the size where structural release
-   needs it. A statically known predicate should still have a direct path.
+3. **Hide a loan. Implemented, one debug name open.** A prefix with
+   neither a size nor a consumer admits shared loans only. The
+   [caller](../examples/borrowed-predicate.schwa) supplies a frame.
+   The walker takes its existing address, loads the selected callback
+   once and applies it at every visit. The record holds one index and
+   one threshold. Both `select` arms must fit the same slot, concrete
+   receiver and effect bound. A new opening introduces a fresh witness.
+   The [tests](../tests/borrowed-predicate.mjs) refuse escaping loans
+   and callbacks, mixed openings, ownership recovery and release.
 
-   Separately review `allocation-source`. It currently stores 1 on the
-   single heap. Retire the special form if an ordinary immutable field
-   reproduces its ABI and tests. Multiple allocators would require a
-   checked connection between allocation and release.
+   The [direct walk](../examples/static-predicate.schwa) matches the
+   [96-byte target](../tests/reference-static-predicate.wat). For the
+   [dynamic target](../tests/reference-borrowed-predicate.wat), separate
+   decrement and read take two extra bytes. An explicit `local.tee`
+   matches all 238 bytes through the code section. The complete files
+   are 288 vs 282 bytes. The private helper is named `region-object`
+   where the WAT uses `reserve`. Keep the frozen names. Investigate
+   general control of the name section at the next linker review.
+   The point reference also needs to retain its existing helper name.
+
+   The [owned example](../examples/predicate.schwa) keeps the size
+   needed for structural release and uses 12 bytes before rounding.
+   Retired `allocation-source` on the single heap. A prefix field
+   `[who i32]` initialized with `[who 1]` preserves the ABI. Multiple
+   allocators would require a checked connection between allocation
+   and release. See the
+   [client exercise](../SCHWA-CHANGES.md#hiding-a-borrowed-implementation).
 
 4. **Exact table layout.** Retain the [jobs target](../tests/reference-jobs.wat)
    with a reserved null entry. Also test its two non-null callbacks
@@ -757,10 +770,10 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After cross-library ownership](../SCHWA-CHANGES.md#ownership-across-libraries)
-the core is 387,084 bytes, 1,760 below E2 and 41,904 (+12.14%) above M0.
+The [current core](../SCHWA-CHANGES.md#hiding-a-borrowed-implementation)
+is 387,301 bytes, 1,543 below E2 and 42,121 (+12.20%) above M0.
 Keep the 5,000-byte growth reference from E2. Compare the next change
-to the cross-library ownership implementation.
+to the borrowed predicate implementation.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -813,6 +826,10 @@ for comparative claims.
    chunk with the drawing macros. Profile scope expansion and emitted
    handlers on the same sources before changing their representation.
    Preserve the exact global and direction in the instruction audit.
+   Three of eight fixed-input comparisons crossed 1% for borrowed
+   predicates. None repeated on the same CPU and module load order.
+   Keep testing both orders. Profile linking and instruction encoding
+   on the frozen input before attributing a shift to loan checking.
 6. **LF1 timing follow-up, measured.** Both LF2 [fixed-input
    medians](../SCHWA-CHANGES.md#compilation-time) stayed within 1%.
    The 0.37 ms rise on tiny did not repeat. Keep the separate Wasm

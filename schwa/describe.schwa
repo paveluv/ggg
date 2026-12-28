@@ -25,7 +25,8 @@
 
 ;; The client sees eligibility and the bound, never the blocking field.
 (func (release-contract! [l (@ layout-def)])
-  (let ([blocked (layout-def.obligation l)])
+  (let ([loan (loan-only? l)] [blocked (or loan (layout-def.obligation l))])
+    (when loan (attribute! "borrowOnly" "true"))
     (attribute! "structuralRelease" (if blocked "false" "true"))
     (unless blocked
       (attribute! "cleanupEffects"
@@ -145,8 +146,9 @@
            (attribute! "representation" "i32")
            (attribute! "alias" (type-name (alias-def.type a))))]
       [(l layout-def)
-       (if (layout-def.package l)
-           (then (attribute! "existential" "true") (release-contract! l))
+       (when (layout-def.package l) (attribute! "existential" "true"))
+       (if (or (layout-def.package l) (loan-only? l))
+           (release-contract! l)
            (when (layout-def.obligation l)
              (attribute! "linearField"
                          (atom-str (sure c-atoms) (layout-def.obligation l)))))

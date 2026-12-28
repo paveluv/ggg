@@ -50,6 +50,19 @@ assert.equal(turn.offsetBytes, 0);
 assert.equal(turn.slot, 'stream.turn');
 assert.deepEqual(turn.checkedEffects, ['read', 'write']);
 
+const borrowed = 'examples/borrowed-predicate.schwa';
+for (const [name, size] of [['predicate', 4], ['threshold', 8]]) {
+  const [d] = ask(0, 'describe', borrowed, name);
+  assert.equal(d.borrowOnly, true);
+  assert.equal(d.sizeBytes, size);
+  assert.equal(d.structuralRelease, false);
+  assert.equal(d.cleanupEffects, undefined);
+  assert.match(d.constraints, /Shared loans only/);
+}
+assert.equal(ask(0, 'describe', borrowed, 'predicate')[0].existential, true);
+assert.deepEqual(ask(0, 'describe', borrowed, 'walk')[0].checkedEffects,
+                 ['read']);
+
 const jobs = 'examples/jobs.schwa';
 const [job] = ask(0, 'describe', jobs, 'job');
 assert.equal(job.existential, true);
@@ -236,6 +249,22 @@ const source = body => writeFileSync(file,
 `);
 try {
   const pkg = dir.replace('/', ' ');
+  // Public loan rights survive import. Private slots and types stay hidden.
+  writeFileSync(dir + '/loans.schwa', `(library (${pkg} loans) (checked)
+  (export reader))
+(layout reader (exists E) [apply (fn [p (@ E)] -> i32 (effects read))])
+(layout private-cell (sub reader) [x i32])`);
+  writeFileSync(file, `(module (${pkg} input) (checked) (import (${pkg} loans)))
+(func (f) -> i32 42)
+(expose "f" f)`);
+  const [shared] = ask(0, 'describe', file, 'reader');
+  assert.equal(shared.opaque, true);
+  assert.equal(shared.borrowOnly, true);
+  assert.equal(shared.structuralRelease, false);
+  assert.match(shared.constraints, /Shared loans only/);
+  assert.doesNotMatch(JSON.stringify(shared),
+    /existential|private-cell|reader\.apply|sizeBytes|cleanupEffects/);
+
   // The private layout may be existential. Even its existence and the
   // names of the concrete cases stay out of the public descriptions.
   const dynamic = readFileSync('tests/fixtures/dynamic/connections.schwa',

@@ -54,6 +54,7 @@
                      (lib.checked (sure (def.lib l))))
                  (not (sealed-tag l)) (not (layout-def.takes l))
                  (layout-def.size l))
+        (when (and (!= how 5) (loan-only? l)) (invalid-package name))
         (record-used! l)
         (return (record-place l how)))))
   0)
@@ -1322,8 +1323,15 @@
          (set! code (capture (sure proof) (evidence.base (sure proof)))))]
       [(and (nominal? t) (is? sig (nominal-def t))
             (package-base ((@ layout-def) (field.layout f))))
-       (set! code (slot-value (sure-is sig (nominal-def t))
-                              ((@ layout-def) (field.layout f)) x))]
+       (let ([s (sure-is sig (nominal-def t))]
+             [l ((@ layout-def) (field.layout f))])
+         ;; Validate both targets with this substitution. Only the
+         ;; selector is an ordinary expression, evaluated exactly once.
+         (set! code
+           (if (and (headed? x w-select) (= (form-length x) 4))
+               (row (sym w-select) (slot-value s l (second x))
+                    (slot-value s l (third x)) (scalar (third (rest x)) vars))
+               (slot-value s l x))))]
       [else (set! code (scalar x vars))])
     (let ([tail (row (row (sym w-set!) slot code))])
       (form-set-cdr! (construction.last c) tail)
@@ -1769,16 +1777,27 @@
 (func (hide [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
   (unless (and (= (form-length x) 3) (form-id? (second x)))
     (invalid-package x))
-  (let ([t (local-owner (second x))]
-        [(code p) (value (third x) vars)])
-    (unless (and t p (evidence.record (sure p))
-                 (= (resource-mode (evidence.resource (sure p))) 3)
-                 (= (i32 (package-base (sure (evidence.record (sure p)))))
-                    (nth-layout t)))
+  (let ([(code p) (value (third x) vars)]
+        [b (if (and p (evidence.record (sure p)))
+               (package-base (sure (evidence.record (sure p)))) none)])
+    (unless (and b (= (def.lib (sure b)) (base-lib))
+                 (= b (definition (second x))))
       (invalid-package x))
-    (let ([v (sure p)])
+    (let ([v (sure p)] [l (sure b)])
+      (when (loan-only? l)
+        ;; The shared parameter or frame address is already private.
+        ;; Only the visible layout changes. Preserve pending frame setup.
+        (when (evidence.resource v)
+          (unless (= (evidence.state v) shared) (invalid-package x))
+          (use-resource! v vars 1 x))
+        (let ([out (root (evidence.owner v) (evidence.base v)
+                         (evidence.count v) 0 1)])
+          (set! (evidence.record out) l)
+          (set! (evidence.steps out) (evidence.steps v))
+          (return (values none out))))
+      (unless (= (resource-mode (evidence.resource v)) 3) (invalid-package x))
       (use-resource! v vars 3 x)
-      (let ([out (resource t (evidence.base v) 0)])
+      (let ([out (resource (record-place l 7) (evidence.base v) 0)])
         (set! (evidence.source out) (evidence.source v))
         (values code out)))))
 
@@ -1795,15 +1814,19 @@
                  (layout-def.package (sure (evidence.record (sure p)))))
       (invalid-package b))
     (let ([v (sure p)] [id (private "opened")]
-          [state (cond [move live] [(= (evidence.state v) shared) shared]
+          [l (sure (evidence.record v))] [t (evidence.resource v)]
+          [state (cond [move live]
+                       [(or (not t) (= (evidence.state v) shared)) shared]
                        [else exclusive])]
           [mode (if move 3 (if (= state shared) 1 2))]
-          [w (resource (evidence.resource v) id state)])
-      (when (and move (not (layout-def.obligation (sure (evidence.record v)))))
-        (invalid-package b))
-      (use-resource! v vars mode b)
+          [w (resource (if t t (record-place l 5)) id state)])
+      (when (and move (not (layout-def.obligation l))) (invalid-package b))
+      (if t
+        (then
+          (use-resource! v vars mode b)
+          (unless move (set! vars (temporary vars v mode))))
+        (set! code (evidence.base v)))
       (set! (evidence.opening w) w)
-      (unless move (set! vars (temporary vars v mode)))
       (let ([scope (remember vars (first b) w)]
             [forms (body (after x) scope 0)])
         (when (= (evidence.state w) live) (unspent x))
@@ -2105,8 +2128,7 @@
           [(resource-mode t)
            (let ([state (case (resource-mode t)
                           [(1) shared] [(2) exclusive] [else live])])
-             (set! vars (remember vars (if (= (resource-mode t) 3)
-                                        (sym (form-atom name)) name)
+             (set! vars (remember vars (sym (form-atom name))
                                   (resource t name state))))]
           [(owner-param? t)
            (let ([p (root (i32 name) name name 0 3)])

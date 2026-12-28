@@ -1,0 +1,35 @@
+(module (examples borrowed-predicate) (checked))
+
+;; The walker knows neither the payload nor the choice of operation.
+(layout predicate (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))])
+
+(layout threshold (sub predicate) [limit i32])
+
+(macro (make-predicate region flag n)
+  (pack predicate
+    (new region threshold
+      [test (select (function predicate.test above)
+                    (function predicate.test below) flag)]
+      [limit n])))
+
+(func (above [x i32] [env (@ threshold)]) -> i32
+  (> x (threshold.limit env)))
+
+(func (below [x i32] [env (@ threshold)]) -> i32
+  (< x (threshold.limit env)))
+
+(func (walk [f (@ predicate)] [n i32]) -> i32 (effects read)
+  (unpack (p f)
+    (let ([test (predicate.test p)] [hits 0])
+      (when n
+        (loop more
+          (inc! hits (call test (local.tee n (- n 1)) p))
+          (when n (br more))))
+      hits)))
+
+(func (run [flag i32] [limit i32] [n i32]) -> i32
+  (with-frame (r)
+    (walk (make-predicate r flag limit) n)))
+
+(expose "run" run)

@@ -84,7 +84,7 @@ export function descriptions(read, locate) {
       const field = read(key), value = read(val);
       switch (field) {
         case 'opaque': case 'existential': case 'linear':
-        case 'consumesReceiver':
+        case 'consumesReceiver': case 'borrowOnly':
           info[field] = true; break;
         case 'structuralRelease':
           info[field] = value === 'true'; break;
@@ -129,7 +129,9 @@ export function descriptions(read, locate) {
     const fallback = '(' + [name, ...args].join(' ') + ')';
     uses.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
     const cleanup = info.structuralRelease !== false ? {} :
-      info.existential ? {
+      info.borrowOnly ? {
+        constraints: 'Shared loans only. No ownership or release.',
+      } : info.existential ? {
         constraints: 'Use unpack-owned and call a consuming slot exactly once.',
       } : {
         constraints: 'Call a consuming procedure or use with-cleanup. ' +

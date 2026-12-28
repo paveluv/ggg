@@ -3301,20 +3301,20 @@
 (checked)
 (layout box (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
-  [bytes allocation-size] [who allocation-source])
+  [bytes allocation-size])
 (func (bad [a (@ box)] [b (@ box)]) -> i32
   (unpack (p a) (unpack (q b) (call (box.get p) q))))
 ;;; a slot cannot escape its receiver
 (checked)
 (layout box (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
-  [bytes allocation-size] [who allocation-source])
+  [bytes allocation-size])
 (func (bad [a (@ box)]) -> i32 (unpack (p a) (box.get p)))
-;;; an existential record must carry its allocation size
+;;; an existential record cannot declare two allocation sizes
 (checked)
 (layout box (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
-  [who allocation-source])
+  [bytes allocation-size] [again allocation-size])
 ;;; one child cannot be moved into two fields
 (checked)
 (layout point [x i32])

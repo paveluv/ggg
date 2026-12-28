@@ -103,7 +103,7 @@
    konst-busy
    what-whole what-float what-string
    field field-new layout-def layout-new macro-def macro-new
-   package package-base consuming-tail? slot-kind owned-field
+   package package-base loan-only? consuming-tail? slot-kind owned-field
    gvar gvar-new sig sig-new tagdef tag-new alias-def alias-new
    tabledef table-new placed elemdef elems-new
    asidedef aside-new memdef memory-new
@@ -1847,7 +1847,7 @@
 ;; many where it is a field of another; and the names of its fields'
 ;; operators, atoms, which go where its own name does.
 (layout owned-field [field (@ field)] [next (@? owned-field)])
-(layout package [bytes (@? field)] [source (@? field)])
+(layout package [bytes (@? field)] [exclusive i32])
 (def-record layout-def [size i32] [names (vec i32)] [align i32]
   [needs i32]                           ; zero bits cannot form this record
   [used i32]                            ; already used before sealing
@@ -1875,6 +1875,14 @@
   (when-some (b (layout-def.base l))
     (when (layout-def.package b) (return b)))
   none)
+
+;; With neither a structural release nor a consumer, both the prefix
+;; and its direct implementations admit shared loans only.
+(func (loan-only? [l (@ layout-def)]) -> i32
+  (when-some (b (package-base l)) (set! l b))
+  (when-some (p (layout-def.package l))
+    (return (not (or (package.bytes p) (layout-def.obligation l)))))
+  0)
 
 ;; Only a consuming operation can settle a concrete owner's hidden fields.
 (func (consuming-tail? [l (@ layout-def)]) -> i32

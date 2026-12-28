@@ -261,9 +261,14 @@ openings. `S6005` covers unspent or already consumed receivers.
 
 In [jobs](../examples/jobs.schwa), `describe` reports
 `structuralRelease` as false on `job` and `consumesReceiver` as true
-on `job.finish`. Call it inside `unpack-owned`. For a package with only
-borrowing slots, `structuralRelease` is true and `cleanupEffects`
+on `job.finish`. Call it inside `unpack-owned`. With a size word and
+only borrowing slots, `structuralRelease` is true and `cleanupEffects`
 includes `read` for the concrete size.
+
+In [the frame example](../examples/borrowed-predicate.schwa), both
+`predicate` and `threshold` report `borrowOnly` as true. They permit
+shared loans only. There is no cleanup contract. An imported opaque
+type publishes the same restriction while hiding the slots and size.
 
 For [checked vectors](language.md#checked-vectors), try `describe`
 on `vec-of`, `with-view!` and `vec-try-reserve!`. Inside a view of

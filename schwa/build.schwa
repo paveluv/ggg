@@ -160,11 +160,11 @@
                          [else (type-named x line)]))))
         (set! p (form-cdr p)))
       ;; Keep source identities until all duplicate checks are done.
-      ;; A split still needs its owner's address under a scalar shadow.
+      ;; Saved loans and split owners survive a scalar shadow.
       (when (lib.checked (sure c-lib))
         (for (i 0 params)
           (let ([t (^ (+ ((@ i32) types) i))])
-            (when (or (= (resource-mode t) 3) (owner-param? t))
+            (when (or (resource-mode t) (owner-param? t))
               (let ([slot (+ ((@ (@ form)) names) i)])
                 (set! (^ slot)
                       (form-ident (sure c-forms) (form-atom (^ slot)) 0)))))))
@@ -1510,7 +1510,8 @@
       (fail-at c-path line (text->str c-who why))))
   (* (i32 n) each))
 
-;; No heap-only record can be copied or reached through a raw reference.
+;; No package or linear record can be copied or reached through a raw
+;; reference. A loan-only implementation still requires a checked new.
 (func (heap-only! [l (@ layout-def)] [x (@? form)] [line i32])
   (when (packaged? l) (bad-package x line))
   (when (layout-def.children l) (bad-owner x line)))
@@ -1576,7 +1577,8 @@
   (when c
     (record-used! l)
     (when (or (layout-def.package l)
-              (and (package-base l) (not (construction.heap (sure c)))))
+              (and (package-base l) (not (construction.heap (sure c)))
+                   (not (loan-only? l))))
       (bad-package row line))
     (when (or (layout-def.takes l) (not (layout-def.size l)) (sealed-tag l))
       (row-error l row line "expected a fixed layout" none)))
@@ -1647,16 +1649,14 @@
     (when-some (b (package-base l))
       (unless (and c dest) (bad-package row line))
       (let ([p (sure (layout-def.package b))] [fields (layout-def.names b)])
-        (for (j 0 2)
-          (when-some (f (if j (package.source p) (package.bytes p)))
-            (for (i 0 (vec-count fields))
-              (when (= (vec-i32 fields i) (def.atom f))
-                (let ([key (vec-i32 names i)])
-                  (when (map-has? seen key) (bad-package row line))
-                  (map-put! seen key 2))))
-            (init-field! (sure c) (list2 (definition-id f) dest line) f
-                         (form-int (sure c-forms)
-                                   (if j 1 (i64 (layout-def.size l)))))))))
+        (when-some (f (package.bytes p))
+          (for (i 0 (vec-count fields))
+            (when (= (vec-i32 fields i) (def.atom f))
+              (let ([key (vec-i32 names i)])
+                (when (map-has? seen key) (bad-package row line))
+                (map-put! seen key 2))))
+          (init-field! (sure c) (list2 (definition-id f) dest line) f
+                       (form-int (sure c-forms) (i64 (layout-def.size l)))))))
     (for (i 0 (vec-count names))
       (let ([key (vec-i32 names i)])
         (unless (map-has? seen key)
@@ -1842,6 +1842,8 @@
                            (or (not found) (and (= found 5) (= mode 5))))
                 (bad-package p line))
               (set! found mode)
+              (when (= mode 6)
+                (set! (package.exclusive (sure (layout-def.package l))) 1))
               (when (= mode 7) (set! (layout-def.obligation l) who))
               (set! t (record-place l mode))))
           (set! (^ (+ types n)) t)
@@ -1932,8 +1934,8 @@
        (set! t (read-slot l who (sure witness) (sure type) line))
        (set! slot 1)]
       [(and witness (form-id? type)
-            (one-of (form-atom type) w-allocation-size w-allocation-source))
-       (set! special (form-atom type))]
+            (= (form-atom type) w-allocation-size))
+       (set! special 1)]
       [(not (scalar? type))
        (unless (form-id? type) (bad-word l f line))
        (set! t (type-of-name type))
@@ -1951,11 +1953,8 @@
       (when special
         (let ([p (sure (layout-def.package l))]
               [field (sure-is field (lib-ref c-lib who))])
-          (if (= special w-allocation-size)
-              (then (when (package.bytes p) (bad-package f line))
-                    (set! (package.bytes p) field))
-              (else (when (package.source p) (bad-package f line))
-                    (set! (package.source p) field)))))
+          (when (package.bytes p) (bad-package f line))
+          (set! (package.bytes p) field)))
       (values end size slot))))
 
 (func (packaged? [l (@ layout-def)]) -> i32
@@ -1989,7 +1988,7 @@
           (bad-package x line))
         (set! witness (form-car (form-cdr x)))
         (set! (package.bytes p) none)
-        (set! (package.source p) none)
+        (set! (package.exclusive p) 0)
         (set! (layout-def.package (sure l)) p)
         (set! (layout-def.needs (sure l)) 1)
         (set! protected 1)
@@ -2106,8 +2105,7 @@
             [(and (lib.checked (sure c-lib))
                   (or (headed? type w-fn)
                       (and (form-id? type)
-                           (one-of (form-atom type)
-                                   w-allocation-size w-allocation-source))))
+                           (= (form-atom type) w-allocation-size))))
              (bad-package f line)]
             ;; several of a thing, [hawks hawk 8]: room for so many, and
             ;; the field's word gives where the first is
@@ -2217,9 +2215,11 @@
     (when-some (p (layout-def.package (sure l)))
       ;; A concrete consumer knows the extent. Only a structural
       ;; release needs the dynamic size and a common traversal plan.
-      (unless (and slots (if (layout-def.obligation (sure l))
-                             (not (layout-def.children (sure l)))
-                             (!= (package.bytes p) none)))
+      (when (or (not slots)
+                (and (layout-def.children (sure l))
+                     (or (layout-def.obligation (sure l))
+                         (not (package.bytes p))))
+                (and (package.exclusive p) (loan-only? (sure l))))
         (bad-package form line)))
     ;; Padding can cross the limit even if the final field fits.
     (set! at (* most (/u (+ at (- most 1)) most)))

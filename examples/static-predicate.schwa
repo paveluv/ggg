@@ -1,0 +1,14 @@
+(module (examples static-predicate) (checked))
+
+;; The same visit order with a statically known predicate.
+(func inline (above [x i32] [limit i32]) -> i32 (> x limit))
+
+(func (run [limit i32] [n i32]) -> i32
+  (let ([hits 0])
+    (when n
+      (loop more
+        (inc! hits (above (local.tee n (- n 1)) limit))
+        (when n (br more))))
+    hits))
+
+(expose "run" run)

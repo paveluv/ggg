@@ -46,7 +46,7 @@ function examples() {
   console.log('stream and predicate callbacks and dispatch match WAT');
 }
 
-const meta = '[bytes allocation-size] [who allocation-source]';
+const meta = '[bytes allocation-size] [who i32]';
 const slot = '(fn [p (@ E)] -> i32 (effects read))';
 const base = `(layout box (exists E)
   [get ${slot}] [other ${slot}]
@@ -60,19 +60,19 @@ const payload = `
 `;
 const fields = `[get (function box.get read-cell)]
     [other (function box.other read-other)]
-    [value n]`;
+    [value n] [who 1]`;
 const make = `(func (make [n i32]) -> (@own box)
   (pack box (new-owned cell ${fields})))
 `;
 const ready = base + payload + make;
 const shifted = `(layout box (exists E)
-  [tag i32] [who allocation-source] [get ${slot}] [bytes allocation-size])
+  [tag i32] [who i32] [get ${slot}] [bytes allocation-size])
 ${payload}
 (func (make [n i32]) -> (@own box)
   (pack box (new-owned cell
-    [tag 7] [get (function box.get read-cell)] [value n])))
+    [tag 7] [get (function box.get read-cell)] [value n] [who 1])))
 `;
-const compact = shifted.replace('[who allocation-source] ', '');
+const compact = shifted.replace('[who i32] ', '').replace(' [who 1]', '');
 const entry = expr => `
 (func (run [n i32]) -> i32 ${expr})
 (expose "run" run)`;
@@ -103,7 +103,7 @@ function scopes() {
 (func (sum [a (@ item)] [x i32] [b (@ item)]) -> i32
   (+ (item.value a) x (item.value b)))
 (func (new-item [v i32]) -> (@own pair)
-  (pack pair (new-owned item [add (function pair.add sum)] [value v])))
+  (pack pair (new-owned item [add (function pair.add sum)] [value v] [who 1])))
 (func (visit [p (@ pair)]) -> i32 (effects read)
   (unpack (q p) (call (pair.add q) q 2 q)))
 `;
@@ -122,7 +122,7 @@ function scopes() {
 (func (run [x f32] [y i64]) -> i64
   (with-owned ([s (pack choice
                    (new-owned record [pick (function choice.pick pick)]
-                                    [limit 1.5] [fallback 23]))])
+                                    [limit 1.5] [fallback 23] [who 1]))])
     (unpack (p s) (call (choice.pick p) x p y))))
 (expose "run" run)`));
   assert.equal(choice.run(1.5, 7n), 23n);
@@ -131,8 +131,8 @@ function scopes() {
 }
 
 function release() {
-  // The two generated fields can occur at any offsets. Check the
-  // concrete 20-byte size, heap source 1 and an ordinary prefix field.
+  // An ordinary immutable word preserves the former source field's ABI.
+  // The compiler still supplies the concrete size for structural release.
   const e = instantiate(build(shifted + entry(`
   (with-owned ([s (make n)])
     (unpack (p s)
@@ -141,8 +141,12 @@ function release() {
   assert.equal(e.run(0), 2017);
   assert.equal(e.run(3), 2020);
 
-  // Dropping the source word must shrink both the prefix and the
-  // allocation, preserving dispatch and the original size on release.
+  // The heap allocates from the high end. Freeing this record coalesces
+  // with the lower block, leaving all five words intact for inspection.
+  assert.deepEqual([...new Int32Array(e.memory.buffer, 32 + 65536 - 24, 5)],
+                   [7, 1, 1, 20, 3]);
+
+  // Dropping the ordinary word shrinks both prefix and allocation.
   const small = instantiate(build(compact + entry(`
   (with-owned ([s (make n)])
     (unpack (p s)
@@ -191,9 +195,13 @@ function diagnostics() {
     '(fn [p (@? E)] -> i32 (effects))',
   ]) reject(base.replace(slot, field));
   for (const metadata of [
-    '', '[who allocation-source]',
-    meta + ' [more allocation-size]', meta + ' [heap allocation-source]',
+    '[who allocation-source]',
+    '[bytes allocation-size] [who allocation-source]',
+    meta + ' [more allocation-size]', meta + ' [who i32]',
   ]) reject(base.replace(meta, metadata));
+  reject('(layout box (exists E) [who i32])');
+  reject('(layout box (exists E) [bytes allocation-size])');
+  reject(ready.replace(meta, '[who i32]'));
   reject(ready + '(layout indirect (sub cell) [x i32])');
   reject(base.replace('(effects read)', ''), /S6003/);
   reject(base.replace('(effects read)', '(effects bogus)'), /S6003/);
@@ -248,10 +256,11 @@ function diagnostics() {
 (func (bad [s (@ box)]) -> i32
   (unpack (p s) (no-checks (call (box.get p) p))))`, /S4002/);
 
-  // Direct construction of a prefix cannot forge a usable package.
+  // The size is generated. Every user field needs exactly one initializer.
   for (const [initializer, why] of [
     [fields + ' [bytes 20]', /S6006/],
-    [fields + ' [who 1]', /S6006/],
+    [fields + ' [who 1]', /S5001/],
+    [fields.replace(' [who 1]', ''), /S5001/],
     [fields.replace('[get (function box.get read-cell)]', ''), /S5001/],
     [fields + ' [get (function box.get read-cell)]', /S5001/],
   ]) reject(ready + `
@@ -282,8 +291,7 @@ function diagnostics() {
        (let ([q (pack box p)]) (free! p) q))`,
   ]) reject(ready + decl, /S6005/);
 
-  // Substitution through either name, even before packing, would
-  // invalidate the callback signatures or the allocation extent.
+  // Every prefix field is immutable through either name, even before packing.
   for (const owner of ['box', 'cell']) {
     for (const field of ['get', 'other', 'bytes', 'who']) {
       reject(ready + `

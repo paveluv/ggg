@@ -2109,7 +2109,7 @@ line 8: bad: S6006: use the receiver from the same unpack as the callback
 > a slot cannot escape its receiver
 line 7: bad: S6006: invalid existential record
   in (unpack (p a) (box.get p))
-> an existential record must carry its allocation size
+> an existential record cannot declare two allocation sizes
 line 4: S6006: invalid existential record
 > one child cannot be moved into two fields
 line 7: bad: S6005: linear value already consumed

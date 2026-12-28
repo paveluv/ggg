@@ -14,9 +14,180 @@ explicit cleanup (M6E1), existential records (M6E2), owned fields
 of linear handles, checked opaque records, drawing scopes and linear
 fields (LF1 and LF2), opaque release contracts (LF3), consuming
 existential openings (LF4), private existential records and ownership
-across libraries. See the
+across libraries, followed by borrowed existential records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Hiding a borrowed implementation
+
+The [dynamic predicate](examples/borrowed-predicate.schwa) puts a
+function index and threshold in the caller's frame. A `select` chooses
+between signed greater-than and less-than. The walker counts matches
+on a descending visit to each integer in the unsigned range [0, n).
+It borrows the original address, loads the callback once and uses one
+indirect call per visit. Hiding the concrete type adds no allocation,
+pointer, tag, size field or cleanup.
+
+```scheme
+(layout predicate (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))])
+
+(layout threshold (sub predicate) [limit i32])
+
+(macro (make-predicate region flag n)
+  (pack predicate
+    (new region threshold
+      [test (select (function predicate.test above)
+                    (function predicate.test below) flag)]
+      [limit n])))
+```
+
+With neither a size nor a consumer, the prefix and its direct
+implementations admit only shared loans. Each slot must take shared
+receivers. Neither layout may contain linear fields. The compiler
+checks both targets against the same nominal slot, concrete receiver
+and effects, even if the selector is constant. A local or forwarded
+loan keeps its original lifetime through `pack`. A fresh `unpack`
+ties any saved callback to the exact receiver from that opening.
+Both compilers give resource parameters private identities, so a
+scalar shadow cannot redirect a saved loan.
+
+### Reproduction and replacement
+
+The [dynamic](tests/reference-borrowed-predicate.wat) and
+[direct](tests/reference-static-predicate.wat) targets were frozen
+in `0c5c0c3` before the implementation. They use a reserved table
+index zero for dynamic dispatch and no table at all for the
+[known predicate](examples/static-predicate.schwa).
+
+| Walk | WAT bytes | Checked bytes | Walker body, WAT / checked |
+|---|---:|---:|---:|
+| Known operation, inline | 96 | 96 | 33 / 33 |
+| Dynamic, separate `dec!` and read | 282 | 290 | 44 / 46 |
+| Dynamic, `(local.tee n (- n 1))` | 282 | 288 | 44 / 44 |
+
+**The direct target matches completely. The dynamic target stays
+open.** Both compilers match the first 238 bytes through the last
+instruction, including the shared arena, table, locals, stores and
+all five bodies. The custom name section has 50 bytes in Schwa and
+44 in the WAT. The only changed name is the arena helper,
+`region-object` in Schwa and `reserve` in the WAT. The existing
+[point target](tests/reference-point.wat) needs `region-object`.
+Keep both references intact. The [comparison](tests/borrowed-predicate.mjs)
+checks the executable and accounts for every remaining byte.
+
+Medians on CPUs 7 and 15, in that order, after 18 warmups and 123
+timed batches. Rotate the two compiles and three execution batches.
+Compile with fresh instances of a cached module including file I/O.
+Each execution batch makes 131,072 calls from JS, visiting 64 inputs
+per call with thresholds cycling from 0 to 63. The dynamic version
+alternates callbacks. The static version always tests greater-than.
+
+| Walk | Compile ms | WAT ns/call | Schwa ns/call |
+|---|---:|---:|---:|
+| Direct | 0.277 / 0.270 | 15.40 / 15.38 | Same module |
+| Dynamic | 0.447 / 0.440 | 23.81 / 23.81 | 23.74 / 23.71 |
+
+- Both compilers agree on the checked modules. Tests exercise signed
+  extremes, empty walks, exact field offsets, a canary after byte
+  eight and 12,000 calls per entry. A leaking frame would run out
+  after 8,192 calls. Another test combines different layouts and checks
+  shadowing and single evaluation. The suite rejects 41 invalid uses
+  plus four across an opaque import. [Descriptions](tests/checked-tool.mjs)
+  publish `borrowOnly` without disclosing the private representation.
+- [Both REPLs](tests/existential-session.mjs) roll back adding a size
+  to a live frame layout, substituting a different concrete type on
+  the unselected arm or exceeding that arm's effect bound. A valid
+  callback edit changes the result. They also reject removal of the
+  size needed by an existing structural owner.
+- A fresh agent received the shared predicate declaration, constructor
+  contract and call syntax. Its first caller summed the results for
+  `x` and `x + 1`, returning −1 early for negative `x` after construction.
+  Without seeing the implementation it worked unchanged with an
+  eight-byte threshold and a twelve-byte variant with a field inserted
+  before the limit. Both compilers agreed on both programs, each run
+  24,000 times. Adding `free!` gave `S6002` in both. That diagnostic
+  could identify the originating frame. This was one small exercise.
+
+### Retired allocation-source
+
+On the single heap, `allocation-source` always wrote 1. Release takes
+only an address and size. Use an immutable prefix field `[who i32]`
+and supply `[who 1]` at construction if a layout needs that word.
+The [owned predicate](examples/predicate.schwa) still uses 12 bytes
+before rounding, including its true size. A consuming implementation
+may omit even the size.
+
+The old compiler built three variants with each spelling. After
+12,000 calls per variant, results and complete memories agreed. The
+696-byte consuming case without a size also matched byte for byte.
+In the 576-byte structural example and 703-byte sized consuming case,
+four bytes differ. The ordinary initializer now precedes the generated
+size store. The [layout](tests/existential.mjs) and [jobs](tests/jobs.mjs)
+tests retain the offsets and immutable fields. A future second heap
+would need checked allocator provenance.
+
+### Compiler cost against cross-library ownership
+
+Baseline `21cfb65`. Schwa compiler sources grew 32 lines and 1,477
+bytes. The Chez build, bootstrap and successive self-builds agree.
+The core is 42,121 bytes above M0 (+12.20%) and 1,543 below E2.
+
+| Metric | Baseline | Borrowed | Change |
+|---|---:|---:|---:|
+| Core bytes | 387,084 | 387,301 | +217 (+0.056%) |
+| REPL bytes | 337,161 | 337,387 | +226 (+0.067%) |
+| Tool backend bytes | 399,606 | 399,887 | +281 (+0.070%) |
+| Self-build requests | 1,250,831 | 1,251,117 | +286 |
+| Requested bytes | 39,545,824 | 39,557,317 | +11,493 |
+| Rounded bytes | 39,969,064 | 39,980,608 | +11,544 |
+| Peak arena bytes | 41,018,960 | 41,020,320 | +1,360 |
+
+Static sizes fell by 32 bytes each to 144,384, 132,816 and 144,960.
+The nine frozen inputs were self, Tailwind, tiny, linear fields,
+streams, owned predicate, delivery, jobs and parcel. All binaries and
+peak arena sizes were unchanged. A control restoring just the removed
+atom accounted for the small allocation deltas on the first three.
+Also restoring the old parameter naming rule accounted for the rest.
+Keep the private identities. [Repeated layouts](schwa-review/check-mission.mjs)
+still produce 517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes.
+
+Node 26.14.0 on a shared Threadripper PRO 9965WX.
+[Fresh processes](tools/compiler-growth.mjs) ran 61 alternating pairs
+per pinned CPU after three warmups. Paired change is the median of
+changes within pairs.
+
+| Input | CPU | Median ms, old → new | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| Self | 7 | 134.99 → 134.50 | −0.37% | 136.89 → 136.97 | −0.28% |
+| Self | 15 | 135.33 → 135.47 | +0.10% | 139.28 → 137.93 | −0.09% |
+| Tailwind | 7 | 58.26 → 58.50 | +0.41% | 60.29 → 59.51 | 0.00% |
+| Tailwind | 15 | 58.23 → 58.06 | −0.29% | 60.15 → 59.69 | −0.52% |
+| Tiny | 7 | 20.29 → 20.38 | +0.46% | 22.24 → 21.63 | +0.31% |
+| Tiny | 15 | 20.40 → 20.22 | −0.85% | 21.81 → 21.57 | −0.22% |
+
+[Fixed input](schwa-review/cleanup-cost.mjs) used the frozen baseline
+compiler sources. Each run used 201 alternating pairs after five
+warmups per CPU and module construction order, with fresh instances.
+
+| Run | First | CPU | Median ms, old → new | Change | p95 ms | Paired |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | Old | 7 | 45.867 → 46.469 | +1.31% | 49.145 → 50.589 | +1.27% |
+| 1 | Old | 15 | 45.873 → 46.597 | +1.58% | 50.210 → 49.980 | +1.55% |
+| 1 | New | 7 | 46.233 → 46.385 | +0.33% | 50.263 → 50.587 | +0.52% |
+| 1 | New | 15 | 46.899 → 46.526 | −0.79% | 50.992 → 50.814 | −0.34% |
+| 2 | Old | 7 | 47.253 → 47.191 | −0.13% | 53.964 → 53.975 | −0.04% |
+| 2 | Old | 15 | 46.241 → 46.650 | +0.88% | 50.338 → 50.814 | +1.00% |
+| 2 | New | 7 | 47.245 → 46.864 | −0.81% | 53.592 → 51.394 | −0.64% |
+| 2 | New | 15 | 46.445 → 47.021 | +1.24% | 51.285 → 51.740 | +1.17% |
+
+Three of eight fixed-input medians crossed the 1% review target.
+None repeated with the same CPU and order. Sampling 100 builds per
+compiler on CPU 12 with Node's profiler put `link-row!`, `ex` and
+`put-instr!` first on both builds. Layout definition accounted for
+about 0.1% on each. This input compiles ordinary Schwa, so it cannot
+isolate the cost of checking a borrowed package. Keep tracking the
+variation at the linker review.
 
 ## Ownership across libraries
 

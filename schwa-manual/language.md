@@ -287,7 +287,8 @@ re-exports and inferred results. A caller can inspect it with
 |---|---|---|
 | Permitted | `write release` | Use `free!` or `with-owned` |
 | Permitted | `read write release` | Same, allowing reads during release |
-| Unavailable | No structural action | Transfer to a consumer or return it |
+| Explicit consumer | No structural action | Transfer or return the owner |
+| Shared loans only | None | Lend to another shared parameter |
 
 The compiler supplies the allocator and original extents. Following
 child links needs `read`, even if a particular optional child is
@@ -571,6 +572,8 @@ elements and `n` for 1 through 16,382. The last eight bytes of the
   `(new inner link [ptr p])` can refer to `p` in an outer region.
   The reverse would leave a dangling reference. The same rule holds
   inside embedded rows. No callback can capture a local environment.
+  A [borrowed existential](#hiding-a-borrowed-implementation) can
+  pair a checked callback with its explicit receiver in this frame.
 - Nested scopes and calls share a 64 KiB [arena](../meta/checked-runtime.schwa)
   per instance when frame allocation is used. It lives in linear memory,
   separate from the Wasm call stack. A mutable global holds the number
@@ -991,10 +994,64 @@ reusing the allocation never changes a snapshot.
 
 ### Checked existential records
 
-A package can hide which concrete record it owns. The common prefix
-contains the callback indices, so the one address also serves as the
-receiver. See [two mutable streams](../examples/streams.schwa) and
-[a read-only predicate](../examples/predicate.schwa).
+A package hides the concrete record behind a shared loan or an owner.
+The common prefix holds callback indices. The original address is also
+the receiver. The declaration determines which operations are possible.
+
+| Prefix | Construct | What `pack` passes on |
+|---|---|---|
+| Shared slots, no size | `new` in a frame | A shared loan |
+| Size, no consumer | `new-owned` | A structurally releasable owner |
+| Consuming slot | `new-owned` | An owner requiring explicit disposal |
+
+#### Hiding a borrowed implementation
+
+In [the borrowed predicate](../examples/borrowed-predicate.schwa), the
+caller chooses one of two operations and stores the threshold once.
+A walker accepts any implementation through `(@ predicate)`.
+
+```scheme
+(layout predicate (exists E)
+  [test (fn [x i32] [env (@ E)] -> i32 (effects read))])
+(layout threshold (sub predicate) [limit i32])
+
+(macro (make-predicate region flag n)
+  (pack predicate
+    (new region threshold
+      [test (select (function predicate.test above)
+                    (function predicate.test below) flag)]
+      [limit n])))
+
+(func (run [flag i32] [limit i32] [n i32]) -> i32
+  (with-frame (r)
+    (walk (make-predicate r flag limit) n)))
+```
+
+- Both operations take `[x i32] [env (@ threshold)]` and return `i32`.
+  A slot initializer accepts one `function` or a `select` between
+  two such functions. Both must implement that exact slot for this
+  concrete layout and meet its effect bound, even for a constant
+  selector. The test expression runs once in field order.
+- With neither a size nor a consumer, every slot takes shared receivers.
+  Both layouts admit only shared places and contain no linear fields.
+  The first four bytes hold the index. The next four hold the limit.
+  The caller needs no heap, allocation metadata or release operation.
+- `pack` can hide a direct construction, a frame binding or a shared
+  parameter of the concrete type. It preserves the lifetime and leaves
+  the original binding usable. Bind the package in a `let` to open it
+  locally, or pass it directly. Neither the loan nor an opened callback
+  can escape. `free!`, `with-owned` and `unpack-owned` require ownership.
+- In `walk`, `(unpack (p f) ...)` introduces a fresh receiver type.
+  Save `(predicate.test p)` in a local `test` before the loop and use
+  `(call test x p)` on each visit. The table index is loaded just once.
+  With a [known predicate](../examples/static-predicate.schwa), an
+  inline call needs neither a table nor a record.
+
+#### Hiding an owned implementation
+
+The [owned predicate](../examples/predicate.schwa) adds one word.
+It can be returned from a constructor and later released. The
+[stream example](../examples/streams.schwa) also uses exclusive loans.
 
 ```scheme
 (layout predicate
@@ -1027,21 +1084,21 @@ receiver. See [two mutable streams](../examples/streams.schwa) and
   is significant. Only shared receivers may repeat in a slot. A second
   receiver alongside an exclusive loan or transfer gives `S6006` at
   the declaration, even if the slot is never called.
-- Give each concrete implementation a direct `sub` prefix. Use
-  `new-owned` and initialize every user field. The checker substitutes
+- Give each concrete implementation a direct `sub` prefix. Initialize
+  every user field. The checker substitutes
   the concrete type in each slot, including unused ones. The slot name,
   receiver permissions and other types must match exactly. The target's
   effects must fit the bound. Ordinary fields can hold numbers or
   non-linear handles. Prefix fields are immutable, even before packing.
-- With only borrowing slots, put owned children in the common
-  prefix and reserve one `allocation-size` field. It holds the concrete byte
-  size before the heap rounds up to a multiple of eight. The single
-  private heap needs no allocator identifier. If you also declare
-  `[who allocation-source]`, it occupies one word at that position
-  and holds 1. Both metadata fields are read-only `i32` values.
-  No frame, buffer, static row or embedded record can hold a package
-  or a concrete implementation.
-- `pack` consumes the concrete owner. `unpack` borrows a named
+- For structural release, put owned children in the common prefix
+  and reserve one `allocation-size` field. It holds the read-only
+  concrete byte size before the heap rounds up to a multiple of eight.
+  The single private heap needs no allocator identifier. If an ABI
+  needs a constant word, use an ordinary immutable prefix field such
+  as `[who i32]` and initialize it with `[who 1]`. Keep both the package
+  and the implementation out of buffers, static rows and embedded
+  fields. Only the shared form above admits frame construction.
+- On an owner, `pack` consumes the concrete binding. `unpack` borrows a named
   package once. Bind a computed owner with `with-owned` or `let`
   first. Only the former schedules cleanup. The opening can yield
   a scalar or finish without a value. Its receiver and slot values
@@ -1093,9 +1150,8 @@ release the storage at its known size. The entire dispatch is
   slots. Neither the receiver nor a saved callback may escape.
 - Keep linear handles and owned fields in the concrete tail of a
   consuming package. The common prefix can hold immutable data and
-  operations. Both `allocation-size` and `allocation-source` are optional
-  here. Declaring either adds one initialized word. The package still
-  needs explicit disposal even if both are present.
+  operations. An optional `allocation-size` adds one initialized word.
+  The package still requires explicit disposal when it is present.
 
 The [stream chain](../examples/stream-chain.schwa) builds a chain of
 runtime-selected depth. Only a layer has a `[below (@own stream)]`

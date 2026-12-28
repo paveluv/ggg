@@ -320,24 +320,25 @@ const packages = {
   ...owners,
   exampleContext: `(layout box (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
-  [bytes allocation-size] [who allocation-source])
+  [bytes allocation-size])
 (layout cell (sub box) [value i32])
 (func (read-cell [p (@ cell)]) -> i32 (cell.value p))
 (func (cell-42) -> (@own cell)
   (new-owned cell [get (function box.get read-cell)] [value 42]))
 (func (box-42) -> (@own box) (pack box (cell-42)))`,
-  constraints: 'Use an initialized owner and sealed slots. Each unpack ' +
+  constraints: 'Use an initialized record and sealed slots. Each unpack ' +
     'introduces a fresh receiver type.',
   failure: 'S6006 for a mismatched package or opening. S6005 for loan misuse.',
 };
-add('pack', ['prefix', 'owner'],
-  'Consume the concrete owner and hide its type.',
-  '(with-owned ([b (pack box (cell-42))]) (box.bytes b))', 16, {
-    ...packages, invalidation: 'The original owner is spent.',
+add('pack', ['prefix', 'implementation'],
+  'Hide the concrete type. Move an owner or preserve a shared loan.',
+  '(with-owned ([b (pack box (cell-42))]) (box.bytes b))', 12, {
+    ...packages,
+    invalidation: 'An owner is spent. A loan keeps its original lifetime.',
   });
 add('unpack', [binding, body],
   'Borrow the named package once for the body.',
-  '(with-owned ([b (box-42)]) (unpack (p b) (box.bytes p)))', 16, {
+  '(with-owned ([b (box-42)]) (unpack (p b) (box.bytes p)))', 12, {
     ...packages, signature: '(unpack (receiver package) body ...)',
     invalidation: 'The receiver and its slots expire together.',
   });
@@ -359,8 +360,15 @@ add('unpack-owned', [binding, body],
   });
 add('call', ['slot', 'arguments ...'],
   'Read the slot first, then evaluate arguments from left to right.',
-  '(with-owned ([b (box-42)]) (unpack (p b) (call (box.get p) p)))', 42, {
+  `(with-frame (r)
+  (let ([b (pack reader (new r number
+             [get (function reader.get read-number)] [value 42]))])
+    (unpack (p b) (call (reader.get p) p))))`, 42, {
     ...packages, mutations: 'Includes the declared effects of the slot.',
+    exampleContext: `(layout reader (exists T)
+  [get (fn [p (@ T)] -> i32 (effects read))])
+(layout number (sub reader) [value i32])
+(func (read-number [p (@ number)]) -> i32 (number.value p))`,
   });
 const vectors = {
   ...checked, exampleContext: '', hostContract,

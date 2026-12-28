@@ -126,7 +126,7 @@ function cleanupPaths() {
 
 const prefix = `(layout reader (exists T)
   [get (fn [p (@ T)] -> i32 (effects read))]
-  [bytes allocation-size] [who allocation-source])
+  [bytes allocation-size] [who i32])
 (layout cell (sub reader) [value i32])
 (func (read-cell [c (@ cell)]) -> i32 (cell.value c))
 `;
@@ -140,10 +140,10 @@ function packages() {
 (layout wrapper (exists W)
   [get (fn [w (@ W)] -> i32 (effects read))]
   [left (@own reader)] [right (@own? cell)]
-  [bytes allocation-size] [who allocation-source])
+  [bytes allocation-size] [who i32])
 (layout outer (sub wrapper) [delta i32])
 (func (new-cell [n i32]) -> (@own cell)
-  (new-owned cell [get (function reader.get read-cell)] [value n]))
+  (new-owned cell [get (function reader.get read-cell)] [value n] [who 1]))
 (func (read-outer [o (@ outer)]) -> i32
   (let ([l (outer.left o)])
     (+ (unpack (p l) (call (reader.get p) p))
@@ -153,7 +153,7 @@ function packages() {
   (let ([l (pack reader (new-cell n))] [r (new-cell 2)])
     (pack wrapper
       (new-owned outer [get (function wrapper.get read-outer)]
-        [left l] [right r] [delta 1]))))
+        [left l] [right r] [delta 1] [who 1]))))
 ${entry(body)}`));
   for (let i = 0; i < 12000; i++) assert.equal(e.run(i), i + 3);
   console.log('existential parent, packed child and concrete child agree');

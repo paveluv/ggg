@@ -4,6 +4,8 @@
 uses linear handles, owned records and explicit scoped cleanup.
 [Streams](../examples/streams.schwa) and a
 [predicate](../examples/predicate.schwa) use existential records.
+The [shared form](../schwa-manual/language.md#hiding-a-borrowed-implementation)
+now also hides an implementation in the caller's frame.
 [Segments](../examples/composite.schwa) own other records and lend
 access to their fields. [LF4](ROADMAP.md#lf4-consuming-existential-opening)
 replaces the E3C proposal. Recursive layouts remain under review.
@@ -492,9 +494,10 @@ the callers even if the machine signature stays unchanged. Validate
 the new bodies and table entries before committing a session edit.
 
 `allocation-size` stores the original concrete extent. With one
-private heap, `allocation-source` is optional. When requested, the
-compiler stores 1 in the declared position. This changes neither the
-ownership rules nor the runtime ABI. The
+private heap, E3B made `allocation-source` optional. The
+[borrowed implementation review](ROADMAP.md#next-composition-tests)
+later retired it. An ordinary immutable field can store 1 when a
+client needs the same layout. The
 [traced heap test](../tests/destruction.mjs) checks addresses,
 sizes and release order on six paths. See the
 [measurements](../SCHWA-CHANGES.md#m6e3b-bounded-cleanup).

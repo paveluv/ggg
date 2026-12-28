@@ -7,13 +7,13 @@ import { spawnSync } from 'node:child_process';
 const slot = '(fn [env (@ T)] -> i32 (effects read))';
 const header = `(layout box (exists T)
   [get ${slot}] [also ${slot}]
-  [bytes allocation-size] [who allocation-source])`;
+  [bytes allocation-size] [who i32])`;
 const make = `(func (make) -> (@own box)
   (pack box
     (new-owned item
       [get (function box.get read-item)]
       [also (function box.also second)]
-      [value 40])))`;
+      [value 40] [who 1])))`;
 const defs = `
 ${header}
 (layout item (sub box) [value i32])
@@ -73,6 +73,35 @@ function check(flags, input, expected, errors, start = defs) {
 }
 
 for (const flags of [[], ['--chez']]) {
+  // A frame constructor depends on the absence of an owner contract,
+  // and on both targets of the select, even its unselected arm.
+  const loan = '(layout box (exists T) [get ' + slot + '])';
+  check(flags, `
+${loan.slice(0, -1)} [bytes allocation-size])
+(run)
+(func (alt [x (@ other)]) -> i32 99)
+(run)
+(func (alt [x (@ item)]) -> i32 (throw lost))
+(run)
+(func (value [x (@ item)]) -> i32 (+ (item.n x) 1))
+(run)
+`, [42, 42, 42, 43], [6006, 6006, 6003], `
+${loan}
+(layout item (sub box) [n i32])
+(layout other (sub box) [n i32])
+(tag (lost))
+(func (value [x (@ item)]) -> i32 (item.n x))
+(func (alt [x (@ item)]) -> i32 0)
+(func (run) -> i32
+  (with-frame (r)
+    (let ([b (pack box
+              (new r item [n 42]
+                [get (select (function box.get value)
+                             (function box.get alt) 1)]))])
+      (unpack (p b) (call (box.get p) p)))))
+(run)
+`);
+
   // A changed helper reaches the slot indirectly. The second callback
   // is installed but never called. Its effects still have to fit.
   check(flags, `
@@ -90,16 +119,18 @@ for (const flags of [[], ['--chez']]) {
 (run)
 `, [43, 43, 43, 43, 43, 44], [6003, 6003, 6006, 6006]);
 
-  // Losing the source word moves the payload. Removing the size is
-  // invalid, and rollback must retain the compact construction.
+  // Widening a data field moves the payload and changes the extent.
+  // Removing the size would turn an existing owner into a shared loan.
+  // Roll back to the wider record, including its original release size.
   check(flags, `
-${header.replace(' [who allocation-source]', '')}
+${header.replace('[who i32]', '[who i64]')}
 (run)
 ${header.replace('[bytes allocation-size] ', '')}
 (run)
 ${header}
 (run)
-`, [42, 42, 42], [6006]);
+`, [54, 54, 42], [6006], defs.replace('(visit s)',
+    '(+ (visit s) (- (box.bytes s) 20))'));
 
   // Swapping declarations, widening bounds, changing receiver rights
   // or substituting slots must all recheck the existing construction.
