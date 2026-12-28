@@ -12,9 +12,109 @@ the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
 of linear handles, checked opaque records, drawing scopes and linear
-fields (LF1). See the
+fields (LF1 and LF2). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Linear field lowering and exits
+
+[LF2](schwa-review/ROADMAP.md#lf2-exact-lowering-and-exits) closes the
+16-byte gap in [linear fields](examples/linear-fields.schwa). The checked
+source and allocator are unchanged. The
+[reference WAT](tests/reference-linear-fields.wat) gained one line
+break. Both compilers reproduce **all 708 bytes** of the original
+assembled LF1 reference. The body of `dispose!` goes from 30 to 20
+bytes and `detach` from 19 to 13. The other nine bodies stay identical.
+Three temporary locals disappear.
+
+Only the checker can introduce the private `let` that marks snapshots.
+After checking the body, each expander compares the first call's leading
+operands with the bound locals in pattern order. A complete match
+places the loads there. The usual `local.tee` rule keeps any value
+read again. A single result can also stay below a void call whose
+operands only read locals, globals or constants. No extra pass over
+ordinary functions is needed. The no-value diagnostic skips lookup
+of built-in forms, including a private `let` with no macro expansion.
+
+The [tests](tests/linear-fields.mjs) check 24,000 cancellations and
+resumptions, later reads, incomplete and reversed argument matches,
+immediate reuse, 63 rejections and session rollback. A separate probe
+instruments a copy of the emitted WAT after checking. It compares
+each ticket and count, allocation address, original byte extent and
+release order. In particular, the wrapper returns four bytes even
+though the allocator rounds it up to eight. A failed second acquisition
+settles the first owner alone. Normal completion, a jump, early return
+and exceptions in the body or the return expression all settle the
+registered owners in reverse order. The uninstrumented module runs
+the same paths. The [depth series](schwa-review/check-mission.mjs)
+remains 517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes.
+
+### Cost against LF1
+
+Baseline `0d3d394`. Sources under `schwa/` grew by 51 lines, including
+eight for LF1 line wrapping in `c2f09dd`. Static data stays at 144,192
+bytes. Chez and successive self-builds agree byte for byte. The core
+is 40,990 bytes above M0 (+11.87%) and 2,674 below E2.
+
+| Metric | LF1 | LF2 | Change |
+|---|---:|---:|---:|
+| Core bytes | 385,808 | 386,170 | +362 (+0.094%) |
+| REPL bytes | 335,954 | 336,316 | +362 (+0.108%) |
+| Tool backend bytes | 397,930 | 398,294 | +364 (+0.091%) |
+| Self-build requests | 1,247,966 | 1,248,932 | +966 |
+| Requested bytes | 39,463,824 | 39,494,431 | +30,607 |
+| Rounded bytes | 39,886,288 | 39,917,112 | +30,824 |
+| Peak arena bytes | 40,979,424 | 41,014,528 | +35,104 |
+
+All four [arena counts](tools/compiler-arena.mjs) are unchanged on
+frozen LF1 sources, Tailwind and tiny. Their output is byte-identical
+at 385,808, 63,550 and 71 bytes respectively. On the linear fields
+example, requested and rounded bytes each fell by 80. Requests stayed
+at 4,993 and the peak at 196,608 bytes.
+
+### Compilation time
+
+Two pinned runs on separate cores of a shared Threadripper PRO 9965WX
+used Node 26.14.0. [Fresh processes](tools/compiler-growth.mjs) ran 61
+alternating pairs after three warmups.
+[Fixed input](schwa-review/cleanup-cost.mjs) timed compiler entry
+on LF1 sources with cached modules and fresh instances for 101
+alternating pairs after five warmups. The last column gives the
+median percentage change within pairs.
+
+| Input | CPU | Median ms, LF1 → LF2 | Change | p95 ms | Paired change |
+|---|---:|---:|---:|---:|---:|
+| Self | 15 | 143.78 → 145.00 | +0.85% | 301.33 → 280.03 | +0.01% |
+| Self | 7 | 138.98 → 140.30 | +0.95% | 223.13 → 236.34 | +0.03% |
+| Fixed | 15 | 47.848 → 47.789 | −0.12% | 79.695 → 81.324 | −0.11% |
+| Fixed | 7 | 49.932 → 49.972 | +0.08% | 58.983 → 57.190 | −1.00% |
+| Tailwind | 15 | 64.60 → 63.88 | −1.11% | 73.79 → 72.57 | −0.74% |
+| Tailwind | 7 | 64.59 → 63.83 | −1.18% | 95.37 → 96.47 | +0.16% |
+| Tiny | 15 | 21.77 → 21.78 | +0.05% | 24.14 → 24.68 | −0.20% |
+| Tiny | 7 | 21.53 → 21.53 | −0.01% | 25.05 → 23.45 | −0.14% |
+
+The self-build rows use the final source formatting. An earlier
+61-pair run with the same compiler bytes before line wrapping gave
++0.15% and +0.35% on CPUs 15 and 7. The high p95s and differences
+between medians and paired changes warrant caution about small
+shifts. All self-build medians stayed within the 1.5% target and
+both fixed-input medians within 1%.
+
+**Tiny startup follow-up.** For 61 more pairs, we timed file read,
+Wasm compilation and instantiation together after JS imports, then
+the first `main()` including lazy work. For 101 pairs, we timed
+`main()` with the compiled module cached and a fresh instance. All
+times below are median milliseconds.
+
+| Phase | CPU 15, LF1 → LF2 | CPU 7, LF1 → LF2 |
+|---|---:|---:|
+| Wasm setup | 2.423 → 2.276 | 2.114 → 2.172 |
+| First entry | 2.543 → 2.548 | 2.565 → 2.544 |
+| Cached entry | 0.1812 → 0.1813 | 0.1895 → 0.1897 |
+
+The earlier 0.37 ms increase on tiny did not repeat. Wasm setup varied
+in opposite directions. Neither compiler entry measurement shows a
+consistent increase of that size.
 
 ## Linear fields
 
@@ -36,13 +136,12 @@ snapshots and rollback after an edit to a nested field. The tool
 reports the loan type of a projection and identifies the field
 blocking release.
 
-**The zero-overhead test is still open.** Both compilers emit the
+**At LF1 the zero-overhead test remained open.** Both compilers emitted the
 same 724 bytes against the 708-byte reference. The reference uses
 [the shared heap](tests/reference-release-heap.wat) after the receipt
-buffer. Nine of eleven bodies match. `dispose!` is 30 bytes against 20 and
-`detach` is 19 against 13. LF2 must eliminate three temporary locals
-while preserving snapshot order, then require complete byte equality
-and trace release order separately. Keep the reference fixed.
+buffer. Nine of eleven bodies matched. `dispose!` was 30 bytes against
+20 and `detach` was 19 against 13. [LF2](#linear-field-lowering-and-exits)
+closes both gaps and traces release order separately.
 The repeated-layout [mission probe](schwa-review/check-mission.mjs)
 retains the 517, 705, 809,
 915, 1,020, 1,126 and 1,338-byte series through depth 16.

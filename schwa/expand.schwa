@@ -1532,7 +1532,10 @@
 ;; What is said after "x is given no value", of a call to a function
 ;; that its head says no result of: the function, and where it is.
 (func (no-result-text [form (@? form)]) -> (@ str)
-  (unless (and (= (form-kind form) kind-pair) (form-id? (form-car form)))
+  ;; As in ex-pair, built-in heads need no lookup. A private let
+  ;; has no macro expansion whose library we could consult.
+  (unless (and (= (form-kind form) kind-pair) (form-id? (form-car form))
+               (not (own-word? (form-atom (form-car form)))))
     (return ""))
   (if-some (d (lookup (form-car form)))
     (if (and (= (def.kind d) def-fn) (= (fn.result (sure-is fn d)) 0))
@@ -4883,6 +4886,40 @@
           (set! b (form-cdr b))))
       (set! a (form-cdr a)))))
 
+;; The private let of split-owned binds distinct locals to field loads
+;; in order. Keep them on the stack when the first call takes them in
+;; that order. A tee retains the local for later reads. trim! removes
+;; it otherwise. No load moves past the call.
+(func (stack-fields [first (@? instr)] [last (@ instr)] [body (@ node)]
+                    [hint i32]) -> (@ node)
+  (when-some (call (node.first body))
+    (when (= (instr.op call) op-call)
+      ;; Check the whole prefix before splicing in the original loads.
+      (block mismatch
+        (let ([args (instr.args call)] [at first])
+          (while-some (s at (instr.next s))
+            (unless (and args (= (instr.op (sure args)) op-local.get)
+                         (= (instr.a (sure args)) (instr.a s)))
+              (br mismatch))
+            (set! args (instr.next (sure args))))
+          (set! (instr.args call) first)
+          (while-some (s first (instr.next s))
+            (set! (instr.op s) op-local.tee))
+          (set! (instr.next last) args)
+          (return body)))
+      ;; A single result can stay under a void call's operands.
+      ;; Simple reads cannot assign the result's local.
+      (when-some (result (instr.next call))
+        (when (and (= first last) (= result (node.last body))
+                   (= (instr.op result) op-local.get)
+                   (= (instr.a result) (instr.a last))
+                   (= (fn.result ((@ fn) (i32 (instr.a call)))) 0)
+                   (row-quiet? (instr.args call)))
+          (set! (instr.op last) op-local.tee)
+          (set! (instr.next call) none)
+          (set! (node.last body) call)))))
+  (make-seq first last body hint))
+
 ;; A let's variables are bound one after another, so one of a name that
 ;; an earlier one has is a new variable from there on, made of the old
 ;; one if it likes: [c (* 1.25 c)]. That is not refused.
@@ -4935,6 +4972,10 @@
                      (set! (instr.next copy) first)
                      (set! first copy)
                      (unless last (set! last copy))])))))))
+      (let ([head (form-car form)])
+        (when (and first (not borrowed) (= (form-kind head) kind-ident)
+                   (not (form-expn head)))
+          (return (stack-fields first (sure last) body hint))))
       ;; a number that it leaves has its type, as it had after the
       ;; variable was set
       (if borrowed

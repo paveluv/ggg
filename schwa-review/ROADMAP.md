@@ -1,11 +1,12 @@
 # Schwa after M6E3B
 
-**[LF1](#lf1-linear-fields-and-consuming-decomposition) is complete.**
-LF2 targets the remaining 16 bytes in the concrete example and
-verifies cleanup through exits. Keep stream recursion separate.
+**[LF2](#lf2-exact-lowering-and-exits) is complete.** Both compilers
+reproduce the 708-byte reference and pass the cleanup traces. LF3
+moves the consuming interface behind a checked library boundary.
+Keep stream recursion separate.
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#linear-fields).
+and [measurements](../SCHWA-CHANGES.md#linear-field-lowering-and-exits).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -17,7 +18,7 @@ and [measurements](../SCHWA-CHANGES.md#linear-fields).
 | Cost review done | Share compiler work | 382,889 bytes, same WAT |
 | Drawing scope done | Protect cleanup through exits | 168-byte WAT |
 | LF1 done | Move and split linear fields | Two layers, disposal and transfer |
-| LF2 | Preserve snapshots without extra locals | 708-byte WAT and exit traces |
+| LF2 done | Keep snapshots on the stack | 708-byte WAT and exit traces |
 | LF3 | Hide the record behind a consuming API | Replace without client edits |
 | LF4 | Consume a hidden receiver | One existing dispatch when needed |
 | Stream | Evaluate optional recursion separately | Depth, order and cost |
@@ -480,25 +481,37 @@ responsible for what `unwrap` does with the underlying integer.
   must invalidate a parent's release when a field changes from `i32`
   to a ticket at the same offset and roll back the rejected edit.
 
+### LF2. Exact lowering and exits
+
+**Complete for the concrete example.** Both compilers reproduce all
+708 bytes of the [independent WAT](../tests/reference-linear-fields.wat)
+with the [shared allocator](../tests/reference-release-heap.wat).
+The [checked source](../examples/linear-fields.schwa) is unchanged.
+
+- Check the split and its whole body first. When the first call
+  takes the snapshots as its leading arguments in pattern order,
+  feed the loads straight into the call. Keep a local if the body
+  reads that value again. In `dispose!`, neither load needs one.
+- In `detach`, leave the child on the operand stack under the
+  arguments of the parent release. The call returns no value and
+  its arguments cannot reassign the child. The load still happens
+  before release. Preserve ordinary bindings for other shapes.
+- [Tests](../tests/linear-fields.mjs) compare the complete modules,
+  exercise reuse and separately trace ticket identity, acknowledgement,
+  allocation address, original extent and release order. A registered
+  owner is settled once on normal completion, early return, a jump
+  or a Schwa exception, including one raised while evaluating a
+  return. Failure during a later acquisition settles only the owners
+  already registered. The host contract for Wasm traps is unchanged.
+
 ### Remaining linear-field work
 
-1. **LF2. Exact lowering and exits.** The
-   [independent WAT](../tests/reference-linear-fields.wat)
-   uses the [shared allocator](../tests/reference-release-heap.wat).
-   Both compilers currently emit 724 bytes against 708. Feed the
-   two consecutive field loads straight into `ack!`. In `detach`, keep
-   the loaded child below the arguments of the parent release on the
-   Wasm stack. Preserve snapshot order, including across immediate
-   reuse. Replace the temporary size ceiling and per-body checks
-   with whole-module byte equality. Trace acknowledgement, identity,
-   original extent and release order separately. Exercise early return,
-   jumps, a failed later acquisition and Schwa exceptions.
-2. **LF3. Opaque library composition.** Publish whether a type permits
+1. **LF3. Opaque library composition.** Publish whether a type permits
    structural release, including its effect bound. Only the defining
    library may split. Test two private representations behind one
    interface. Recheck callers on a changed promise, even at an
    identical Wasm ABI.
-3. **LF4. Consuming existential opening.** Test one hidden obligation.
+2. **LF4. Consuming existential opening.** Test one hidden obligation.
    Preserve today's borrowing `unpack`. Demonstrate how to consume the
    hidden receiver and dispatch through the existing operation when
    the WAT calls for it. Require no extra pointer, tag or dispatch.
@@ -560,9 +573,9 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After LF1](../SCHWA-CHANGES.md#linear-fields) the core is
-385,808 bytes, 3,036 below E2 and 11.77% above M0. Keep the existing
-5,000-byte growth reference from E2 and compare LF2 to LF1.
+[After LF2](../SCHWA-CHANGES.md#linear-field-lowering-and-exits) the core is
+386,170 bytes, 2,674 below E2 and 11.87% above M0. Keep the existing
+5,000-byte growth reference from E2 and compare LF3 to LF2.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -615,9 +628,8 @@ for comparative claims.
    chunk with the drawing macros. Profile scope expansion and emitted
    handlers on the same sources before changing their representation.
    Preserve the exact global and direction in the instruction audit.
-6. **LF1 timing follow-up.** Repeat
-   [fixed and fresh measurements](../SCHWA-CHANGES.md#linear-fields)
-   at LF2. One fixed-input run exceeded the 1% review threshold.
-   The quieter confirmation fell below it. Both tiny medians rose
-   by 0.37 ms. Separate cold Wasm startup from the timed compiler
-   entry and compare paired changes before changing the checker.
+6. **LF1 timing follow-up, measured.** Both LF2 [fixed-input
+   medians](../SCHWA-CHANGES.md#compilation-time) stayed within 1%.
+   The 0.37 ms rise on tiny did not repeat. Keep the separate Wasm
+   startup and compiler entry measurements for investigating changes
+   in fresh-process timings.

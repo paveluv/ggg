@@ -2216,12 +2216,16 @@
 (define (make-seq stmts tail hint)
   (if (null? stmts)
       tail
-      (let* ([tail (materialize tail hint)]
-             [n (make-node `(%seq ,@stmts ,@(seq-forms tail)) (node-type tail))]
-             [fact (and (place? (node-type tail))
-                        (hashtable-ref *proof* tail #f))])
-        (when fact (hashtable-set! *proof* n fact))
-        n)))
+      (let ([tail (materialize tail hint)])
+        (seq-node (append stmts (seq-forms tail)) tail))))
+
+;; A row that leaves the value of tail, with the same proof.
+(define (seq-node row tail)
+  (let ([n (make-node (cons '%seq row) (node-type tail))]
+        [fact (and (place? (node-type tail))
+                   (hashtable-ref *proof* tail #f))])
+    (when fact (hashtable-set! *proof* n fact))
+    n))
 
 ;;; ---------------------------------------------------------------- expanding
 
@@ -3095,7 +3099,8 @@
 ;; What is said after "x is given no value", of a call to a function
 ;; that its head says no result of: the function, and where it is.
 (define (no-result-text form)
-  (let ([d (and (pair? form) (id? (car form)) (lookup (car form)))])
+  (let ([d (and (pair? form) (id? (car form))
+                (not (own-word? (id-name (car form)))) (lookup (car form)))])
     (if (and d (fn? d) (not (fn-result d)) (fn-where d))
         (format ": ~a (~a) has no result, which -> and its type after its \
                  parameters would say"
@@ -4191,7 +4196,11 @@
 (define (let-bindings form vars hint around)
   (let loop ([bindings (cadr form)] [vars vars] [sets '()])
     (if (null? bindings)
-        (let-end around (reverse sets) (ex-body (cddr form) vars hint) hint)
+        (let ([sets (reverse sets)] [body (ex-body (cddr form) vars hint)])
+          (if (and (pair? sets) (compiler-private? (car form))
+                   (eq? *borrowings* around))
+              (stack-fields sets body hint)
+              (let-end around sets body hint)))
         (let* ([b (let ([b (car bindings)])
                     (unless (and (pair? b) (list? b)
                                  (or (pair? (car b)) (<= 2 (length b) 3)))
@@ -4286,6 +4295,33 @@
                                (cons `(local.set ,(set-of! wat-name) ,value)
                                      sets)
                                sets)))))])))))
+
+;; The private let of split-owned snapshots distinct fields in order.
+;; Feed their values to the first call in that order, or keep one on
+;; the stack underneath a void call whose operands only read. A tee
+;; retains the local for any later reads. Trim removes it otherwise.
+(define (stack-fields sets body hint)
+  (define (reads? set arg)
+    (and (pair? arg) (eq? (car arg) 'local.get) (eq? (cadr arg) (cadr set))))
+  (define (tee set) (cons 'local.tee (cdr set)))
+  (define (feed sets args)
+    (if (null? sets)
+        args
+        (and (pair? args) (reads? (car sets) (car args))
+             (let ([rest (feed (cdr sets) (cdr args))])
+               (and rest (cons (tee (car sets)) rest))))))
+  (let* ([row (seq-forms body)]
+         [call (and (pair? row) (car row))]
+         [args (and (pair? call) (eq? (car call) 'call) (cddr call))])
+    (cond
+      [(and args (feed sets args))
+       => (lambda (args)
+            (seq-node (cons (cons* 'call (cadr call) args) (cdr row)) body))]
+      [(and args (null? (cdr sets)) (pair? (cdr row)) (null? (cddr row))
+            (reads? (car sets) (cadr row)) (not (fn-result (cadr call)))
+            (for-all quiet? args))
+       (seq-node (list (tee (car sets)) call) body)]
+      [else (make-seq sets body hint)])))
 
 ;; A let's end. A variable that borrowed, and that was set after all,
 ;; or the one it borrowed: it has its own, set where it was bound, in

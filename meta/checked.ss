@@ -1543,7 +1543,7 @@
         (let ([forms (sequence (cdddr x) scope)])
           (when (exists (lambda (v) (hashtable-contains? seen v)) live)
             (unspent))
-          (carry forms (lambda (code) `(let ,bs ,@code)))))))
+          (carry forms (lambda (code) `(,(private 'let) ,bs ,@code)))))))
   ;; Emit a shared body just once, at its own definition. The same
   ;; call is valid for explicit disposal and for a scope's restoration.
   (define (release t code)

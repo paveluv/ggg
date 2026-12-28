@@ -1451,7 +1451,9 @@
                                  (def.atom (owned-field.field e)))))))
       (let ([(code p) (sequence (rest (after x)) scope)])
         (when (outstanding? scope vars) (unspent x))
-        (values (pair (sym w-let) (pair (rest bindings) code)) p)))))
+        ;; A private let marks this row of independent snapshots.
+        (values (pair (form-ident (sure c-forms) w-let 0)
+                      (pair (rest bindings) code)) p)))))
 
 (func (free-storage [id (@? form)] [bytes (@ form)]) -> (@ form)
   (row (runtime "owned-free!") (row (private "i32") id) bytes))

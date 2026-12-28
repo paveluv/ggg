@@ -100,7 +100,7 @@ export function assemble(name) {
   return assembleFile('tests/reference-' + name + '.wat');
 }
 
-function assembleFile(path) {
+export function assembleFile(path) {
   const control = dir + '/reference.wasm';
   const r = run('scheme', ['-q'], `(load "meta/load.ss")
 (assemble-file "${path}" "${control}")

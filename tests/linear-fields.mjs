@@ -1,26 +1,20 @@
 // node tests/linear-fields.mjs [compiler.wasm] [--positive|--diagnostics]
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import {
-  args, bodies, build, cleanup, compile, instantiate, releaseReference, run,
+  args, assembleFile, build, cleanup, compile, dir, instantiate,
+  releaseReference, run,
 } from './checked-build.mjs';
 
+const file = 'examples/linear-fields.schwa';
+const source = readFileSync(file, 'utf8').replace(/^\(module .*\n/, '');
+
 function example() {
-  const bytes = compile('examples/linear-fields.schwa');
+  const bytes = compile(file);
   const target = releaseReference('linear-fields', 16);
   assert.equal(target.length, 708);
-  // LF2 still owes two snapshot locals in dispose! and one in detach.
-  // Keep every other body exact and prevent the gap from growing.
-  const actual = bodies(bytes), expected = bodies(target);
-  assert.equal(actual.length, expected.length);
-  for (const [i, body] of expected.entries())
-    if (i !== 5 && i !== 7) assert.deepEqual(actual[i], body);
-  assert.ok(bytes.length <= target.length + 16);
-  for (const code of [target, bytes]) exercise(instantiate(code));
-  console.log('cancel and resume,', bytes.length, 'bytes vs WAT',
-              target.length);
-}
-
-function exercise(e) {
+  assert.deepEqual(bytes, target);
+  const e = instantiate(bytes);
   const memory = new DataView(e.memory.buffer);
   let receipt = 0;
   // Each call settles one ticket. Resume must keep the connection live
@@ -32,11 +26,128 @@ function exercise(e) {
       else e.cancel(id, n);
       receipt = (Math.imul(receipt, 31) + id + n + extra) | 0;
       assert.equal(e.report(), receipt);
-      assert.equal(memory.getInt32(36, true), 48);
-      assert.equal(memory.getInt32(48, true), 65536);
-      assert.equal(memory.getInt32(52, true), 0);
+      checkHeap(memory, 32);
     }
   }
+  console.log('cancel and resume match complete WAT,', bytes.length, 'bytes');
+}
+
+// The receipt sorts before the allocator in examples/ and after it in out/.
+function checkHeap(memory, sentinel) {
+  assert.equal(memory.getInt32(sentinel + 4, true), 48);
+  assert.equal(memory.getInt32(48, true), 65536);
+  assert.equal(memory.getInt32(52, true), 0);
+}
+
+// Add probes to a separate copy of the emitted WAT. The source cleanup
+// procedures still have to pass the no-host check in both compilers.
+function instrument(events) {
+  const wat = readFileSync(dir + '/sample.wat', 'utf8')
+    .replace(/\(func \$(owned-alloc|owned-free!|ack!) /g, '(func $real-$1 ')
+    .replace('(module', `(module
+  (import "trace" "got" (func $got (param i32 i32) (result i32)))
+  (import "trace" "gave" (func $gave (param i32 i32)))
+  (import "trace" "ack" (func $ack (param i32 i32)))
+  (func $owned-alloc (param $n i32) (result i32)
+    (call $got (call $real-owned-alloc (local.get $n)) (local.get $n)))
+  (func $owned-free! (param $p i32) (param $n i32)
+    (call $gave (local.get $p) (local.get $n))
+    (call $real-owned-free! (local.get $p) (local.get $n)))
+  (func $ack! (param $id i32) (param $n i32)
+    (call $ack (local.get $id) (local.get $n))
+    (call $real-ack! (local.get $id) (local.get $n)))`);
+  writeFileSync(dir + '/trace.wat', wat);
+  const trace = {
+    got(p, n) { events.push(['got', p, n]); return p; },
+    gave(p, n) { events.push(['gave', p, n]); },
+    ack(id, n) { events.push(['ack', id, n]); },
+  };
+  const mod = new WebAssembly.Module(assembleFile(dir + '/trace.wat'));
+  return new WebAssembly.Instance(mod, { trace }).exports;
+}
+
+// If more code reads a snapshot, the call must also save its value.
+// If only part of the prefix matches, leave the original bindings alone.
+function forwarded() {
+  const e = instantiate(build(source + `
+(func (record! [t ticket] [n i32] [extra i32])
+  (ack! t (+ (* n 3) extra)))
+(func (keep [id i32] [n i32]) -> i32
+  (let ([c (detach (open-http id n))])
+    (split-owned (mem c) ([auth t] [received x])
+      (record! t x (+ x 1))
+      (free! mem)
+      x)))
+(func (partial [id i32] [n i32])
+  (let ([c (detach (open-http id n))])
+    (split-owned (mem c) ([auth t] [received x])
+      (record! t (+ x 2) 3)
+      (free! mem))))
+(func (reversed [id i32] [n i32])
+  (let ([c (detach (open-http id n))])
+    (split-owned (mem c) ([received x] [auth t])
+      (record! t x 4)
+      (free! mem))))
+(expose "keep" keep)
+(expose "partial" partial)
+(expose "reversed" reversed)`));
+  assert.equal(e.keep(6, 17), 17);
+  assert.equal(e.report(), 75);
+  e.partial(5, 8);
+  assert.equal(e.report(), 31 * 75 + 38);
+  e.reversed(7, 12);
+  assert.equal(e.report(), 31 * (31 * 75 + 38) + 47);
+  checkHeap(new DataView(e.memory.buffer), 16);
+}
+
+function exits() {
+  const clean = instantiate(build(source + `
+(tag (lost [why i32]))
+(func (later [how i32]) -> (@own connection)
+  (when (= how 3) (throw lost 3))
+  (detach (open-http 20 2)))
+(func (fail) -> i32 (throw lost 5))
+(func (paths [how i32]) -> i32
+  (try
+    (block done
+      (with-cleanup ([h (open-http 10 1) dispose-http!]
+                     [c (later how) dispose!])
+        (when (= how 1) (return (connection.received (http.below h))))
+        (when (= how 2) (br done (connection.received c)))
+        (when (= how 4) (throw lost 4))
+        (when (= how 5) (return (fail)))
+        0))
+    (catch (lost n) n)))
+(expose "paths" paths)`));
+  const events = [], traced = instrument(events);
+  // The allocator takes the high end of a 64 KiB block. Each allocation
+  // has an eight-byte stride, even when its logical extent is four.
+  const c = 48 + 65536 - 8, h = c - 8, c2 = h - 8, h2 = c2 - 8;
+  const first = [['got', c, 8], ['got', h, 4]];
+  const dispose = [['ack', 10, 1], ['gave', c, 8], ['gave', h, 4]];
+  const second = [['got', c2, 8], ['got', h2, 4], ['gave', h2, 4],
+                  ['ack', 20, 2], ['gave', c2, 8]];
+  for (const e of [clean, traced]) {
+    const memory = new DataView(e.memory.buffer);
+    let receipt = 0;
+    function check(expected) {
+      if (e === traced) assert.deepEqual(events.splice(0), expected);
+      for (const [op, id, n] of expected)
+        if (op === 'ack') receipt = (Math.imul(receipt, 31) + id + n) | 0;
+      assert.equal(e.report(), receipt);
+      checkHeap(memory, 16);
+    }
+    e.cancel(10, 1);
+    check([...first, ...dispose]);
+    e.resume(10, 1, 6);
+    check([...first, ['gave', h, 4], ['ack', 10, 7], ['gave', c, 8]]);
+    for (let how = 0; how < 6; how++) {
+      assert.equal(e.paths(how), how);
+      // If the later initializer throws, only h was registered.
+      check([...first, ...(how === 3 ? [] : second), ...dispose]);
+    }
+  }
+  console.log('ticket, address, extent and release order agree on all exits');
 }
 
 const context = `(handle ticket i32 (linear))
@@ -171,6 +282,9 @@ function diagnostics() {
   const split = (body, fields = '[auth t]', effects = '') =>
     `(func (bad [p (@own item)]) ${effects}
       (split-owned (m p) (${fields}) ${body}))`;
+  reject(`(func (bad [p (@own item)]) -> i32
+    (let ([x (split-owned (m p) ([auth t]) (finish! t) (free! m))]) x))`,
+    /x is given no value/);
   reject(split('(free! m)', '[n k]'), /S6005: .*item\.auth/);
   for (const fields of ['[auth t] [auth u]', '[auth t] [n t]', '[auth t] [n m]',
                         '[auth t] [absent k]', '[auth t] [n x] [n y]'])
@@ -187,9 +301,12 @@ function diagnostics() {
     '(split-owned (s m) () (free! s)) (finish! t)',
     '(finish! t) (free! (begin m))',
     '(finish! t) (return)',
+    '(free! m) (throw lost)',
     '(finish! t) (drop (risk)) (free! m)',
     '(when (peek t) (free! m)) (finish! t) (free! m)',
   ]) reject(split(body));
+  reject(`(func (bad [p (@own item)])
+    (block done (split-owned (m p) ([auth t]) (finish! t) (br done))))`);
   for (const effects of ['(effects write release)', '(effects read write)'])
     reject(split('(finish! t) (free! m)', '[auth t]', effects), /S6003/);
 
@@ -241,6 +358,8 @@ function sessions() {
 try {
   if (!args.includes('--diagnostics')) {
     example();
+    forwarded();
+    exits();
     snapshots();
   }
   if (!args.includes('--positive')) {

@@ -886,6 +886,13 @@ models a connection whose ticket must be acknowledged.
   and checked library interfaces. Ordinary structural trees retain
   their existing optional links.
 
+In this example the two field loads in `dispose!` supply the arguments
+of `ack!` directly. In `detach` the child stays on the Wasm operand
+stack while the call to release its parent executes. Both compilers
+match the complete [hand-written module](../tests/reference-linear-fields.wat).
+A snapshot used again can still need a local. Releasing and immediately
+reusing the allocation never changes a snapshot.
+
 ### Checked existential records
 
 A package can hide which concrete record it owns. The common prefix
