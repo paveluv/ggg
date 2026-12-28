@@ -243,7 +243,8 @@
         [(and (= (length f) 2) (not (eq? (car f) 'exists))
               (or (memq t '(i32 i64 f32 f64))
                   (and (handledef? d)
-                       (or (not (linear-handle? d)) (not (or prefix? base)))))) f]
+                       (or (not (linear-handle? d))
+                           (not (or prefix? base)))))) f]
         [(or base prefix?) (bad-package)]
         [else (bad-linear)])))
   (define (distinct! fields bad)

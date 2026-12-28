@@ -90,8 +90,9 @@ export function releaseReference(name, offset = 0) {
   const heap = file('release-heap').replace(/i32\.const (16|32)\)/g,
     (_, n) => `i32.const ${Number(n) + offset})`);
   const wat = dir + '/reference.wat';
-  writeFileSync(wat, file(name).replace('  ;; Include reference-release-heap.wat here.',
-                                       () => heap));
+  writeFileSync(wat, file(name).replace(
+    '  ;; Include reference-release-heap.wat here.',
+    () => heap));
   return assembleFile(wat);
 }
 

@@ -16,7 +16,8 @@ function example() {
     if (i !== 5 && i !== 7) assert.deepEqual(actual[i], body);
   assert.ok(bytes.length <= target.length + 16);
   for (const code of [target, bytes]) exercise(instantiate(code));
-  console.log('cancel and resume,', bytes.length, 'bytes vs WAT', target.length);
+  console.log('cancel and resume,', bytes.length, 'bytes vs WAT',
+              target.length);
 }
 
 function exercise(e) {
@@ -110,7 +111,7 @@ function snapshots() {
     assert.equal(e.run(n), (2 * n + 73) | 0);
     assert.equal(e.shadow(n), n ? 42 : 0);
   }
-  console.log('nested loans, reordered splits and snapshots across reuse agree');
+  console.log('nested loans, split order and snapshots across reuse agree');
 }
 
 function diagnostics() {
@@ -129,7 +130,8 @@ function diagnostics() {
     '(new-owned item [auth (wrap ticket 0)] [n 0])',
     '(let ([t (wrap ticket 1)]) (new-owned item [auth t] [n (peek t)]))',
     '(let ([t (wrap ticket 1)]) (new-owned item [auth t] [n (risk)]))',
-    '(with-cleanup ([t (wrap ticket 1) finish!]) (new-owned item [auth t] [n 0]))',
+    '(with-cleanup ([t (wrap ticket 1) finish!])' +
+      ' (new-owned item [auth t] [n 0]))',
   ]) reject(`(func (bad) -> (@own item) ${body})`);
   reject(`(func (bad [t ticket]) -> (@own pair) (new-owned pair [a t] [b t]))`);
   reject(`(handle pass i32 (linear)) (func (bad [t pass]) -> (@own item)
@@ -158,7 +160,8 @@ function diagnostics() {
   reject('(func (bad [b (@own box)]) (free! b))', /S6005: .*box.*item\.auth/);
   reject('(func (bad [p (@own item)]) (free! p))');
   reject(`(func (bad)
-    (split-owned (m (make (wrap ticket 1) 2)) ([auth t]) (free! m) (finish! t)))`);
+    (split-owned (m (make (wrap ticket 1) 2)) ([auth t])
+      (free! m) (finish! t)))`);
   reject(`(func (bad [p (@own item)])
     (with-cleanup ([q p close!])
       (split-owned (m q) ([auth t]) (free! m) (finish! t))))`);
@@ -166,7 +169,8 @@ function diagnostics() {
   // Decomposition spends the original owner, creates one binding per
   // obligation and restricts the storage binding to a single release.
   const split = (body, fields = '[auth t]', effects = '') =>
-    `(func (bad [p (@own item)]) ${effects} (split-owned (m p) (${fields}) ${body}))`;
+    `(func (bad [p (@own item)]) ${effects}
+      (split-owned (m p) (${fields}) ${body}))`;
   reject(split('(free! m)', '[n k]'), /S6005: .*item\.auth/);
   for (const fields of ['[auth t] [auth u]', '[auth t] [n t]', '[auth t] [n m]',
                         '[auth t] [absent k]', '[auth t] [n x] [n y]'])
@@ -189,18 +193,21 @@ function diagnostics() {
   for (const effects of ['(effects write release)', '(effects read write)'])
     reject(split('(finish! t) (free! m)', '[auth t]', effects), /S6003/);
 
-  reject('(macro (discard x) (free! x)) (func (bad [p (@own box)]) (discard p))');
+  reject('(macro (discard x) (free! x))' +
+         ' (func (bad [p (@own box)]) (discard p))');
   reject('(layout saved [ref (@ ticket)])');
   reject('(buffer saved (@? ticket) 1)');
   for (const decl of [
     '(layout opt [x (@own? box)])',
     '(layout plain [x i32]) (layout mix [a ticket] [b (@own? plain)])',
     `(layout plain [x i32]) (layout maybe [a (@own? plain)])
-     (func (bad [p (@own maybe)]) (split-owned (m p) ([a a]) (free! a) (free! m)))`,
+     (func (bad [p (@own maybe)])
+       (split-owned (m p) ([a a]) (free! a) (free! m)))`,
     '(layout subitem (sub item) [x i32])',
     '(layout copy [x item])', '(layout array [x ticket 2])',
     '(buffer rows item 2)', '(data fake item (row [auth 0] [n 0]))',
-    '(func (bad) (with-frame (f) (let ([t (wrap ticket 1)]) (drop (new f item [auth t] [n 0])))))',
+    '(func (bad) (with-frame (f) (let ([t (wrap ticket 1)])' +
+      ' (drop (new f item [auth t] [n 0])))))',
     `(layout pkg (exists S) [get (fn [s (@ S)] (effects))]
        [bytes allocation-size] [auth ticket])`,
     `(layout pkg (exists S) [get (fn [s (@ S)] (effects))]
@@ -228,7 +235,7 @@ function sessions() {
     assert.equal(r.status, 0, log);
     assert.deepEqual(log.match(/^\d+$|S\d{4}:/gm), ['S6005:', '42'], log);
   }
-  console.log('both REPLs recheck transitive release and roll back invalid edits');
+  console.log('both REPLs recheck nested release and roll back invalid edits');
 }
 
 try {

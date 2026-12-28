@@ -1,6 +1,8 @@
 // node tests/release-parity.mjs [compiler.wasm]
 import assert from 'node:assert/strict';
-import { build, cleanup, instantiate, releaseReference } from './checked-build.mjs';
+import {
+  build, cleanup, instantiate, releaseReference,
+} from './checked-build.mjs';
 
 const make = `(layout point [x i32])
 (layout box [child (@own point)])

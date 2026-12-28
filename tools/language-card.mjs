@@ -260,7 +260,8 @@ add('new-owned', ['layout', ['fields ...', 'body']],
     exampleContext: `(layout point [x i32])
 (layout segment [start (@own point)] [end (@own? point)])
 (func (shift! [p (@mut point)] [by i32]) (inc! (point.x p) by))`,
-    invalidation: 'Linear fields consume named owners or handles. Projections borrow.',
+    invalidation:
+      'Linear fields consume named owners or handles. Projections borrow.',
     returns: '(@own layout)',
   });
 add('split-owned', [binding, ['fields', 'syntax'], body],
@@ -270,19 +271,22 @@ add('split-owned', [binding, ['fields', 'syntax'], body],
   (split-owned (mem p) ([auth key] [n count])
     (free! mem)
     (+ (unwrap ticket key) count)))`, 42, {
-    ...owners, signature: '(split-owned (storage owner) ([field local] ...) body ...)',
+    ...owners,
+    signature: '(split-owned (storage owner) ([field local] ...) body ...)',
     exampleContext: `(handle ticket i32 (linear))
 (layout item [auth ticket] [n i32])`,
     constraints: 'Use a concrete local owner with no live loans or cleanup. ' +
       'Bind all linear fields once. Only free! may consume storage.',
-    invalidation: 'The original owner is spent. Each part must be settled or transferred.',
+    invalidation:
+      'The original owner is spent. Each part must be settled or transferred.',
   });
 add('free!', [['owner', 'consume']],
   'Release children in reverse field order, then the record. A split storage ' +
   'binding releases only its own allocation.',
   '(begin (free! (new-owned point [x 2])) 42)', 42, {
     ...owners, mutations: 'Return storage to the private heap.',
-    constraints: 'A record containing a linear handle at any depth requires explicit disposal.',
+    constraints: 'A record containing a linear handle at any depth ' +
+      'requires explicit disposal.',
     invalidation: 'The owner or storage binding is spent.',
   });
 add('with-owned', [binding, body],

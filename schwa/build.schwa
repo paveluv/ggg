@@ -166,7 +166,8 @@
           (let ([t (^ (+ ((@ i32) types) i))])
             (when (or (= (resource-mode t) 3) (owner-param? t))
               (let ([slot (+ ((@ (@ form)) names) i)])
-                (set! (^ slot) (form-ident (sure c-forms) (form-atom (^ slot)) 0)))))))
+                (set! (^ slot)
+                      (form-ident (sure c-forms) (form-atom (^ slot)) 0)))))))
       (when extra
         (set! (values params names types)
               (lower-slices params ((@ (@ form)) names) ((@ i32) types) extra)))
@@ -1891,7 +1892,8 @@
   (while-some (p (layout-def.children l) (owned-field.next p))
     (let ([t (field.type (owned-field.field p))])
       (when (and (at-type? t)
-                 (circular? ((@ layout-def) (nth-layout t)) name seen (+ depth 1)))
+                 (circular? ((@ layout-def) (nth-layout t))
+                            name seen (+ depth 1)))
         (return 1))))
   0)
 

@@ -4,7 +4,8 @@
 
 (library (schwa checked)
   (layer 20)
-  (import (ggg base) (ggg heap) (ggg atoms) (ggg map) (schwa observe) (schwa words)
+  (import (ggg base) (ggg heap) (ggg atoms) (ggg map)
+          (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
   (export checked-public? checked-name! checked-definition! checked-body
@@ -1370,7 +1371,8 @@
             (set! (layout-def.depth l)
                   (max (layout-def.depth l) (+ 1 (layout-def.depth child))))
             (set! (layout-def.weight l)
-                  (min 4 (+ (layout-def.weight l) 1 (layout-def.weight child))))))))
+                  (min 4 (+ (layout-def.weight l) 1
+                            (layout-def.weight child))))))))
     (when (layout-def.obligation l)
       (when (layout-def.package l) (bad-package (definition-id l) line))
       (when optional (bad-owner (definition-id l) line))
@@ -1425,7 +1427,8 @@
                          (= (field.layout (sure-is field d)) (i32 l))
                          (not (map-has? seen (i32 d)))
                          (not (map-has? seen (i32 name))))
-              (linear-fail b "S6005: unknown or duplicate split field or binding"))
+              (linear-fail b
+                "S6005: unknown or duplicate split field or binding"))
             (map-put! seen (i32 d) 1)
             (map-put! seen (i32 name) 1)
             (use! (i32 d))
@@ -1444,7 +1447,8 @@
         (unless (map-has? seen (i32 (owned-field.field e)))
           (linear-fail x
             (join-text "S6005: missing linear field "
-                       (atom-str (sure c-atoms) (def.atom (owned-field.field e)))))))
+                       (atom-str (sure c-atoms)
+                                 (def.atom (owned-field.field e)))))))
       (let ([(code p) (sequence (rest (after x)) scope)])
         (when (outstanding? scope vars) (unspent x))
         (values (pair (sym w-let) (pair (rest bindings) code)) p)))))
@@ -1496,7 +1500,8 @@
     (when (layout-def.obligation l)
       (linear-fail id
         (join-text "S6005: cannot free " (atom-str (sure c-atoms) (def.atom l))
-                   " with outstanding " (atom-str (sure c-atoms) (layout-def.obligation l)))))
+                   " with outstanding "
+                   (atom-str (sure c-atoms) (layout-def.obligation l)))))
     (when (> (layout-def.depth l) 128) (expansion-limit "inline depth" 128))
     (release-tree l id)))
 

@@ -3,7 +3,8 @@
 **[LF1](#lf1-linear-fields-and-consuming-decomposition) is complete.**
 LF2 targets the remaining 16 bytes in the concrete example and
 verifies cleanup through exits. Keep stream recursion separate.
-See the [mission](../MISSION.md), [E3B decisions](M6E.md#m6e3b-structural-destruction)
+See the [mission](../MISSION.md),
+[E3B decisions](M6E.md#m6e3b-structural-destruction)
 and [measurements](../SCHWA-CHANGES.md#linear-fields).
 
 | Order | Change | Exit test |
@@ -17,7 +18,7 @@ and [measurements](../SCHWA-CHANGES.md#linear-fields).
 | Drawing scope done | Protect cleanup through exits | 168-byte WAT |
 | LF1 done | Move and split linear fields | Two layers, disposal and transfer |
 | LF2 | Preserve snapshots without extra locals | 708-byte WAT and exit traces |
-| LF3 | Hide representation behind a consuming API | Replace without client edits |
+| LF3 | Hide the record behind a consuming API | Replace without client edits |
 | LF4 | Consume a hidden receiver | One existing dispatch when needed |
 | Stream | Evaluate optional recursion separately | Depth, order and cost |
 | CPU default | Make unchecked boundaries explicit | Audited application |
@@ -435,7 +436,8 @@ Host I/O, encoding and GPU review remain separate work.
 **Complete for concrete records in a checked module.** A connection
 owns a ticket. An HTTP wrapper owns the connection. Canceling the
 wrapper must settle the ticket. Detaching the connection must preserve
-it. Both paths return the wrapper's allocation. The [example](../examples/linear-fields.schwa)
+it. Both paths return the wrapper's allocation. The
+[example](../examples/linear-fields.schwa)
 uses an in-memory receipt to make settlement observable.
 
 ```scheme
@@ -465,7 +467,8 @@ responsible for what `unwrap` does with the underlying integer.
 - Reuse the existing loan, move and control-flow checks. Field access
   lends. Only the owner can split. Capture the requested fields before
   the allocation can be reused. Allow `free!` on the storage binding
-  exactly once. The [language guide](../schwa-manual/language.md#linear-fields-and-split-owned)
+  exactly once. The
+  [language guide](../schwa-manual/language.md#linear-fields-and-split-owned)
   gives the full rules.
 - Determine structural release eligibility while planning the layout.
   A direct or nested linear handle rules out `free!` and `with-owned`
@@ -479,7 +482,8 @@ responsible for what `unwrap` does with the underlying integer.
 
 ### Remaining linear-field work
 
-1. **LF2. Exact lowering and exits.** The [independent WAT](../tests/reference-linear-fields.wat)
+1. **LF2. Exact lowering and exits.** The
+   [independent WAT](../tests/reference-linear-fields.wat)
    uses the [shared allocator](../tests/reference-release-heap.wat).
    Both compilers currently emit 724 bytes against 708. Feed the
    two consecutive field loads straight into `ack!`. In `detach`, keep
@@ -611,7 +615,8 @@ for comparative claims.
    chunk with the drawing macros. Profile scope expansion and emitted
    handlers on the same sources before changing their representation.
    Preserve the exact global and direction in the instruction audit.
-6. **LF1 timing follow-up.** Repeat [fixed and fresh measurements](../SCHWA-CHANGES.md#linear-fields)
+6. **LF1 timing follow-up.** Repeat
+   [fixed and fresh measurements](../SCHWA-CHANGES.md#linear-fields)
    at LF2. One fixed-input run exceeded the 1% review threshold.
    The quieter confirmation fell below it. Both tiny medians rose
    by 0.37 ms. Separate cold Wasm startup from the timed compiler

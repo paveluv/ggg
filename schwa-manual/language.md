@@ -825,7 +825,8 @@ both the normal and exceptional paths.
 
 A checked module can store a linear handle in a concrete heap
 record. The handle keeps its ordinary representation. A parent
-can own that record through a required link. The [working example](../examples/linear-fields.schwa)
+can own that record through a required link. The
+[working example](../examples/linear-fields.schwa)
 models a connection whose ticket must be acknowledged.
 
 ```scheme

@@ -1867,7 +1867,7 @@
   [sum (@? sum-def)]                    ; a family's sum
   [package (@? package)]                ; only on a prefix with a witness
   [children (@? owned-field)]           ; linear fields, last to first
-  [obligation i32]                      ; atom of a contained linear handle field
+  [obligation i32]                      ; contained linear handle field atom
   [depth i32] [weight i32]              ; height and capped release cost
   [helper i32])                         ; private release function atom
 

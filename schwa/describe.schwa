@@ -146,7 +146,8 @@
       [(l layout-def)
        (when (layout-def.package l) (attribute! "existential" "true"))
        (when (layout-def.obligation l)
-         (attribute! "linearField" (atom-str (sure c-atoms) (layout-def.obligation l))))
+         (attribute! "linearField"
+                     (atom-str (sure c-atoms) (layout-def.obligation l))))
        (attribute! "size" (string-of (int (layout-def.size l))))]
       [(f field)
        (let ([name (def-name ((@ layout-def) (field.layout f)))])

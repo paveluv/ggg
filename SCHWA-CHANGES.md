@@ -43,7 +43,8 @@ buffer. Nine of eleven bodies match. `dispose!` is 30 bytes against 20 and
 `detach` is 19 against 13. LF2 must eliminate three temporary locals
 while preserving snapshot order, then require complete byte equality
 and trace release order separately. Keep the reference fixed.
-The repeated-layout [mission probe](schwa-review/check-mission.mjs) retains the 517, 705, 809,
+The repeated-layout [mission probe](schwa-review/check-mission.mjs)
+retains the 517, 705, 809,
 915, 1,020, 1,126 and 1,338-byte series through depth 16.
 
 ### Cost against the drawing build
@@ -86,7 +87,7 @@ Threadripper PRO 9965WX with Node 26.14.0. Other workloads shared the
 machine. The change column compares the two medians. The last column
 takes the median of changes within each pair.
 
-| Input | CPU | Median ms, before → LF1 | Change | p95 ms, before → LF1 | Paired change |
+| Input | CPU | Median ms | Change | p95 ms | Paired change |
 |---|---:|---:|---:|---:|---:|
 | Self | 9 | 155.87 → 157.42 | +0.99% | 224.00 → 231.19 | +1.03% |
 | Self | 15 | 136.11 → 136.13 | +0.02% | 143.17 → 141.00 | +0.08% |

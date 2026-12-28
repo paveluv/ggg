@@ -39,7 +39,8 @@
   (func $resume (param $id i32) (param $n i32) (param $extra i32)
     (local $c i32)
     (i32.store offset=4
-      (local.tee $c (call $detach (call $open-http (local.get $id) (local.get $n))))
+      (local.tee $c
+        (call $detach (call $open-http (local.get $id) (local.get $n))))
       (i32.add (i32.load offset=4 (local.get $c)) (local.get $extra)))
     (call $dispose! (local.get $c)))
 
