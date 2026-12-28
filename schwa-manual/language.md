@@ -1652,12 +1652,13 @@ the app gives it a body, `(impl (app-draw [w f32] [h f32]) ...)`:
 (app-timed [shader i32] [ms f32])                              ; gpu.md
 ```
 
-A program of the command line has one, `main` of `ggg/program`, which
-returns the program's status, 0 for success:
+A command-line program implements `main` from `(ggg program-base)`.
+It returns the program's status, zero for success. For [numeric
+options](files.md#arguments), import `(ggg program)` instead.
 
 ```scheme
 (module (film main)
-  (import (ggg base) (ggg host) (ggg program)))
+  (import (ggg base) (ggg host) (ggg program-base)))
 (impl (main) -> i32
   (for (i 0 (arg-count)) (host-log (arg none i)))   ; ggg/args
   0)

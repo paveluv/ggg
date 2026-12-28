@@ -94,8 +94,8 @@ until it is told so stops there), `bad-handle`, `name-too-long`,
 system's own number, errno. The programs' hosts have these, Node's and
 the one in C; a host with none, a browser's or a window's, returns 0 of
 each, which reads as the end.
-`(program-built who)` (`ggg/program.schwa`) says the commit that a
-binary was built at, and is "" under Node.
+`(program-built who)` from `(ggg program-base)` returns the commit used
+to build the native binary. Under Node it returns an empty string.
 
 ## JSON
 
@@ -137,9 +137,12 @@ and left as it was.
 string: `(arg-count)`, and `(arg who i)` from 0. A program's are what
 follows its module on the command line; an app's what follows `--` in
 the host in C and under Node (`out/ggg app -- a b`), and `&arg=` in a
-browser's page, one for each (host/README.md). `(ggg program)` hands
-them on. `(arg-named who "out")` is what follows `out=` in the last
-argument that begins so, or `none`. A program has numbers by a name too:
-`(arg-f64 "rate" 48000.0)` and `(arg-i32 "count" 1)`, each the number
-after `rate=` or `count=`, or else the one given. What isn't a number
-there, `rate=48k`, ends the program, which says so.
+browser's page, one for each (host/README.md). `(arg-named who "out")`
+returns the text after `out=` in the last matching argument, or `none`.
+
+For a command-line program, import `(ggg program-base)` for `main`,
+`program-built` and these three argument functions. Import `(ggg program)`
+for the same interface plus numeric options. For example,
+`(arg-f64 "rate" 48000.0)` and `(arg-i32 "count" 1)` read numbers from
+`rate=` and `count=`. A missing option selects the given default. A
+malformed value such as `rate=48k` stops the program with a diagnostic.

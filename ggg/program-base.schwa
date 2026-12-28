@@ -1,0 +1,23 @@
+;;; Command-line entry point, string arguments and build identity.
+;;; Import (ggg program) for numeric options. Keeping their parser there
+;;; lets tools such as schwac build without loading decimal and math.
+
+(library (ggg program-base)
+  (layer 40)
+  (import (ggg heap) (ggg base) (ggg host) (ggg args))
+  (export main arg-count arg arg-named program-built))
+
+;; The program supplies the body. A return value of zero means success.
+(hook (main) -> i32)
+
+(expose "main" main)
+
+;; The host supplies the commit used to build a native binary
+;; (host/c/program.c). Under Node this string is empty. The result
+;; uses memory from `who`.
+(func (program-built [who (@? arena)]) -> (@ str)
+  (let ([n (host-built (str-bytes "") 0)]
+        [s ((@ str) (mem-alloc who (str-room n)))])
+    (set! (str-len s) n)
+    (drop (host-built (str-bytes s) n))
+    s))

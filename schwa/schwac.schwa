@@ -45,7 +45,7 @@
 
 (module (schwa schwac)
   (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg host) (ggg file)
-          (ggg program) (ggg atoms)
+          (ggg program-base) (ggg atoms)
           (schwa fail) (schwa defs) (schwa encode) (schwa build)
           (schwa suggest) (schwa expand) (schwa shade) (schwa wgsl)
           (schwa spirv) (schwa msl) (schwa command)))

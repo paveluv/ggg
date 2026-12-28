@@ -614,8 +614,8 @@ begins with a header, and the rest of the file is its definitions:
   new variable from there on, as in `[c (* 1.25 c)]`.
 - A library may export what it imports. That way a library of several
   files can be one import for its users: its main file imports its
-  parts and exports their names again. `(ggg program)`, for example,
-  exports `arg` and `arg-count` from `(ggg args)`.
+  parts and exports their names again. For example, `(ggg program)`
+  re-exports `main` and the argument functions from `(ggg program-base)`.
 - A macro's names mean what its own library means by them, even names
   that the user's file can't see. Its operands keep the meaning they
   have where the user wrote them. An inline function works the same
@@ -666,8 +666,8 @@ numbers here leave room between them.
   read and written a piece at a time.
 - **20**: schwac's libraries (`schwa/`). They import only libraries of
   layers 0 and 10. Everything else is above them, and they know none
-  of it. The top file of schwac adds `(ggg program)`, so that it runs
-  as a program.
+  of it. The top files of schwac and the inspection tool import
+  `(ggg program-base)` to run as command-line programs.
 - **30**:
   - `math` (`ggg/math.schwa`): the math that WebAssembly lacks: sines,
     cosines, arctangents, logarithms, powers and random numbers, evenly
@@ -711,6 +711,8 @@ numbers here leave room between them.
   it, as records, and the shader that draws them, written as functions
   in the same file.
 - **40**:
+  - `program-base` (`ggg/program-base.schwa`) supplies `main`, string
+    arguments and build identity for command-line programs.
   - `hyperbolic` (`ggg/hyperbolic.schwa`): `sinh`, `cosh` and `tanh` of
     f64s, as `math`'s functions are.
   - `gfx` (`ggg/gfx.schwa`): drawing: shapes, text, paints and clips,
@@ -750,8 +752,8 @@ numbers here leave room between them.
     bodies only to the hooks it needs. An app may hide the host's
     pointer, or have the host lock it. It says what a copy would take,
     and the host passes that on when the user copies.
-  - `program` (`ggg/program.schwa`): the same for a program with no
-    screen: a `main` and its arguments.
+  - `program` (`ggg/program.schwa`) extends `program-base` with
+    [numeric options](schwa-manual/files.md#arguments).
 - **55**:
   - `sessions` (`ggg/sessions.schwa`): what a desktop's console asks of
     the session of another window, and what it is told of it.

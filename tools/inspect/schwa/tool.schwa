@@ -2,7 +2,7 @@
 ;;; (or ""), target words and library roots. No output path exists.
 
 (module (schwa tool)
-  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg program)
+  (import (ggg heap) (ggg base) (ggg vec) (ggg text) (ggg program-base)
           (schwa observe) (schwa fail) (schwa defs) (schwa encode)
           (schwa build) (schwa suggest) (schwa describe)
           (schwa wgsl) (schwa spirv) (schwa msl) (schwa command)))
