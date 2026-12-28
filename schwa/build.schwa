@@ -3138,24 +3138,22 @@
 (func (own-names! [l (@ lib)] [form (@? form)])
   (when (lib.checked l) (return))
   (when (and (= (form-kind form) kind-pair) (form-id? (form-car form)))
-    (let ([head (form-atom (form-car form))])
-      (cond
-        [(= head w-begin)
-         (let ([forms (form-cdr form)])
-           (while (= (form-kind forms) kind-pair)
-             (own-names! l (form-car forms))
-             (set! forms (form-cdr forms))))]
-        [(or (one-of head w-func w-const w-consts w-var w-buffer w-data
-                     w-layout w-macro w-hook w-signature w-alias w-struct)
-             (one-of head w-array w-tag w-table w-memory w-string-file
-                     w-shader w-shader-func w-shader-memory
-                     w-shader-texture w-elem-aside w-data-aside)
-             (one-of head w-host-func w-host-tag w-host-table w-host-memory
-                     w-host-var))
-         (let ([names (scratch-names)])
-           (form-names! form names)
-           (for (i 0 (vec-count names))
-             (map-put! (lib.own l) (vec-i32 names i) 1)))]))))
+    (case (form-atom (form-car form))
+      [(w-begin)
+       (let ([forms (form-cdr form)])
+         (while (= (form-kind forms) kind-pair)
+           (own-names! l (form-car forms))
+           (set! forms (form-cdr forms))))]
+      [(w-func w-const w-consts w-var w-buffer w-data w-layout w-macro
+        w-hook w-signature w-alias w-struct w-array w-tag w-table w-memory
+        w-string-file w-shader w-shader-func w-shader-memory w-shader-texture
+        w-elem-aside w-data-aside w-host-func w-host-tag w-host-table
+        w-host-memory w-host-var)
+       (let ([names (scratch-names)])
+         (form-names! form names)
+         (for (i 0 (vec-count names))
+           (map-put! (lib.own l) (vec-i32 names i) 1)))]
+      [else (nop)])))
 
 ;; A whole import gives way to explicit choices. Only bindings in
 ;; this file participate here. A name on loan lives in a parent session.
@@ -3903,14 +3901,7 @@
           (set! i (map-next defs (+ i 1))))))
     ;; in the order they were defined, so that the first mistake said
     ;; is the first there is
-    (for (i 1 (vec-count rest))
-      (let ([d ((@ def) (vec-i32 rest i))]
-            [j i])
-        (while (and (> j 0)
-                    (> (def.seq ((@ def) (vec-i32 rest (- j 1)))) (def.seq d)))
-          (set! (vec-i32 rest j) (vec-i32 rest (- j 1)))
-          (dec! j))
-        (set! (vec-i32 rest j) (i32 d))))
+    (sort-by-seq! rest)
     (checking-rest! 1)
     (for (i 0 (vec-count rest))
       ;; one that says it is for another kind of module is left

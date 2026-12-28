@@ -301,17 +301,23 @@
         (i32.store ((@ i32) (+ group-sizes (shl start 2)))
                    (- grouped-count start))))))
 
-;; Puts definitions in the order they were defined in.
+;; Order by definition sequence. Keep ties in encounter order by
+;; inserting after equal keys. Shift a run with one overlapping copy.
 (func (sort-by-seq! [defs (@ (vec i32))])
-  (let ([n (vec-count defs)])
-    (for (i 1 n)
-      (let ([d ((@ def) (vec-i32 defs i))]
-            [j i])
-        (while (and (> j 0)
-                    (> (def.seq ((@ def) (vec-i32 defs (- j 1)))) (def.seq d)))
-          (set! (vec-i32 defs j) (vec-i32 defs (- j 1)))
-          (dec! j))
-        (set! (vec-i32 defs j) (i32 d))))))
+  (for (i 1 (vec-count defs))
+    (let ([d ((@ def) (vec-i32 defs i))]
+          [seq (def.seq d)]
+          [lo 0] [hi (- i 1)])
+      (when (<= (def.seq ((@ def) (vec-i32 defs hi))) seq) (continue))
+      (while (< lo hi)
+        (let ([mid (shr-u (+ lo hi) 1)])
+          (if (> (def.seq ((@ def) (vec-i32 defs mid))) seq)
+              (set! hi mid)
+              (set! lo (+ mid 1)))))
+      ;; The move writes through slot i, which is already in the vector.
+      (let ([at (vec-at defs lo)])
+        (memory.copy (+ at 1) at (shl (- i lo) 2))
+        (set! (^ at) (i32 d))))))
 
 ;; Puts the functions that the host gives ahead of the others, each kind
 ;; staying in its order, and returns how many they are.
@@ -396,17 +402,13 @@
 ;; them.
 (func (link-row! [m (@ wasm-module)] [i (@? instr)])
   (while-some (at i (instr.next at))
-    (link-row! m (instr.args at))
+    (when-some (args (instr.args at)) (link-row! m args))
     (case (instr-shape (instr.op at))
-      [(shape-block shape-try)
-       (link-block! m at)
-       (link-row! m (instr.body at))]
-      [(shape-if)
+      [(shape-block shape-try shape-if)
        (link-block! m at)
        (link-row! m (instr.body at))
-       (link-row! m ((@? instr) (instr.other at)))]
-      [else (nop)])
-    (case (instr-shape (instr.op at))
+       (when (= (instr.op at) op-if)
+         (link-row! m ((@? instr) (instr.other at))))]
       ;; a call through a table: its signature's type, and the table,
       ;; which is the module's own of functions if none is named
       [(shape-type-table)
