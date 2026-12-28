@@ -501,6 +501,8 @@ computes() {
   shift
   rm -f out/compute.bin
   said="$("$@" out/compute.bin 2>&1)" && status=0 || status=$?
+  # what Dawn says of the graphics card's limits is none of the program's
+  said="$(echo "$said" | grep -v "^Warning: max")"
   if [ "$status" != 0 ] || [ "$said" != "steps: 0 cells are wrong
 past its end: 0 0
 by the module: 2 3 1 groups, 48 cells
