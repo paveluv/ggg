@@ -37,23 +37,19 @@
     (for (i 0 (+ (str-len said) 1))
       (when (or (= i (str-len said)) (= (str-byte said i) #\+))
         (let ([name (str-make none (+ (str-bytes said) from) (- i from))])
-          (when (str=? name "places")
-            (report-places!))
-          (when (str=? name "names")
-            (names-kept!))
-          (when (str=? name "checks")
-            (checks-kept!))
-          (when (and writing (str=? name "keep")) (set! keep 1))
-          (unless (or (str=? name "wasm") (str=? name "places")
-                      (str=? name "names") (str=? name "checks")
-                      (and writing (str=? name "keep")))
-            (unless (shade-target-named name)
-              (fail (string-of "schwac knows no " (str name)
-                               ": a module is built for wasm, "
-                               (str (shade-targets))
-                               ", and with places, names, checks or "
-                               "keep")))
-            (shading! (bit-or shading
-                              (writer.bit (sure (shade-target-named name)))))))
+          (cond
+            [(str=? name "wasm") (nop)]
+            [(str=? name "places") (report-places!)]
+            [(str=? name "names") (names-kept!)]
+            [(str=? name "checks") (checks-kept!)]
+            [(and writing (str=? name "keep")) (set! keep 1)]
+            [else
+             (if-some (w (shade-target-named name))
+               (then (shading! (bit-or shading (writer.bit w))))
+               (else (fail (string-of "schwac knows no " (str name)
+                                      ": a module is built for wasm, "
+                                      (str (shade-targets))
+                                      ", and with places, names, checks or "
+                                      "keep"))))]))
         (set! from (+ i 1))))
     keep))

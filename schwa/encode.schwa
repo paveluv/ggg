@@ -68,19 +68,22 @@
 ;; instructions say (wasm-func.numbers); or 0.
 (var numbers (@? i32) none)
 
-;; (section (part out who id count) form ...) writes a section of a
-;; kind: the forms write its `count` things to `part`, a text of its
-;; own, which then follows the kind's byte with its size ahead of it.
-;; A section of nothing isn't written.
-(macro (section (part out who id count) body ...)
+;; A section's size precedes its contents. Reuse the module's temporary
+;; text after put-sized! copies those contents to the output.
+(func (section-start! [part (@ (vec u8))] [n i32])
+  (text-clear! part)
+  (put-count! part n))
+
+(func (section-end! [out (@ (vec u8))] [id i32] [part (@ (vec u8))])
+  (text-byte! out id)
+  (put-sized! out part))
+
+(macro (section (part out id count) body ...)
   (let ([n count])
     (when n
-      (let ([part (text-of who)])
-        (put-count! part n)
-        body ...
-        (text-byte! out id)
-        (put-sized! out part)
-        (text-free! part)))))
+      (section-start! part n)
+      body ...
+      (section-end! out id part))))
 
 ;;; ---------------------------------------------------------------- types
 
@@ -138,7 +141,7 @@
 ;; Writes a row of instructions, each after its operands.
 (func (put-row! [out (@ (vec u8))] [row (@? instr)])
   (while-some (i row (instr.next i))
-    (put-row! out (instr.args i))
+    (when-some (args (instr.args i)) (put-row! out args))
     ;; a block that the compiler gave no label is one that nothing
     ;; leaves by: its body alone does what it does, and leaves what it
     ;; leaves
@@ -185,16 +188,11 @@
         shape-data-memory shape-memory2)
        (put-uleb! out (instr.a i))
        (put-uleb! out (instr.b i))]
-      [(shape-block)
-       (put-blocktype! out (i32 (instr.a i)))
-       (block-in! i)
-       (put-body! out (instr.body i))
-       (dec! depth)]
-      [(shape-if)
+      [(shape-block shape-if)
        (put-blocktype! out (i32 (instr.a i)))
        (block-in! i)
        (put-row! out (instr.body i))
-       (when (instr.count i)
+       (when (and (= op op-if) (instr.count i))
          (text-byte! out #x05)
          (put-row! out ((@? instr) (instr.other i))))
        (text-byte! out #x0b)
@@ -283,20 +281,19 @@
     (for (k 0 (wasm-elem.count e))
       (put-count! out (word-at (wasm-elem.items e) k)))))
 
-;; A function's code is written to a text of its own, since its size
-;; comes first.
-(func (put-code! [out (@ (vec u8))] [who (@? arena)] [f (@ wasm-func)])
-  (let ([code (text-of who)])
-    (put-count! code (wasm-func.runs f))
-    (for (k 0 (wasm-func.runs f))
-      (put-count! code (word-at (wasm-func.locals f) (* 2 k)))
-      (put-valtype! code (word-at (wasm-func.locals f) (+ (* 2 k) 1))))
-    (set! numbers (wasm-func.numbers f))
-    (put-body! code (wasm-func.body f))
-    (set! numbers none)
-    (observing (see-size (text-size code)))
-    (put-sized! out code)
-    (text-free! code)))
+;; Every body has a size prefix of its own. Only one body is live
+;; at a time, so the same buffer serves every function in the section.
+(func (put-code! [out (@ (vec u8))] [code (@ (vec u8))] [f (@ wasm-func)])
+  (text-clear! code)
+  (put-count! code (wasm-func.runs f))
+  (for (k 0 (wasm-func.runs f))
+    (put-count! code (word-at (wasm-func.locals f) (* 2 k)))
+    (put-valtype! code (word-at (wasm-func.locals f) (+ (* 2 k) 1))))
+  (set! numbers (wasm-func.numbers f))
+  (put-body! code (wasm-func.body f))
+  (set! numbers none)
+  (observing (see-size (text-size code)))
+  (put-sized! out code))
 
 (func (put-data! [out (@ (vec u8))] [d (@ wasm-data)])
   (put-count! out (wasm-data.flags d))
@@ -327,38 +324,39 @@
   (set! linked 0))
 
 (func (wasm-encode [m (@ wasm-module)] [out (@ (vec u8))])
-  (let ([who (wasm-who m)])
+  (let ([who (wasm-who m)]
+        [part (text-of who)])
     ;; "\0asm", and the one version there is
     (put-u32! out #x6d736100)
     (put-u32! out 1)
-    (section (part out who 1 (type-entries (wasm-module.types m)))
+    (section (part out 1 (type-entries (wasm-module.types m)))
       (each-row (t (wasm-module.types m))
         (put-type! part t)))
-    (section (part out who 2 (vec-count (wasm-module.imports m)))
+    (section (part out 2 (vec-count (wasm-module.imports m)))
       (each-row (imp (wasm-module.imports m))
         (put-import! part imp)))
-    (section (part out who 3 (vec-count (wasm-module.funcs m)))
+    (section (part out 3 (vec-count (wasm-module.funcs m)))
       (each-row (f (wasm-module.funcs m))
         (put-count! part (wasm-func.type f))))
-    (section (part out who 4 (vec-count (wasm-module.tables m)))
+    (section (part out 4 (vec-count (wasm-module.tables m)))
       (each-row (t (wasm-module.tables m))
         (put-valtype! part (wasm-table.type t))
         (put-limits! part (wasm-table.flags t) (wasm-table.least t)
                      (wasm-table.most t))))
-    (section (part out who 5 (vec-count (wasm-module.memories m)))
+    (section (part out 5 (vec-count (wasm-module.memories m)))
       (each-row (memory (wasm-module.memories m))
         (put-limits! part (wasm-memory.flags memory)
                      (wasm-memory.least memory) (wasm-memory.most memory))))
-    (section (part out who 13 (vec-count (wasm-module.tags m)))
+    (section (part out 13 (vec-count (wasm-module.tags m)))
       (each-row (t (wasm-module.tags m))
         (text-byte! part 0)
         (put-count! part (wasm-tag.type t))))
-    (section (part out who 6 (vec-count (wasm-module.globals m)))
+    (section (part out 6 (vec-count (wasm-module.globals m)))
       (each-row (g (wasm-module.globals m))
         (put-valtype! part (wasm-global.type g))
         (text-byte! part (wasm-global.mut g))
         (put-body! part (wasm-global.init g))))
-    (section (part out who 7 (vec-count (wasm-module.exports m)))
+    (section (part out 7 (vec-count (wasm-module.exports m)))
       (each-row (e (wasm-module.exports m))
         (put-name! part (wasm-export.name e))
         (text-byte! part (wasm-export.kind e))
@@ -366,33 +364,28 @@
     ;; the start and the count of data are one number each, with no
     ;; count ahead of it
     (when (>= (wasm-module.start m) 0)
-      (let ([part (text-of who)])
-        (put-count! part (wasm-module.start m))
-        (text-byte! out 8)
-        (put-sized! out part)
-        (text-free! part)))
-    (section (part out who 9 (vec-count (wasm-module.elems m)))
+      (section-start! part (wasm-module.start m))
+      (section-end! out 8 part))
+    (section (part out 9 (vec-count (wasm-module.elems m)))
       (each-row (e (wasm-module.elems m))
         (put-elem! part e)))
     (when (>= (wasm-module.data-count m) 0)
-      (let ([part (text-of who)])
-        (put-count! part (wasm-module.data-count m))
-        (text-byte! out 12)
-        (put-sized! out part)
-        (text-free! part)))
-    (section (part out who 10 (vec-count (wasm-module.funcs m)))
-      (each-row (f (wasm-module.funcs m))
-        (put-code! part who f)))
-    (section (part out who 11 (vec-count (wasm-module.datas m)))
+      (section-start! part (wasm-module.data-count m))
+      (section-end! out 12 part))
+    (section (part out 10 (vec-count (wasm-module.funcs m)))
+      (let ([code (text-of who)])
+        (each-row (f (wasm-module.funcs m))
+          (put-code! part code f))
+        (text-free! code)))
+    (section (part out 11 (vec-count (wasm-module.datas m)))
       (each-row (d (wasm-module.datas m))
         (put-data! part d)))
     (each-row (c (wasm-module.customs m))
-      (let ([part (text-of who)])
-        (put-name! part (wasm-custom.name c))
-        (text-bytes! part (wasm-custom.bytes c) (wasm-custom.size c))
-        (text-byte! out 0)
-        (put-sized! out part)
-        (text-free! part)))))
+      (text-clear! part)
+      (put-name! part (wasm-custom.name c))
+      (text-bytes! part (wasm-custom.bytes c) (wasm-custom.size c))
+      (section-end! out 0 part))
+    (text-free! part)))
 
 ;; What of all this holds places, for a sweep (sweep.schwa).
 (roots (encode-roots!)

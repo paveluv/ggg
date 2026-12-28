@@ -59,10 +59,11 @@
 
 ;; Writes the module as the file that was asked for. Where the one there
 ;; is kept, it is written beside it, and takes its name once it is whole.
-(func (module-save! [path (@ str)] [bytes (@ str)]) -> i32
-  (unless kept (return (file-save path bytes)))
-  (let ([beside (string-of (str path) ".new")])
-    (when (and (file-save beside bytes) (= (file-rename beside path) 0))
+(func (module-save! [path (@ str)] [out (@ (vec u8))]) -> i32
+  (let ([beside (if kept (string-of (str path) ".new") path)]
+        [saved (file-save-bytes beside (text-start out) (text-size out))])
+    (unless kept (return saved))
+    (when (and saved (= (file-rename beside path) 0))
       (return 1))
     (drop (file-remove beside))
     0))
@@ -82,16 +83,14 @@
           [k 0]
           [languages 2])                ; where the words after the files are
       (while (< k (arg-count))
-        (cond
-          [(and (str=? (arg none k) "--lib") (< (+ k 1) (arg-count)))
-           (library-folder! (arg none (+ k 1)))
-           (set! k (+ k 2))]
-          [(str=? (arg none k) "--check")
-           (set! languages 1)
-           (inc! k)]
-          [else
-           (vec-push-i32! said (i32 (arg none k)))
-           (inc! k)]))
+        (let ([word (arg none k)])
+          (inc! k)
+          (cond
+            [(and (str=? word "--lib") (< k (arg-count)))
+             (library-folder! (arg none k))
+             (inc! k)]
+            [(str=? word "--check") (set! languages 1)]
+            [else (vec-push-i32! said (i32 word))])))
       (unless (>= (vec-count said) languages)
         (fail (string-of "schwac takes a file to build and a file to "
                          "write, and may be told the languages of its "
@@ -120,7 +119,7 @@
       (let ([laid static-top])
         ;; a mistake in what nothing calls is a mistake still
         (drop (check-rest!))
-        (unless (module-save! (sure written) (text->str none out))
+        (unless (module-save! (sure written) out)
           (fail "the module can't be written"))
         (let ([report (text-of none)])
           (write-parts report (str (sure written)) ": "
