@@ -378,10 +378,12 @@
 (define (checked-definition! form inline?)
   (define library? (not (lib-module? *lib*)))
   (define (numeric? t) (memq t '(i32 i64 f32 f64)))
-  ;; The release of every opaque type has fixed effects: write, release.
-  (define (plain-field? f)
+  ;; checked-fields verifies that the children belong to this library
+  ;; and plan-release! computes the release contract of the whole tree.
+  (define (private-field? f)
     (and (list? f) (= (length f) 2)
-         (not (memq (car f) '(sub exists))) (numeric? (cadr f))))
+         (not (memq (car f) '(sub exists)))
+         (or (numeric? (cadr f)) (linear-field? (cadr f)))))
   (define (outside)
     (schwa-error "S4000: definition outside the checked subset"))
   (unless (and (pair? form) (list? form)) (outside))
@@ -411,9 +413,9 @@
      (unless (and (pair? (cdr form)) (symbol? (cadr form))
                   (for-all
                    (lambda (field)
-                     (when (and library? (not (plain-field? field)))
+                     (when (and library? (not (private-field? field)))
                        (schwa-error
-                        "S4000: private layout needs scalar fields"))
+                        "S4000: expected scalar, linear handle or owned child"))
                      (when (clause? field 'exists)
                        (unless (and (list? field) (= (length field) 2)
                                     (symbol? (cadr field))
@@ -1527,9 +1529,10 @@
                             'scalar))
             (list local (list (private who) id)))))
       (when (package-of l) (bad-package))
-      (unless (and (layout-def? l) (eq? (layout-def-lib l) home)
-                   (not (layout-base l)) (not (sealed-tag l)))
+      (unless (and (layout-def? l) (not (layout-base l)) (not (sealed-tag l)))
         (bad-linear))
+      (unless (eq? (layout-def-lib l) home)
+        (schwa-error "S6005: only the defining library can split this owner"))
       (name! (caadr x) (make-storage (own l id)))
       (let ([bs (map-in-order load-field (caddr x))])
         (when plan
@@ -1549,6 +1552,9 @@
   (define (release t code)
     (let* ([plan (composite? t)] [f (release-helper plan)])
       (when (and plan (release-plan-obligation plan))
+        (unless (eq? (layout-def-lib t) home)
+          (schwa-error "S6005: cannot free ~a. Use a consuming procedure"
+                       (layout-def-name t)))
         (schwa-error "S6005: cannot free ~a with outstanding ~a"
                      (layout-def-name t) (release-plan-obligation plan)))
       (when (and plan (> (release-plan-depth plan) 128))
@@ -1556,7 +1562,7 @@
       (cond
         [(and f (not (eq? f *cur-fn*)))
          (effect-call! f '() '((#f . cleanup)))
-         (list (private (fn-name f)) code)]
+         (list (private-in (fn-name f) (fn-lib f)) code)]
         [else (direct t code plan)])))
   (define (direct t code plan)
     (let* ([pkg (and (package-prefix? t) (package-of t))]
@@ -1571,12 +1577,11 @@
         (expansion-charge! 2 1)
         (let* ([of (place-of (field-place f))]
                [p (private 'child)]
-               [get (list (private (op-name f)) id)]
+               [get (list (private-in (op-name f) (layout-def-lib t)) id)]
                [drop (release (place-of of) p)])
           (if (place-maybe? of)
               `(if-some (,p ,get) ,drop (nop))
               `(let ([,p ,get]) ,drop))))
-      (when (or pkg plan) (effect! 'read #f 'free!))
       (let ([body (if plan
                       `(,(private 'begin)
                         ,@(map child (release-plan-links plan)) ,free)
@@ -1589,7 +1594,12 @@
       (effect! 'write #f 'free!)
       (if storage-only?
           (direct t (resource-code v) #f)
-          (release t (resource-code v)))))
+          (begin
+            ;; The public operation reads children or a dynamic extent,
+            ;; whether the traversal is inlined or shared.
+            (when (or (composite? t) (package-prefix? t))
+              (effect! 'read #f 'free!))
+            (release t (resource-code v))))))
   ;; The designated consumer receives this exact binding on every exit.
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
@@ -1598,7 +1608,9 @@
            [t (and (pair? ps) (null? (cdr ps)) (cdar ps))])
       (unless (and (resource-param? t) (eq? (car t) 'own)
                    (eq? (resource-type p) (cadr t)) (not (fn-result f)))
-        (bad-linear))
+        (unless (id? name) (bad-linear))
+        (schwa-error "S6005: ~a must consume ~a and return no value"
+                     (id-name name) (type-label (list 'own (resource-type p)))))
       (effect-call! f '() (cons '(#f . cleanup) (loan-stack vars)))
       (list (private-in (fn-name f) (fn-lib f)) (resource-code p))))
   (define (with-cleanup x vars)

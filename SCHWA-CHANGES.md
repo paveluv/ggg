@@ -12,9 +12,124 @@ the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
 of linear handles, checked opaque records, drawing scopes and linear
-fields (LF1 and LF2). See the
+fields (LF1 and LF2) and opaque release contracts (LF3). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Opaque release contracts
+
+[LF3](schwa-review/ROADMAP.md#lf3-opaque-library-composition) lets a
+checked library hide a linear handle or an owned tree behind a nominal
+type. The existing layout pass knows whether a handle needs settlement
+and whether release follows child links. Both compilers use those facts
+at each release. [Describe](schwa-manual/tools.md#checking-a-prefix)
+publishes `structuralRelease` on the type and on owned results. Where
+release is available, `cleanupEffects` gives its bound. A leaf needs
+`write release` and a tree also needs `read`, whether the compiler emits
+loads directly or shares a helper. Only the defining library may split
+the owner. A consumer such as `finish!` has its own effect contract.
+
+The [client](examples/delivery.schwa) registers that consumer with
+`with-cleanup`. We chose two private representations and wrote the
+corresponding WAT before the Schwa implementations. Both compilers
+match the complete assembled targets. The 18-byte `deliver` and 4-byte
+`report` bodies are identical across representations. The contract
+itself needs no code, pointer, table entry or runtime type information.
+
+| Private representation | Whole module | Reference |
+|---|---:|---|
+| Ticket and count | 596 bytes | [WAT](tests/reference-delivery.wat) |
+| Owned packet | 623 bytes | [WAT](tests/reference-delivery-nested.wat) |
+
+The [delivery test](tests/delivery.mjs) replaces just the imported file.
+Across 48,000 calls with the original and early-return clients, it checks
+each result, cumulative receipt and complete heap recovery. The
+[structural tests](tests/point-library.mjs) mix private fields at
+different offsets, absent and present children, qualified imports and
+re-exports. They check 10,000 more recoveries. Effect explanations stop
+at an imported call so private fields remain hidden.
+
+[Session tests](tests/point-session.mjs) exercise both engines. The
+self-hosted session also supports file reload. An inferred owner from
+an operations-only import depends on its defining layout even if a
+local layout has the same name. Adding a child first invalidates a
+caller that excludes reads. Changing a child field from an integer to
+a ticket then invalidates structural release with the same Wasm ABI
+and offsets. Both failed loads leave the last accepted client runnable.
+
+**Client exercise.** One agent received the public signatures, cleanup
+syntax and small client. It doubled the result, returned −1 for negative
+input and swapped libraries on the first attempt at each task (3/3).
+It needed no private source or client edits for the swap. For counts
+17, 0 and −5 with ticket 4, both libraries returned 34, 0 and −1 with
+receipts 4, 8 and 12. Deliberately registering `received` as cleanup
+exposed a generic linear-use error. Both checkers now say that
+`received` must consume `(@own connection)` and return no value.
+The tool still highlights the enclosing form. Comparative evaluation
+requires the separate held-out tasks.
+
+### Cost against LF2
+
+Baseline `5732f51`. The Schwa compiler sources grew by 21 lines and
+1,204 bytes. Chez and successive self-builds agree byte for byte.
+The core is 41,251 bytes above M0 (+11.95%) and 2,413 below E2.
+
+| Metric | LF2 | LF3 | Change |
+|---|---:|---:|---:|
+| Core bytes | 386,170 | 386,431 | +261 (+0.068%) |
+| REPL bytes | 336,316 | 336,578 | +262 (+0.078%) |
+| Tool backend bytes | 398,294 | 398,672 | +378 (+0.095%) |
+| Core static bytes | 144,192 | 144,336 | +144 |
+| REPL static bytes | 132,608 | 132,768 | +160 |
+| Tool static bytes | 144,624 | 144,848 | +224 |
+| Self-build requests | 1,248,932 | 1,249,171 | +239 |
+| Requested bytes | 39,494,431 | 39,495,970 | +1,539 |
+| Rounded bytes | 39,917,112 | 39,918,704 | +1,592 |
+| Peak arena bytes | 41,014,528 | 41,015,192 | +664 |
+
+All four [arena counts](tools/compiler-arena.mjs) and output bytes
+are unchanged on frozen LF2 sources, Tailwind, tiny and linear fields
+(386,170, 63,550, 71 and 708 bytes). The repeated-layout
+[series](schwa-review/check-mission.mjs) is still 517, 705, 809,
+915, 1,020, 1,126 and 1,338 bytes.
+
+### LF3 compilation time
+
+Node 26.14.0 on two pinned CPUs of a shared Threadripper PRO 9965WX.
+[Fresh processes](tools/compiler-growth.mjs) ran 61 alternating pairs
+after three warmups. [Fixed input](schwa-review/cleanup-cost.mjs)
+timed compiler entry on frozen LF2 sources with cached Wasm modules
+and fresh instances, 101 alternating pairs after five warmups.
+The final column gives the median change within pairs.
+
+| Input | CPU | Median ms, LF2 → LF3 | Change | p95 ms | Paired change |
+|---|---:|---:|---:|---:|---:|
+| Self | 15 | 135.50 → 136.59 | +0.80% | 139.21 → 140.35 | +0.37% |
+| Self | 7 | 137.91 → 137.91 | +0.01% | 141.12 → 142.35 | +0.15% |
+| Fixed | 15 | 48.044 → 48.468 | +0.88% | 53.693 → 54.609 | +0.37% |
+| Fixed | 7 | 49.016 → 49.754 | +1.51% | 52.223 → 53.305 | +1.67% |
+| Tailwind | 15 | 60.73 → 60.80 | +0.12% | 61.87 → 62.77 | +0.32% |
+| Tailwind | 7 | 59.58 → 59.55 | −0.04% | 61.71 → 62.37 | +0.36% |
+| Tiny | 15 | 21.99 → 21.80 | −0.86% | 23.34 → 23.03 | −0.44% |
+| Tiny | 7 | 21.05 → 21.25 | +0.98% | 22.84 → 22.37 | +0.05% |
+
+Both self-build medians stayed within 1.5%. Fixed input on CPU 7
+crossed the 1% review threshold. We repeated that test for 201 pairs
+on each CPU, then ran another 201 pairs reversing only the order of
+`WebAssembly.Module` construction. Execution still alternated.
+
+| Built first | CPU | Median ms, LF2 → LF3 | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| LF2 | 15 | 49.093 → 49.280 | +0.38% | 52.433 → 53.324 | +0.19% |
+| LF2 | 7 | 47.245 → 47.853 | +1.29% | 51.109 → 52.671 | +1.16% |
+| LF3 | 15 | 46.062 → 46.094 | +0.07% | 51.235 → 50.285 | −0.16% |
+| LF3 | 7 | 48.829 → 48.261 | −1.16% | 52.615 → 52.113 | −1.25% |
+
+The increase on CPU 7 repeated in the original order and reversed in
+the control. These runs do not establish a consistent slowdown. Use
+both construction orders in future fixed-input comparisons. Run
+`node schwa-review/cleanup-cost.mjs "$old" 201` from the new tree,
+then repeat with `--new-first` after the count.
 
 ## Linear field lowering and exits
 

@@ -1,12 +1,11 @@
 # Schwa after M6E3B
 
-**[LF2](#lf2-exact-lowering-and-exits) is complete.** Both compilers
-reproduce the 708-byte reference and pass the cleanup traces. LF3
-moves the consuming interface behind a checked library boundary.
-Keep stream recursion separate.
+**[LF3](#lf3-opaque-library-composition) is complete.** A single client
+works with two private representations. LF4 will consider consuming
+a hidden existential receiver. Keep stream recursion separate.
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#linear-field-lowering-and-exits).
+and [measurements](../SCHWA-CHANGES.md#opaque-release-contracts).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -19,7 +18,7 @@ and [measurements](../SCHWA-CHANGES.md#linear-field-lowering-and-exits).
 | Drawing scope done | Protect cleanup through exits | 168-byte WAT |
 | LF1 done | Move and split linear fields | Two layers, disposal and transfer |
 | LF2 done | Keep snapshots on the stack | 708-byte WAT and exit traces |
-| LF3 | Hide the record behind a consuming API | Replace without client edits |
+| LF3 done | Consume an opaque owner | 596 and 623 bytes, same client |
 | LF4 | Consume a hidden receiver | One existing dispatch when needed |
 | Stream | Evaluate optional recursion separately | Depth, order and cost |
 | CPU default | Make unchecked boundaries explicit | Audited application |
@@ -336,10 +335,10 @@ or consume a place and may return ownership. A client can infer the
 owner, pass it on or release it without supplying an allocator or size.
 An imported consuming procedure can serve as a cleanup action.
 
-Keep the release promise fixed at `write release` for these nonempty
-numeric layouts. Reject a field requiring a larger promise at its
-declaration. Record the release site's layout dependency even when
-its type came from an inferred binding. The
+The original pilot fixed release at `write release` for numeric layouts.
+[LF3](#lf3-opaque-library-composition) extends that contract to private
+ownership trees. Record the release site's layout dependency even
+when its type came from an inferred binding. The
 [replacement test](../tests/point-session.mjs) moves the first field
 to offset eight and doubles the allocation stride. The unchanged
 client releases 10,000 points, then survives two incompatible edits
@@ -504,17 +503,45 @@ The [checked source](../examples/linear-fields.schwa) is unchanged.
   return. Failure during a later acquisition settles only the owners
   already registered. The host contract for Wasm traps is unchanged.
 
+### LF3. Opaque library composition
+
+**Complete.** The [delivery client](../examples/delivery.schwa)
+can register a consuming procedure without knowing where the ticket
+lives or how many allocations that procedure returns.
+
+```scheme
+(with-cleanup ([c (open-connection id n) finish!])
+  (received c))
+```
+
+- The defining library can use `split-owned`. An import, re-export
+  or macro expanded in a client cannot grant that permission. Handles,
+  fields, extents and release helpers stay private.
+- Infer the release promise once from the layout plan. Publish
+  `structuralRelease` and, when true, `cleanupEffects` on the opaque type
+  and its owned results. Structural release requires `write release`
+  and adds `read` for owned children. A handle anywhere in the tree
+  rules out structural release. A named consumer has its own ordinary
+  effect bound. No public destructor slot or runtime descriptor is needed.
+- Both compilers match the complete
+  [596-byte WAT](../tests/reference-delivery.wat)
+  for the [flat record](../examples/lib/connections.schwa) and the
+  [623-byte WAT](../tests/reference-delivery-nested.wat) for its
+  [two-allocation replacement](../tests/fixtures/connections.schwa).
+  The [test](../tests/delivery.mjs) changes just the imported file
+  behind the same interface, including for a client with an early exit.
+- [Session tests](../tests/point-session.mjs) check both engines and
+  exercise file replacement in the self-hosted session. Even an
+  inferred owner depends on the layout. Widening the effect bound
+  and then withdrawing structural release both recheck the client.
+  Failed edits leave the old program running.
+
 ### Remaining linear-field work
 
-1. **LF3. Opaque library composition.** Publish whether a type permits
-   structural release, including its effect bound. Only the defining
-   library may split. Test two private representations behind one
-   interface. Recheck callers on a changed promise, even at an
-   identical Wasm ABI.
-2. **LF4. Consuming existential opening.** Test one hidden obligation.
-   Preserve today's borrowing `unpack`. Demonstrate how to consume the
-   hidden receiver and dispatch through the existing operation when
-   the WAT calls for it. Require no extra pointer, tag or dispatch.
+**LF4. Consuming existential opening.** Test one hidden obligation.
+Preserve today's borrowing `unpack`. Demonstrate how to consume the
+hidden receiver and dispatch through the existing operation when
+the WAT calls for it. Require no extra pointer, tag or dispatch.
 
 ### Streams
 
@@ -573,9 +600,9 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After LF2](../SCHWA-CHANGES.md#linear-field-lowering-and-exits) the core is
-386,170 bytes, 2,674 below E2 and 11.87% above M0. Keep the existing
-5,000-byte growth reference from E2 and compare LF3 to LF2.
+[After LF3](../SCHWA-CHANGES.md#opaque-release-contracts) the core is
+386,431 bytes, 2,413 below E2 and 11.95% above M0. Keep the existing
+5,000-byte growth reference from E2 and compare LF4 to LF3.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -633,3 +660,7 @@ for comparative claims.
    The 0.37 ms rise on tiny did not repeat. Keep the separate Wasm
    startup and compiler entry measurements for investigating changes
    in fresh-process timings.
+7. **LF3 timing follow-up.** For cached modules, measure both module
+   construction orders while alternating execution. The fixed-input
+   [increase on one CPU](../SCHWA-CHANGES.md#lf3-compilation-time)
+   reversed when the new compiler was constructed first.

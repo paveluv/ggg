@@ -210,11 +210,15 @@
      (let ([fields (after form)])
        (while fields
          (let ([f (first fields)])
-           ;; Private layouts have a fixed write + release bound.
+           ;; The layout planner already checks local ownership and
+           ;; computes the release contract, including private children.
            (unless (or (lib.module (sure c-lib))
-                       (and (= (form-length f) 2) (scalar? (second f))
-                            (not (headed? f w-exists)) (not (headed? f w-sub))))
-             (refuse f line "S4000: private layout needs scalar fields"))
+                       (and (= (form-length f) 2)
+                            (not (headed? f w-exists)) (not (headed? f w-sub))
+                            (or (scalar? (second f)) (owner-field? (second f))
+                                (token (second f)))))
+             (refuse f line
+               "S4000: expected scalar, linear handle or owned child"))
            (when (and (headed? f w-exists) (!= (form-length f) 2))
              (bad-package f line))
            (when (>= (form-length f) 2)
@@ -1404,8 +1408,10 @@
           [scope (remember vars mem right)]
           [bindings (pair none none)] [last bindings])
       (when (or (layout-def.package l) (package-base l)) (invalid-package x))
-      (when (or (!= (def.lib l) (base-lib)) (layout-def.base l))
-        (linear-error head))
+      (unless (= (def.lib l) (base-lib))
+        (linear-fail head
+          "S6005: only the defining library can split this owner"))
+      (when (layout-def.base l) (linear-error head))
       (use-resource! v vars 3 head)
       (use! (i32 l))
       (set! (evidence.count right) (number (layout-def.size l)))
@@ -1460,22 +1466,20 @@
 
 (func (release-tree [l (@ layout-def)] [id (@? form)]) -> (@ form)
   (let ([atom (layout-def.helper l)])
-    (when (and atom (!= atom (def.atom (sure cur-fn))))
+    (when atom
       (let ([f (sure (lib-ref (def.lib l) atom))])
-        (drop (cleanup! f id))
-        (return (row (definition-id f) id)))))
+        (unless (= f cur-fn)
+          (drop (cleanup! f id))
+          (return (row (definition-id f) id))))))
   (let ([p (layout-def.package l)] [links (layout-def.children l)]
         [tmp (if (and (or p links) (not (form-id? id)))
                  (private "release") none)]
         [obj (if tmp tmp id)]
         [bytes (if-some (meta p)
-                 (then
-                   (effect! fx-read -1 w-free!)
-                   (row (definition-id (sure (package.bytes meta))) obj))
+                 (then (row (definition-id (sure (package.bytes meta))) obj))
                  (else (number (layout-def.size l))))]
         [call (free-storage obj bytes)])
     (when links
-      (effect! fx-read -1 w-free!)
       (let ([start (row (private "begin"))] [last start])
         (while-some (edge links (owned-field.next edge))
           (inline-work!)
@@ -1502,8 +1506,14 @@
     (when (layout-def.obligation l)
       (linear-fail id
         (join-text "S6005: cannot free " (atom-str (sure c-atoms) (def.atom l))
-                   " with outstanding "
-                   (atom-str (sure c-atoms) (layout-def.obligation l)))))
+          (if (= (def.lib l) (base-lib))
+              (join-text " with outstanding "
+                         (atom-str (sure c-atoms) (layout-def.obligation l)))
+              ". Use a consuming procedure"))))
+    ;; Charge the public operation once, independent of whether the
+    ;; private traversal expands here or calls a shared helper.
+    (when (or (layout-def.children l) (layout-def.package l))
+      (effect! fx-read -1 w-free!))
     (when (> (layout-def.depth l) 128) (expansion-limit "inline depth" 128))
     (release-tree l id)))
 
@@ -1517,7 +1527,9 @@
                (= (^ ((@ i32) (fn.param-types f))) t) (not (fn.result f)))
       (loans! (cleanup! f b) vars)
       (return (row (definition-id f) id))))
-  (linear-error b))
+  (linear-fail (third b)
+    (join-text "S6005: " (form-name (sure c-forms) (third b))
+               " must consume " (type-name t) " and return no value")))
 
 ;; Each successful acquisition protects the next one. A scoped
 ;; binding is an exclusive borrow, so no transfer can cancel cleanup.

@@ -290,7 +290,10 @@
     (vec-push-i32! q (i32 g))
     (set! (flow.waiting g) 1)))
 
-(func (transfer! [q (@ (vec i32))] [e (@ invocation)] [facts (@? cause)])
+;; Keep the imported effect. Its explanation ends at the public call,
+;; even when the library inferred the effect from a private field.
+(func (transfer! [q (@ (vec i32))] [e (@ invocation)] [facts (@? cause)]
+                 [local i32])
   (let ([g ((@ flow) (invocation.caller e))])
     (while-some (p facts (cause.next p))
       (let ([k (cause.kind p)] [owner (cause.owner p)])
@@ -300,7 +303,8 @@
           (unless owner (fail "S6003: unknown owner")))
         (unless (find (flow.all g) k owner)
           (set! (flow.all g)
-                (add (flow.all g) k owner (def.atom (invocation.target e)) p))
+                (add (flow.all g) k owner (def.atom (invocation.target e))
+                     (if local p none)))
           (queue! q g))))))
 
 ;; Set up reverse edges. Revisit only callers of a growing summary.
@@ -325,7 +329,7 @@
           (let ([d (target (invocation.target e))])
             (set! (invocation.caller e) (i32 g))
             (if (or (!= (def.lib d) l) (is? sig d) (fn.hooked (sure-is fn d)))
-                (transfer! q e (visible l d))
+                (transfer! q e (visible l d) (= (def.lib d) l))
                 (let ([to (graph (sure-is fn d))])
                   (set! (invocation.again e) (flow.in to))
                   (set! (flow.in to) e)))))))
@@ -335,7 +339,7 @@
         (let ([g ((@ flow) (vec-i32 q i))])
           (set! (flow.waiting g) 0)
           (while-some (e (flow.in g) (invocation.again e))
-            (transfer! q e (flow.all g))))
+            (transfer! q e (flow.all g) 1)))
         (inc! i)))))
 
 (func (exceeds [f (@ fn)] [facts (@? cause)] [allowed (@? cause)]

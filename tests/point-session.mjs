@@ -8,15 +8,38 @@ import { chezSession, schwaSession } from '../tools/session.mjs';
 
 const dir = mkdtempSync('out/point-');
 const lib = `(${dir.replace('/', ' ')} points)`;
+const dispose = `
+(func (dispose! [p (@own point)]) (effects read write release) (free! p))`;
 const initial = `
 (layout point [x i32] [y i32])
 (func (make [x i32] [y i32]) -> (@own point) (effects alloc write)
   (new-owned point [x x] [y y]))
-(func (read [p (@ point)]) -> i32 (effects read) (point.x p))`;
+(func (read [p (@ point)]) -> i32 (effects read) (point.x p))
+${dispose}`;
+
+// Both layers keep the same offsets and machine types between revisions.
+// Switching the child's field from i32 to a ticket changes who can release it.
+function layered(linear) {
+  return `
+(handle ticket i32 (linear))
+(layout child [stamp ${linear ? 'ticket' : 'i32'}])
+(layout point [x i32] [kid (@own child)])
+(func (make [x i32] [y i32]) -> (@own point) (effects alloc write)
+  (let ([t ${linear ? '(wrap ticket y)' : 'y'}] [c (new-owned child [stamp t])])
+    (new-owned point [x (+ x ${linear ? 2 : 1})] [kid c])))
+(func (read [p (@ point)]) -> i32 (effects read) (point.x p))
+${linear ? `
+(func (dispose! [p (@own point)]) (effects read write release)
+  (split-owned (m p) ([kid c])
+    (free! m)
+    (split-owned (s c) ([stamp t])
+      (drop (unwrap ticket t))
+      (free! s))))` : dispose}`;
+}
 
 function publish(body) {
   writeFileSync(`${dir}/points.schwa`,
-    `(library ${lib} (checked) (export point make read))\n${body}\n`);
+    `(library ${lib} (checked) (export point make read dispose!))\n${body}\n`);
 }
 
 async function exercise(compiler, test) {
@@ -133,8 +156,8 @@ async function reload(want, s) {
   await want('(run)', '43');
   await want('(g:point.x 16)', /S4000/);
   // Roll back a simultaneous representation and contract change.
-  publish(initial.replace('[x i32] [y i32]', '[x i32] [kid (@own point)]'));
-  await want(s.load(lib), /S4000: private layout needs scalar fields/);
+  publish(initial + '\n(layout ring [next (@own ring)])');
+  await want(s.load(lib), /S6005/);
   await want('(run)', '43');
   publish(initial.replace('(@ point)', '(@mut point)'));
   await want(s.load(lib), /S6005/);
@@ -147,6 +170,61 @@ async function reload(want, s) {
   await want('(run)', '42');
 }
 
+const discard = `(func (discard) (effects alloc write release)
+  (with-owned ([p (g:make 42 9)]) (nop)))`;
+const inspect = `(func (inspect) -> i32 (effects alloc read write release)
+  (with-cleanup ([p (g:make 42 9) g:dispose!]) (g:read p)))`;
+
+const denied = /S6005: cannot free point\. Use a consuming procedure/;
+
+async function structural(want) {
+  await want(discard, /S6003: discard .*may read/);
+  await want(`(func (drop! [p (@own g:point)]) (effects write release)
+    (free! p))`, /S6003: drop! .*may read/);
+  await want('(with-owned ([p (g:make 42 9)]) (g:read p))', '43');
+}
+
+async function explicit(want) {
+  await want(inspect, /defined inspect/);
+  await want('(inspect)', '44');
+  await want('(free! (g:make 1 2))', denied);
+  await want(discard, denied);
+  await want('(func (bad [p (@own g:point)]) (split-owned (m p) () (free! m)))',
+             /S6005: only the defining library can split/);
+  for (const expr of [
+    '(func (bad [p (@ g:point)]) (let ([c (g:point.kid p)]) (nop)))',
+    '(func (bad [p (@ g:child)]) (nop))',
+    '(func (bad [t g:ticket]) -> g:ticket t)',
+  ]) await want(expr, /S4000/);
+  await want('(inspect)', '44');
+}
+
+// Import operations alone. Both the return type and the cleanup plan
+// must follow the library even though the session has its own point.
+async function promises(want, s) {
+  await want('(layout point [x i64])', /defined point/);
+  await want(inspect, /defined inspect/);
+  await want(discard, /defined discard/);
+  await want(`(func (many) -> i32
+    (let ([i 0]) (while (< i 10000) (discard) (inc! i)) (inspect)))`,
+    /defined many/);
+  await want('(many)', '42');
+
+  publish(layered(false));
+  await want(s.load(lib), /S6003: discard .*may read/);
+  await want('(many)', '42');
+  await want(discard.replace('alloc write', 'alloc read write'), /redefined/);
+  await want(s.load(lib), /loaded /);
+  await want('(many)', '43');
+
+  publish(layered(true));
+  await want(s.load(lib), denied);
+  await want('(many)', '43');
+  await want('(func (discard) (g:dispose! (g:make 42 9)))', /redefined/);
+  await want(s.load(lib), /loaded /);
+  await want('(many)', '44');
+}
+
 try {
   publish(initial);
   const args = ['(checked)', `(import (prefix ${lib} g:))`];
@@ -154,7 +232,16 @@ try {
   await exercise(chezSession(args), imports);
   await exercise(wasm(), imports);
   await exercise(wasm(), reload);
+  const ops = ['(checked)',
+               `(import (prefix (only ${lib} make read dispose!) g:))`];
+  await exercise(schwaSession(ops, process.argv[2]), promises);
+  publish(layered(false));
+  await exercise(chezSession(args), structural);
+  await exercise(wasm(), structural);
+  publish(layered(true));
+  await exercise(chezSession(args), explicit);
+  await exercise(wasm(), explicit);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
-console.log('opaque loans, private layout edits and rollback agree');
+console.log('opaque loans, release contracts and rollback agree');

@@ -77,13 +77,64 @@ function connections(a, b) {
   console.log('nominal imports, re-exports, frame and heap loans agree');
 }
 
-function diagnostics(a, b) {
+// Each parent has a small inlined release. The pair's release uses a
+// private helper. The two implementations give the same fields different
+// offsets, and only one fills its optional child.
+function trees() {
+  const make = (id, full) => library(id, 'parent pair make both', `
+(layout leaf [x i32])
+(layout parent ${full ? '[b (@own? leaf)] [a (@own leaf)]'
+                        : '[a (@own leaf)] [b (@own? leaf)]'})
+(layout pair [a (@own parent)] [b (@own parent)])
+(func (make [n i32]) -> (@own parent)
+  (let ([a (new-owned leaf [x n])]
+        ${full ? '[b (new-owned leaf [x 2])]' : ''})
+    (new-owned parent [a a] [b ${full ? 'b' : 'none'}])))
+(func (both [n i32]) -> (@own pair)
+  (let ([a (make n)] [b (make 0)]) (new-owned pair [a a] [b b])))`);
+  const a = make('empty', false), b = make('full', true);
+  const proxy = library('trees', 'p:pair p:both', '', `(prefix ${a} p:)`);
+  return imports(`(prefix ${proxy} t:) (prefix ${a} a:) (prefix ${b} b:)`);
+}
+
+function release(use) {
+  // Neither a client's field names nor a second library's helper
+  // may capture an operation in the original release plan.
+  const e = instantiate(build(`
+(layout parent [a i32] [b i32])
+(layout pair [a i32] [b i32])
+(func (discard [p (@own t:p:pair)]) (effects read write release)
+  (free! p))
+` + entry(`(effects alloc read write release)
+  (discard (t:p:both n))
+  (free! (b:both n))
+  (with-owned ([p (a:make n)] [q (b:make n)])
+    (when (< n 0) (return 0))
+    n)`), undefined, use));
+  const heap = new DataView(e.memory.buffer);
+  for (let i = -5000; i < 5000; i++) {
+    assert.equal(e.run(i), Math.max(0, i));
+    assert.equal(heap.getInt32(20, true), 32);
+    assert.equal(heap.getInt32(32, true), 65536);
+    assert.equal(heap.getInt32(36, true), 0);
+  }
+  console.log('direct and shared opaque releases use their own declarations');
+}
+
+function diagnostics(a, b, treeImports) {
   const use = imports(`(prefix ${a} a:) (prefix ${b} b:)`);
   let count = 0;
   function reject(code, why, header = use) {
     build(code, why, header);
     count++;
   }
+  for (const type of ['a:parent', 't:p:pair']) {
+    reject(`(func (narrow [p (@own ${type})]) (effects write release)
+      (free! p))\n` + entry('n'), /narrow -> free! may read/, treeImports);
+  }
+  reject(`(func (bad [p (@own a:point)])
+    (split-owned (m p) () (free! m)))\n` + entry('n'),
+    /S6005: only the defining library can split/);
   // Each of these would have a valid machine signature. The declarations
   // are unrelated, even though their complete source text is identical.
   for (const expr of [
@@ -97,6 +148,9 @@ function diagnostics(a, b) {
          + entry('n'), /S6005/);
   reject(entry('n'), /doesn.t export/, imports(`(only ${a} point.x)`));
   reject(entry('n'), /S4000/, imports(library('fields', 'point.x', points)));
+  // Importing a releasable point still cannot make it a local child.
+  const foreign = library('foreign', 'box', '(layout box [p (@own point)])', a);
+  reject(entry('n'), /S6005/, imports(foreign));
   // Neither macro expansion nor a second alias grants construction
   // or storage permissions for the hidden declaration.
   reject(`(macro (construct T) (new-owned T [x 1] [y 2]))
@@ -122,7 +176,7 @@ function diagnostics(a, b) {
     /S6003: run .*may release/);
   for (const declaration of [
     '(layout empty)',
-    '(layout child [p (@own point)])',
+    '(layout child [p (@own missing)])',
     '(layout child [p (@ point)])',
     '(func (leak [p (@ point)]) -> (@ point) p)',
     '(func (consume [p (@ point)]) (dispose! p))',
@@ -138,8 +192,12 @@ function diagnostics(a, b) {
 try {
   const a = library('left', api, points);
   const b = library('right', api, points);
-  if (!args.includes('--diagnostics')) connections(a, b);
-  if (!args.includes('--positive')) diagnostics(a, b);
+  const treeImports = trees();
+  if (!args.includes('--diagnostics')) {
+    connections(a, b);
+    release(treeImports);
+  }
+  if (!args.includes('--positive')) diagnostics(a, b, treeImports);
 } finally {
   cleanup();
 }

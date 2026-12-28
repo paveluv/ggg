@@ -61,6 +61,21 @@ assert.equal(make.returns, '(@own segment)');
 const [deposit] = ask(0, 'describe', linear, 'deposit');
 assert.deepEqual(deposit.checkedEffects, ['alloc', 'read', 'write', 'release']);
 
+const delivery = 'examples/delivery.schwa';
+for (const name of ['connection', 'open-connection']) {
+  const [d] = ask(0, 'describe', delivery, name);
+  assert.equal(d.structuralRelease, false);
+  assert.equal(d.cleanupEffects, undefined);
+  assert.equal(d.linearField, undefined);
+  assert.equal(d.sizeBytes, undefined);
+  assert.equal(d.definition.source, null);
+  assert.match(d.constraints, /consuming procedure/);
+  assert.doesNotMatch(JSON.stringify(d), /connection\.auth|ticket/);
+}
+const [finish] = ask(0, 'describe', delivery, 'finish!');
+assert.equal(finish.params[0].mode, 'consume');
+assert.deepEqual(finish.publishedEffects, ['read', 'write', 'release']);
+
 const drawing = 'examples/drawing.schwa';
 const [scope] = ask(0, 'describe', drawing, 'with-world');
 assert.equal(scope.definition.source, null);
@@ -73,6 +88,7 @@ assert.match(save.failure, /S6002/);
 const points = 'examples/point.schwa';
 const [point] = ask(0, 'describe', points, 'point');
 assert.equal(point.opaque, true);
+assert.equal(point.structuralRelease, true);
 assert.equal(point.definition.source, null);
 assert.equal(point.definition.library, '(examples lib points)');
 assert.equal(point.sizeBytes, undefined);
@@ -184,6 +200,30 @@ const source = body => writeFileSync(file,
 `);
 try {
   const pkg = dir.replace('/', ' ');
+  // Re-exported layouts and inferred results publish the same cleanup
+  // contract, with no dependency on the client's spelling of the type.
+  writeFileSync(dir + '/tree.schwa', `(library (${pkg} tree) (checked)
+  (export tree make))
+(layout leaf [x i32])
+(layout tree [kid (@own leaf)])
+(func (make) -> (@own tree)
+  (let ([x (new-owned leaf [x 42])]) (new-owned tree [kid x])))`);
+  writeFileSync(dir + '/api.schwa', `(library (${pkg} api) (checked)
+  (layer 1) (import (${pkg} tree)) (export tree make))`);
+  writeFileSync(file, `(module (${pkg} input) (checked)
+  (import (prefix (${pkg} api) a:)))
+(func (f) (with-owned ([p (a:make)]) (nop)))
+(expose "f" f)`);
+  for (const name of ['a:tree', 'a:make']) {
+    const [d] = ask(0, 'describe', file, name);
+    assert.equal(d.definition.library, `(${pkg} tree)`);
+    assert.equal(d.structuralRelease, true);
+    assert.deepEqual(d.cleanupEffects, ['read', 'write', 'release']);
+    assert.equal(d.sizeBytes, undefined);
+  }
+  assert.deepEqual(ask(0, 'describe', file, 'f')[0].checkedEffects,
+                   ['alloc', 'read', 'write', 'release']);
+
   // A borrow of a linear token has no address, even when exclusive.
   writeFileSync(file, `(module (${pkg} input) (checked))
 (handle voucher i32 (linear))

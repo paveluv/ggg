@@ -1,5 +1,6 @@
 // Run at the new root after building out/schwac.wasm in both trees.
-// node schwa-review/cleanup-cost.mjs PATH-TO-E3A [pairs]
+// node schwa-review/cleanup-cost.mjs BASELINE [pairs] [--new-first]
+// --new-first reverses module construction only. Execution alternates.
 // Same workload, libraries and runner. Cache each compiled Wasm module,
 // make a new instance per build, and time main including file I/O.
 import assert from 'node:assert/strict';
@@ -7,7 +8,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { nodeInstance } from '../host/node/node.mjs';
 
-const [base, pairs = '61'] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const reverse = args.at(-1) === '--new-first';
+if (reverse) args.pop();
+assert.ok(args.length <= 2);
+const [base, pairs = '61'] = args;
 const count = Number(pairs);
 assert.ok(base && Number.isSafeInteger(count) && count > 0);
 const root = process.cwd();
@@ -18,8 +23,10 @@ const roots = [base, root];
 const owners = roots.map(dir =>
   readFileSync(resolve(dir, 'schwa/words.schwa'), 'utf8').includes('@own')
     ? '@own' : 'own');
-const compilers = roots.map(dir =>
-  new WebAssembly.Module(readFileSync(resolve(dir, path))));
+const compilers = [];
+for (const j of reverse ? [1, 0] : [0, 1]) {
+  compilers[j] = new WebAssembly.Module(readFileSync(resolve(roots[j], path)));
+}
 process.chdir(base);
 const dir = mkdtempSync('out/cleanup-');
 const src = dir + '/sample.schwa', out = dir + '/sample.wasm';
@@ -72,6 +79,11 @@ function measure(label, texts, indices = [0, 1]) {
         results[j] = bytes;
       } else assert.ok(results[j].equals(bytes));
     }
+  }
+  if (indices.length === 2) {
+    const changes = samples[0].map((ms, i) => (samples[1][i] / ms - 1) * 100);
+    changes.sort((a, b) => a - b);
+    console.log(label, 'paired median', changes[count >> 1].toFixed(2) + '%');
   }
   for (const j of indices) {
     const times = samples[j].sort((a, b) => a - b);

@@ -85,6 +85,8 @@ export function descriptions(read, locate) {
       switch (field) {
         case 'opaque': case 'existential': case 'linear':
           info[field] = true; break;
+        case 'structuralRelease':
+          info[field] = value === 'true'; break;
         case 'typeLibrary': params.at(-1).typeLibrary = value; break;
         case 'passing': params.at(-1).mode = value; break;
         case 'checkedEffects': case 'publishedEffects': case 'cleanupEffects':
@@ -125,6 +127,10 @@ export function descriptions(read, locate) {
       ? numericExample(name, args) : null;
     const fallback = '(' + [name, ...args].join(' ') + ')';
     uses.sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
+    const cleanup = info.structuralRelease === false ? {
+      constraints: 'Call a consuming procedure or use with-cleanup. ' +
+        'Only the defining library can split the owner.',
+    } : {};
     const details = {
       name, definition: resolved, ...fields,
       signature: info.opaque ? name : signature || patterns[0] || fallback,
@@ -132,7 +138,7 @@ export function descriptions(read, locate) {
       uses, usesPartial: true, usesScope: 'Root module lookups only.',
     };
     if (info.opaque) return {
-      ...details,
+      ...details, ...cleanup,
       example: example?.source ?? null,
       exampleKind: example ? 'checked user definition' : null,
     };
@@ -149,7 +155,7 @@ export function descriptions(read, locate) {
         p.unit === 'address');
     return {
       ...details,
-      ...properties(resolved.kind, operations, only),
+      ...properties(resolved.kind, operations, only), ...cleanup,
       ...(info.projection === 'borrow' ? {
         mutations: 'Access lends the field. The stored binding is fixed.',
         invalidation: 'The loan keeps the parent live.',

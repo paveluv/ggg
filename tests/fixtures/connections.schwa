@@ -1,0 +1,26 @@
+(library (tests fixtures connections) (checked)
+  (export connection open-connection received finish! settled))
+
+;; Alternate implementation of (examples lib connections).
+(handle ticket i32 (linear))
+(layout packet [auth ticket] [bytes i32])
+(layout connection [inner (@own packet)])
+(var receipt i32 0)
+
+(func (open-connection [id i32] [n i32]) -> (@own connection)
+  (effects alloc write)
+  (let ([t (wrap ticket id)]
+        [p (new-owned packet [auth t] [bytes n])])
+    (new-owned connection [inner p])))
+
+(func (received [c (@ connection)]) -> i32 (effects read)
+  (packet.bytes (connection.inner c)))
+
+(func (finish! [c (@own connection)]) (effects read write release)
+  (split-owned (mem c) ([inner p])
+    (split-owned (storage p) ([auth t])
+      (set! receipt (+ (unwrap ticket t) receipt))
+      (free! storage))
+    (free! mem)))
+
+(func inline (settled) -> i32 (effects read) receipt)

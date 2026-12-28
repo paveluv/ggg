@@ -275,8 +275,9 @@ add('split-owned', [binding, ['fields', 'syntax'], body],
     signature: '(split-owned (storage owner) ([field local] ...) body ...)',
     exampleContext: `(handle ticket i32 (linear))
 (layout item [auth ticket] [n i32])`,
-    constraints: 'Use a concrete local owner with no live loans or cleanup. ' +
-      'Bind all linear fields once. Only free! may consume storage.',
+    constraints: 'Only the defining module or library may split an owner. ' +
+      'Use an unborrowed owner without cleanup. Bind all linear fields ' +
+      'once. Only free! may consume storage.',
     invalidation:
       'The original owner is spent. Each part must be settled or transferred.',
   });
@@ -293,7 +294,8 @@ add('with-owned', [binding, body],
   'Expand to with-cleanup with free! for each binding.',
   '(with-owned ([p (new-owned point [x 42])]) (point.x p))', 42, {
     ...owners, signature: '(with-owned ([name init] ...) body ...)',
-    constraints: 'Each record must permit structural release with free!.',
+    constraints: 'Each record must permit structural release with free!. ' +
+      'Check structuralRelease and cleanupEffects on an imported type.',
     mutations: 'Free the scoped records in reverse order on exit.',
     invalidation: 'The loans end with the scope.',
   });

@@ -267,16 +267,46 @@ a buffer, a static row, another layout or a representation query.
 A prefix or re-export preserves identity. Another library's `point`
 is a different type, even if it has the same fields.
 
-For this pilot, checked libraries define nonempty fixed layouts with
-numeric scalar fields. The compiler supplies the original extent and
-the private allocator at release. The public cleanup effects are always
-`write release`. A representation requiring child cleanup or a custom
-finalizer is outside this contract. An imported consuming procedure
-can be the action in `with-cleanup` if its published effects allow
-neither exceptions nor host calls.
+A checked library can use numeric scalars, private linear handles
+and owned children of earlier local layouts in a nonempty record.
+The compiler infers a **structural release contract** for each opaque
+type from its fields. The contract follows the type through prefixes,
+re-exports and inferred results. A caller can inspect it with
+[`describe`](tools.md#checking-a-prefix).
 
-The library can build the same type in a frame. Its inline `frame-x`
-uses this body with the very same `read-x` as the heap client.
+| Structural release | Cleanup effects | What the caller can do |
+|---|---|---|
+| Permitted | `write release` | Use `free!` or `with-owned` |
+| Permitted | `read write release` | Same, allowing reads during release |
+| Unavailable | No structural action | Transfer to a consumer or return it |
+
+The compiler supplies the allocator and original extents. Following
+child links needs `read`, even if a particular optional child is
+absent. A linear handle anywhere in the tree requires explicit
+settlement. Only the defining library can use `split-owned`. Changing
+the permission or its effects rechecks callers even when all Wasm
+signatures and field offsets stay the same.
+
+For example, the [delivery client](../examples/delivery.schwa) needs
+only a constructor, a reader and a consuming procedure.
+
+```scheme
+(func (deliver [id i32] [n i32]) -> i32
+  (with-cleanup ([c (open-connection id n) finish!])
+    (received c)))
+```
+
+Here `open-connection` returns `(@own connection)`. The client can
+borrow it for `received`. On exit, `finish!` consumes it. An action
+registered with `with-cleanup` must consume exactly that type, return
+no value and allow neither exceptions nor host calls in its published
+effects. Both the [flat library](../examples/lib/connections.schwa)
+and its [nested replacement](../tests/fixtures/connections.schwa)
+settle one ticket per delivery. The client cannot substitute `free!`
+for `finish!` in either implementation.
+
+The points library can also build a plain point in a frame. Its
+inline `frame-x` uses the very same `read-x` as the heap client.
 
 ```scheme
 (with-frame (r)
@@ -823,7 +853,7 @@ both the normal and exceptional paths.
 
 ### Linear fields and split-owned
 
-A checked module can store a linear handle in a concrete heap
+A checked module or library can store a linear handle in a heap
 record. The handle keeps its ordinary representation. A parent
 can own that record through a required link. The
 [working example](../examples/linear-fields.schwa)
@@ -882,9 +912,10 @@ models a connection whose ticket must be acknowledged.
 - Splitting requires a local, concrete, stand-alone layout. No
   optional child can be split. A layout requiring explicit settlement
   cannot itself contain optional links or occur behind one. Keep
-  these obligations out of packages, frames, raw storage, sublayouts
-  and checked library interfaces. Ordinary structural trees retain
-  their existing optional links.
+  these obligations out of packages, frames, raw storage and
+  sublayouts. A checked library may export the [opaque owner](#opaque-records)
+  and its operations. The handle and the fields remain private.
+  Ordinary structural trees retain their existing optional links.
 
 In this example the two field loads in `dispose!` supply the arguments
 of `ack!` directly. In `detach` the child stays on the Wasm operand

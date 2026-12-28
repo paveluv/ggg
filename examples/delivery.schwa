@@ -1,0 +1,11 @@
+(module (examples delivery) (checked)
+  (import (examples lib connections)))
+
+(func (deliver [id i32] [n i32]) -> i32
+  (with-cleanup ([c (open-connection id n) finish!])
+    (received c)))
+
+(func (report) -> i32 (settled))
+
+(expose "deliver" deliver)
+(expose "report" report)

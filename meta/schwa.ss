@@ -1026,9 +1026,9 @@
 (define-record-type layout-def
   (fields name (mutable names) (mutable size) lib (mutable align)))
 
-;; An export of a checked record carries just the nominal identity.
-;; It is a different kind of definition, so ordinary layout operations
-;; (including inheritance, field listing and size queries) cannot use it.
+;; A checked record's nominal identity also keys its release plan.
+;; It is a different kind of definition on export, so ordinary layout
+;; operations (inheritance, field listing and size queries) cannot use it.
 (define-record-type opaque-layout (fields declaration))
 
 ;; The layout that is being defined, or #f: a field of it may be a place

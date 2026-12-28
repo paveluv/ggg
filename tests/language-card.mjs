@@ -268,6 +268,11 @@ into an owned field consumes its named owner. Reading the field borrows.
 Match an optional child with \`if-some\`. Structural release frees children
 in reverse field order before releasing the parent.
 
+For an opaque owner, check \`structuralRelease\` on the type or constructor
+with \`schwa-tool describe\`. If true, \`free!\` and \`with-owned\` require the
+listed \`cleanupEffects\`. Otherwise use a consuming procedure, directly
+or with \`with-cleanup\`. Only the defining library can split the owner.
+
 \`\`\`scheme
 ${checkedDescription('new-owned').exampleContext}
 ${examples(checkedDescription, ['new-owned'])}

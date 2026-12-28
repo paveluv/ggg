@@ -179,8 +179,24 @@ the type through a prefix or re-export. Look at `typeLibrary` on
 parameters and `resultLibrary` on an owned result. A parameter's
 `mode` is `shared`, `exclusive` or `consume`. A loan has `loanEscape`
 set to `none` on the function. The constructor returns ownership
-(`resultMode` is `own`). Its call permits `alloc write`. The separate
-`cleanupEffects` of `write release` apply where the owner is freed.
+(`resultMode` is `own`). Its call permits `alloc write`. The layout
+and the constructor both report `structuralRelease` as true. Their
+separate `cleanupEffects` of `write release` apply where the owner is
+freed. A release that follows child links also requires `read`.
+
+Compare an owner that requires explicit settlement.
+
+```sh
+./schwa-tool describe examples/delivery.schwa connection --jsonl
+./schwa-tool describe examples/delivery.schwa open-connection --jsonl
+./schwa-tool describe examples/delivery.schwa finish! --jsonl
+```
+
+Here `structuralRelease` is false on the type and constructor.
+`cleanupEffects` is absent because there is no legal `free!` action.
+The client can use `finish!`, whose parameter mode is `consume` and
+whose `publishedEffects` are `read write release`. Neither the private
+field nor the underlying handle type appears in the contract.
 
 For a function that [borrows slices](language.md#borrowing-slices),
 `describe` lists one parameter per source argument. Its `type` retains
