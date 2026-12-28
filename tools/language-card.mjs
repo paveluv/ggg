@@ -260,19 +260,36 @@ add('new-owned', ['layout', ['fields ...', 'body']],
     exampleContext: `(layout point [x i32])
 (layout segment [start (@own point)] [end (@own? point)])
 (func (shift! [p (@mut point)] [by i32]) (inc! (point.x p) by))`,
-    invalidation: 'Owned fields consume named owners. Projections borrow.',
+    invalidation: 'Linear fields consume named owners or handles. Projections borrow.',
     returns: '(@own layout)',
   });
+add('split-owned', [binding, ['fields', 'syntax'], body],
+  'Consume one named owner. Snapshot fields in pattern order before the body.',
+  `(let ([t (wrap ticket 40)]
+      [p (new-owned item [auth t] [n 2])])
+  (split-owned (mem p) ([auth key] [n count])
+    (free! mem)
+    (+ (unwrap ticket key) count)))`, 42, {
+    ...owners, signature: '(split-owned (storage owner) ([field local] ...) body ...)',
+    exampleContext: `(handle ticket i32 (linear))
+(layout item [auth ticket] [n i32])`,
+    constraints: 'Use a concrete local owner with no live loans or cleanup. ' +
+      'Bind all linear fields once. Only free! may consume storage.',
+    invalidation: 'The original owner is spent. Each part must be settled or transferred.',
+  });
 add('free!', [['owner', 'consume']],
-  'Release owned children in reverse field order, then the record.',
+  'Release children in reverse field order, then the record. A split storage ' +
+  'binding releases only its own allocation.',
   '(begin (free! (new-owned point [x 2])) 42)', 42, {
     ...owners, mutations: 'Return storage to the private heap.',
-    invalidation: 'The owner is spent.',
+    constraints: 'A record containing a linear handle at any depth requires explicit disposal.',
+    invalidation: 'The owner or storage binding is spent.',
   });
 add('with-owned', [binding, body],
   'Expand to with-cleanup with free! for each binding.',
   '(with-owned ([p (new-owned point [x 42])]) (point.x p))', 42, {
     ...owners, signature: '(with-owned ([name init] ...) body ...)',
+    constraints: 'Each record must permit structural release with free!.',
     mutations: 'Free the scoped records in reverse order on exit.',
     invalidation: 'The loans end with the scope.',
   });

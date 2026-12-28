@@ -645,8 +645,9 @@ and needs no heap. Use an ordinary handle when copies are legitimate.
   Loans extend from argument evaluation through the call. A direct
   function can return an owner or a module-local linear handle. Keep
   both out of aliases, callbacks, tail calls and host interfaces.
-  Only local record owners can move into fields.
-- Return an owner, pass it on or use `(free! p)`. The compiler supplies
+  A named local owner or linear handle can move into a heap field.
+- Return an owner, pass it on or use `(free! p)` for a structurally
+  releasable record. The compiler supplies
   the original size. Heap addresses have no per-object header. A
   frame record cannot be freed this way. To use an owner locally and
   release it on every exit, choose `with-owned`. Its [prelude
@@ -796,8 +797,9 @@ may be absent.
 - Composite records live on the heap. Use a stand-alone layout or
   the common prefix of an existential record. A hidden tail cannot
   add owned fields. Recursive ownership layouts are unsupported.
-- `free!` releases present children in reverse field declaration order,
-  then releases the parent. `with-owned` does the same on each exit.
+- In a tree without linear handles, `free!` releases present children
+  in reverse field declaration order, then releases the parent.
+  `with-owned` does the same on each exit.
   This adds `read` to the heap's `release write` effects. A nullable
   child uses one word and zero represents absence. Release supports
   at most 128 nested ownership edges.
@@ -818,6 +820,70 @@ both the normal and exceptional paths.
     (when fail (throw lost))
     (point.x (segment.start p))))
 ```
+
+### Linear fields and split-owned
+
+A checked module can store a linear handle in a concrete heap
+record. The handle keeps its ordinary representation. A parent
+can own that record through a required link. The [working example](../examples/linear-fields.schwa)
+models a connection whose ticket must be acknowledged.
+
+```scheme
+(handle ticket i32 (linear))
+(layout connection [auth ticket] [received i32])
+(layout http [below (@own connection)])
+
+(func (open-http [id i32] [n i32]) -> (@own http)
+  (let ([t (wrap ticket id)]
+        [c (new-owned connection [auth t] [received n])])
+    (new-owned http [below c])))
+
+(func (dispose! [c (@own connection)])
+  (split-owned (mem c) ([auth t] [received n])
+    (ack! t n)
+    (free! mem)))
+
+(func (dispose-http! [h (@own http)])
+  (split-owned (mem h) ([below c])
+    (dispose! c)
+    (free! mem)))
+
+(func (detach [h (@own http)]) -> (@own connection)
+  (split-owned (mem h) ([below c])
+    (free! mem)
+    c))
+```
+
+- Initializing `auth` moves an available named `ticket` into the
+  connection. The field is fixed. `(connection.auth c)` can supply
+  a `(borrow ticket)` parameter, or a `(mut ticket)` parameter when
+  access to the parent is exclusive. A loan keeps the whole path
+  alive. Even an exclusive loan cannot move or replace the ticket.
+- Write `(split-owned (storage owner) ([field local] ...) body ...)`.
+  The owner must be a named, unborrowed, manually held `(@own T)`.
+  This consumes it. Bind every linear field exactly once. Other
+  fields are optional in the pattern. All bindings must be distinct.
+  Listed fields are snapshots taken in pattern order before the body.
+  A nonempty pattern requires `read`.
+- The only use of the storage binding is `(free! storage)`, exactly
+  once. This returns just the original allocation and requires
+  `release write`. The body can release it before using the snapshots.
+  In `detach` the connection outlives the HTTP record. The last
+  expression supplies the result. On every completing exit, transfer
+  or consume each linear part and release the storage. The usual
+  [cleanup rules](#scoped-cleanup) apply to calls and failures.
+- A linear handle anywhere in the ownership tree prevents structural
+  release. Here `(free! h)` and `with-owned` would lose the ticket.
+  Use `(with-cleanup ([h (open-http id n) dispose-http!]) ...)`
+  to register a consuming procedure. Only that procedure may consume
+  the scoped owner. Keep a manual binding to choose between disposal
+  and detaching.
+- Splitting requires a local, concrete, stand-alone layout. No
+  optional child can be split. A layout requiring explicit settlement
+  cannot itself contain optional links or occur behind one. Keep
+  these obligations out of packages, frames, raw storage, sublayouts
+  and checked library interfaces. Ordinary structural trees retain
+  their existing optional links.
 
 ### Checked existential records
 

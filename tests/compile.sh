@@ -384,6 +384,7 @@ node tests/drawing.mjs
 node tests/turntable.mjs
 node tests/linear.mjs
 node tests/linear-borrows.mjs
+node tests/linear-fields.mjs
 node tests/linear-session.mjs
 node tests/existential.mjs
 node tests/existential-session.mjs

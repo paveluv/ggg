@@ -1,0 +1,48 @@
+(module (examples linear-fields) (checked))
+
+;; The ticket issuer models settlement with a rolling i32 receipt.
+(handle ticket i32 (linear))
+(buffer receipt i32 1)
+(layout connection [auth ticket] [received i32])
+(layout http [below (@own connection)])
+
+(func (ack! [t ticket] [n i32]) (effects read write)
+  (let ([id (unwrap ticket t)]
+        [r (mut (slice i32)) receipt])
+    (set! (^ (slice-at r 0))
+          (+ (* 31 (^ (slice-at r 0))) (+ id n)))))
+
+(func (open-http [id i32] [n i32]) -> (@own http)
+  (let ([t (wrap ticket id)]
+        [c (new-owned connection [auth t] [received n])])
+    (new-owned http [below c])))
+
+(func (dispose! [c (@own connection)])
+  (split-owned (mem c) ([auth t] [received n])
+    (ack! t n)
+    (free! mem)))
+
+(func (dispose-http! [h (@own http)])
+  (split-owned (mem h) ([below c])
+    (dispose! c)
+    (free! mem)))
+
+(func (detach [h (@own http)]) -> (@own connection)
+  (split-owned (mem h) ([below c])
+    (free! mem)
+    c))
+
+;; Cancel before the first turn. No data from the HTTP layer is needed.
+(func (cancel [id i32] [n i32])
+  (dispose-http! (open-http id n)))
+
+;; Keep the connection alive after returning its wrapper to the heap.
+(func (resume [id i32] [n i32] [extra i32])
+  (with-cleanup ([c (detach (open-http id n)) dispose!])
+    (inc! (connection.received c) extra)))
+
+(func (report) -> i32 (^ (slice-at receipt 0)))
+
+(expose "cancel" cancel)
+(expose "resume" resume)
+(expose "report" report)

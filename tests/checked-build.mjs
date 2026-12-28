@@ -83,12 +83,29 @@ export function bodies(bytes) {
   throw Error('missing code section');
 }
 
+// Compose the hand-written heap with a client that chooses its own
+// static buffers. Only the sentinel and first block addresses move.
+export function releaseReference(name, offset = 0) {
+  const file = part => readFileSync('tests/reference-' + part + '.wat', 'utf8');
+  const heap = file('release-heap').replace(/i32\.const (16|32)\)/g,
+    (_, n) => `i32.const ${Number(n) + offset})`);
+  const wat = dir + '/reference.wat';
+  writeFileSync(wat, file(name).replace('  ;; Include reference-release-heap.wat here.',
+                                       () => heap));
+  return assembleFile(wat);
+}
+
 export function assemble(name) {
+  return assembleFile('tests/reference-' + name + '.wat');
+}
+
+function assembleFile(path) {
   const control = dir + '/reference.wasm';
   const r = run('scheme', ['-q'], `(load "meta/load.ss")
-(assemble-file "tests/reference-${name}.wat" "${control}")
+(assemble-file "${path}" "${control}")
 `);
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stderr, '');
   assert.ok(existsSync(control), r.stdout + r.stderr);
   return readFileSync(control);
 }

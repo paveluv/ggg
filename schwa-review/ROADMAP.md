@@ -1,10 +1,10 @@
 # Schwa after M6E3B
 
-**The [drawing scope](#drawing-scope) CPU pilot is complete.**
-The next review separates the case for recursion from the need for
-finalization in a real stream. See the [mission](../MISSION.md),
-[E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#drawing-scope).
+**[LF1](#lf1-linear-fields-and-consuming-decomposition) is complete.**
+LF2 targets the remaining 16 bytes in the concrete example and
+verifies cleanup through exits. Keep stream recursion separate.
+See the [mission](../MISSION.md), [E3B decisions](M6E.md#m6e3b-structural-destruction)
+and [measurements](../SCHWA-CHANGES.md#linear-fields).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -15,7 +15,11 @@ and [measurements](../SCHWA-CHANGES.md#drawing-scope).
 | Second library done | Share one point reader | 643-byte WAT |
 | Cost review done | Share compiler work | 382,889 bytes, same WAT |
 | Drawing scope done | Protect cleanup through exits | 168-byte WAT |
-| Stream | Justify recursion and disposal separately | Real obligations |
+| LF1 done | Move and split linear fields | Two layers, disposal and transfer |
+| LF2 | Preserve snapshots without extra locals | 708-byte WAT and exit traces |
+| LF3 | Hide representation behind a consuming API | Replace without client edits |
+| LF4 | Consume a hidden receiver | One existing dispatch when needed |
+| Stream | Evaluate optional recursion separately | Depth, order and cost |
 | CPU default | Make unchecked boundaries explicit | Audited application |
 
 The original Schwa review’s DESIGN.md predates the mission. Its M0–M6
@@ -426,6 +430,77 @@ Host I/O, encoding and GPU review remain separate work.
 
 ## 5. Reopen recursion and finalization separately
 
+### LF1. Linear fields and consuming decomposition
+
+**Complete for concrete records in a checked module.** A connection
+owns a ticket. An HTTP wrapper owns the connection. Canceling the
+wrapper must settle the ticket. Detaching the connection must preserve
+it. Both paths return the wrapper's allocation. The [example](../examples/linear-fields.schwa)
+uses an in-memory receipt to make settlement observable.
+
+```scheme
+(handle ticket i32 (linear))
+(layout connection [auth ticket] [received i32])
+(layout http [below (@own connection)])
+
+(func (dispose! [c (@own connection)])
+  (split-owned (mem c) ([auth t] [received n])
+    (ack! t n)
+    (free! mem)))
+
+(func (detach [h (@own http)]) -> (@own connection)
+  (split-owned (mem h) ([below c])
+    (free! mem)
+    c))
+```
+
+A linear product explains both operations. Construction combines
+obligations. Decomposition replaces one unborrowed owner with the
+individual obligations and the right to return its allocation. There
+is no live record with a missing field. The client can use
+`(with-cleanup ([h (open-http id n) dispose-http!]) ...)` without
+knowing which layer owes an acknowledgement. The issuer remains
+responsible for what `unwrap` does with the underlying integer.
+
+- Reuse the existing loan, move and control-flow checks. Field access
+  lends. Only the owner can split. Capture the requested fields before
+  the allocation can be reused. Allow `free!` on the storage binding
+  exactly once. The [language guide](../schwa-manual/language.md#linear-fields-and-split-owned)
+  gives the full rules.
+- Determine structural release eligibility while planning the layout.
+  A direct or nested linear handle rules out `free!` and `with-owned`
+  on the whole record. Keep the existing structural release strategy
+  for plain trees. Generate no release helper for a type that requires
+  explicit settlement.
+- [Tests](../tests/linear-fields.mjs) cover both release orders, moves,
+  loans, shadowing, reuse and rejection of bypass. Both session engines
+  must invalidate a parent's release when a field changes from `i32`
+  to a ticket at the same offset and roll back the rejected edit.
+
+### Remaining linear-field work
+
+1. **LF2. Exact lowering and exits.** The [independent WAT](../tests/reference-linear-fields.wat)
+   uses the [shared allocator](../tests/reference-release-heap.wat).
+   Both compilers currently emit 724 bytes against 708. Feed the
+   two consecutive field loads straight into `ack!`. In `detach`, keep
+   the loaded child below the arguments of the parent release on the
+   Wasm stack. Preserve snapshot order, including across immediate
+   reuse. Replace the temporary size ceiling and per-body checks
+   with whole-module byte equality. Trace acknowledgement, identity,
+   original extent and release order separately. Exercise early return,
+   jumps, a failed later acquisition and Schwa exceptions.
+2. **LF3. Opaque library composition.** Publish whether a type permits
+   structural release, including its effect bound. Only the defining
+   library may split. Test two private representations behind one
+   interface. Recheck callers on a changed promise, even at an
+   identical Wasm ABI.
+3. **LF4. Consuming existential opening.** Test one hidden obligation.
+   Preserve today's borrowing `unpack`. Demonstrate how to consume the
+   hidden receiver and dispatch through the existing operation when
+   the WAT calls for it. Require no extra pointer, tag or dispatch.
+
+### Streams
+
 Keep linear handles, `with-cleanup`, the `with-owned` macro, immutable
 ownership links and `pack`/`unpack`. A fresh parent acquires existing
 children. Following ownership edges always leads to older allocations.
@@ -436,12 +511,11 @@ This argument still works for recursive *types*.
   use up to the longest constructible chain. An iterative reference
   must preserve observable ending and release order and account for
   any extra writes or space. Defer mutual recursion and link replacement.
-- **Defer E3C as written.** The [proposed hook](M6E.md#L523) clears
-  a scalar about to be freed. A callback with a mutable loan cannot
-  consume a hidden linear field. Calling a hook once does not establish
-  that a resource was settled. Try a checked consuming procedure and
-  `with-cleanup` first. Demonstrate a nested private obligation the
-  existing mechanism cannot express before adding a finalizer slot.
+- **Retire the E3C proposal.** The [proposed hook](M6E.md#L523)
+  takes a mutable loan. Such a loan cannot consume a hidden obligation.
+  Use a named consuming procedure and `with-cleanup`. Review host
+  calls, non-reentry, failure and trap recovery separately before
+  applying the CPU example to external resources.
 - **Use the real ordering test.** [Stream release](../ggg/net/stream.schwa#L141)
   unwatches, ends, releases the lower stream, drops error storage and
   queues, then returns the record. Reverse field order alone cannot
@@ -482,11 +556,9 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After drawing](../SCHWA-CHANGES.md#drawing-scope) the core is
-384,423 bytes, 4,421 below E2 and 11.37% above M0. In 61 pairs
-against M0, median self-build time fell 2.75%. Keep the existing
-5,000-byte growth reference from E2 and compare the next change
-directly to the drawing build.
+[After LF1](../SCHWA-CHANGES.md#linear-fields) the core is
+385,808 bytes, 3,036 below E2 and 11.77% above M0. Keep the existing
+5,000-byte growth reference from E2 and compare LF2 to LF1.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running
@@ -515,8 +587,9 @@ for comparative claims.
    private bodies saved 55 microseconds on twelve unused layout levels
    but added 247 bytes and saved no time when an unused user function
    disposed of the object. Separate storage for the plan increased
-   code size without reducing peak memory. Revisit with the first
-   ownership graph that changes the release policy. Keep the
+   code size without reducing peak memory. LF1 tracks a contained
+   handle's field name in the layout pass and skips the helper for
+   any enclosing owner that requires explicit settlement. Keep the
    [deep, wide and unused cases](cleanup-cost.mjs).
 3. **Shared construction, done.** Generated unary functions use
    the same paired parameter arrays as source functions. The checked
@@ -538,3 +611,8 @@ for comparative claims.
    chunk with the drawing macros. Profile scope expansion and emitted
    handlers on the same sources before changing their representation.
    Preserve the exact global and direction in the instruction audit.
+6. **LF1 timing follow-up.** Repeat [fixed and fresh measurements](../SCHWA-CHANGES.md#linear-fields)
+   at LF2. One fixed-input run exceeded the 1% review threshold.
+   The quieter confirmation fell below it. Both tiny medians rose
+   by 0.37 ms. Separate cold Wasm startup from the timed compiler
+   entry and compare paired changes before changing the checker.

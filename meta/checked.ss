@@ -188,11 +188,12 @@
 ;; link. Retain that distinction when lowering @own and @own? to @ and @?.
 ;; A marker during field validation becomes the plan once offsets
 ;; are known. Only complete layouts may be children.
-(define-record-type release-plan (fields links cost depth helper))
+(define-record-type release-plan (fields links cost depth helper obligation))
 (define *composites* (make-weak-eq-hashtable))
 (define (composite? l) (hashtable-ref *composites* l #f))
 (define (release-helper plan) (and plan (release-plan-helper plan)))
 (define (child-field? t) (or (clause? t '@own) (clause? t '@own?)))
+(define (linear-field? t) (or (child-field? t) (token-type t)))
 (define (loan-field? t)
   (or (clause? t '@mut) (clause? t 'borrow) (handle-loan t)))
 (define (check-storage! t)
@@ -200,9 +201,9 @@
     [(and (place-form? t) (pair? (cdr t))) (check-storage! (cadr t))]
     [(and (id? t) (opaque-layout? (lookup t)))
      (schwa-error "S4000: private layout")]
-    [(loan-field? t) (bad-linear)]
+    [(or (linear-field? t) (loan-field? t)) (bad-linear)]
     [(package-of (layout-named t)) (bad-package)]
-    [(or (child-field? t) (composite? (layout-named t))) (bad-linear)]))
+    [(composite? (layout-named t)) (bad-linear)]))
 
 (define (checked-fields l base fields promised?)
   (define prefix? (and (pair? fields) (eq? (caar fields) 'exists)))
@@ -224,8 +225,9 @@
               (or (not plan)
                   (for-all
                    (lambda (f)
-                     (older? (place-of (place-of (field-place f)))
-                             (+ depth 1)))
+                     (let ([of (place-of (field-place f))])
+                       (or (linear-handle? of)
+                           (older? (place-of of) (+ depth 1)))))
                    (release-plan-links plan)))))]))
   (define (data-field f)
     (let* ([t (cadr f)] [d (field-word t)])
@@ -240,7 +242,8 @@
          (list (car f) (list (if (eq? (car t) '@own) '@ '@?) (cadr t)))]
         [(and (= (length f) 2) (not (eq? (car f) 'exists))
               (or (memq t '(i32 i64 f32 f64))
-                  (and (handledef? d) (not (linear-handle? d))))) f]
+                  (and (handledef? d)
+                       (or (not (linear-handle? d)) (not (or prefix? base)))))) f]
         [(or base prefix?) (bad-package)]
         [else (bad-linear)])))
   (define (distinct! fields bad)
@@ -261,7 +264,8 @@
     (hashtable-set! *packages* l p)
     (before-seal! l))
   (when (or (and (composite? base) (package-of base))
-            (exists (lambda (f) (child-field? (cadr f))) fields))
+            (exists (lambda (f) (linear-field? (cadr f)))
+                    (if prefix? (cdr fields) fields)))
     (when (or (and promised? (not prefix?) (not (package-of base)))
               (and base (not (package-of base)))
               (and base (not (older? base 0))))
@@ -309,7 +313,7 @@
           (when (or (eq? (car f) 'exists) (clause? t 'fn)
                     (memq t '(allocation-size allocation-source)))
             (bad-package))
-          (unless (child-field? t) (check-storage! t))))
+          (unless (linear-field? t) (check-storage! t))))
       fields)
      (if (composite? l) (map-in-order data-field fields) fields)]))
 
@@ -319,28 +323,45 @@
 (define (plan-release! l)
   (define cost 0)
   (define depth 0)
+  ;; A ticket anywhere below this layout rules out structural release.
+  ;; Keep all the linear fields for the split completeness check.
+  (define obligation #f)
+  (define optional? #f)
   (define (link? f)
     (let ([of (place-of (field-place f))])
-      (and (place? of)
-           (let ([p (composite? (place-of of))])
-             (expansion-charge! 3 1)
-             (set! cost (min 4 (+ cost 1 (if p (release-plan-cost p) 0))))
-             (set! depth (max depth (+ 1 (if p (release-plan-depth p) 0))))
-             #t))))
+      (cond
+        [(linear-handle? of)
+         (expansion-charge! 3 1)
+         (set! obligation (op-name f))
+         #t]
+        [(place? of)
+         (let ([p (composite? (place-of of))])
+           (expansion-charge! 3 1)
+           (when (place-maybe? of) (set! optional? #t))
+           (when (and p (release-plan-obligation p))
+             (set! obligation (release-plan-obligation p)))
+           (set! cost (min 4 (+ cost 1 (if p (release-plan-cost p) 0))))
+           (set! depth (max depth (+ 1 (if p (release-plan-depth p) 0))))
+           #t)]
+        [else #f])))
   (let* ([links (filter link? (hashtable-ref *layout-ops* l '()))]
          ;; A quote separates Schwa forms, even inside a name.
-         [f (and (= cost 4) (<= depth 128)
+         [f (and (not obligation) (= cost 4) (<= depth 128)
                  (make-fn* (sym "release'" (layout-def-name l))
                            (list (list 'p 'own l)) #f '((free! p)) #f #f))])
+    (when obligation
+      (when (package-of l) (bad-package))
+      (when optional? (bad-linear)))
     (when f (def! (fn-name f) f))
-    (hashtable-set! *composites* l (make-release-plan links cost depth f))))
+    (hashtable-set! *composites* l
+                    (make-release-plan links cost depth f obligation))))
 
 (define (checked-name! name)
   (when (memq name '(checked no-checks slice-prefix slice-len slice-sub
                      slice-at slice-at? each each-view ^ if-some is?
                      case-is wrap unwrap effects with-frame with-saved
-                     frame-zeroed new new-owned with-cleanup free! pack unpack
-                     call @mut @own @own? borrow
+                     frame-zeroed new new-owned split-owned with-cleanup
+                     free! pack unpack call @mut @own @own? borrow
                      exists fn allocation-size allocation-source
                      vec-of with-view with-view! vec-count vec-reserve!
                      vec-try-reserve! vec-append-one! vec-pop! vec-clear!))
@@ -382,8 +403,6 @@
                       (and (integer? (cadddr form)) (exact? (cadddr form)))))
        (outside))]
     [(buffer)
-     (when (and (>= (length form) 3) (token-type (caddr form)))
-       (bad-linear))
      (unless (and (= (length form) 4)
                   (integer? (cadddr form)) (exact? (cadddr form)))
        (schwa-error "S4000: checked needs a literal buffer count"))]
@@ -402,8 +421,7 @@
                          (bad-package)))
                      (when (and (pair? field) (pair? (cdr field))
                                 (not (clause? field 'exists))
-                                (or (token-type (cadr field))
-                                    (loan-field? (cadr field))))
+                                (loan-field? (cadr field)))
                        (bad-linear))
                      (when (and (pair? field) (pair? (cdr field))
                                 (or (slice-mode (cadr field))
@@ -558,6 +576,9 @@
              n))])))
 
 (define-record-type resource (fields type code mode))
+;; Keep the same private address and live obligation. Only a direct
+;; free! operand can open this wrapper. It grants no access to fields.
+(define-record-type storage (fields obligation))
 ;; A projection is an unbound loan. The enclosing call, let or if-some
 ;; selects its permissions and pins the root for exactly its lifetime.
 (define-record-type projection (fields root maybe?))
@@ -689,6 +710,7 @@
         answer)))
   (define (resource-id x vars)
     (let ([b (and (id? x) (assq x vars))])
+      (when (and b (storage? (cdr b))) (bad-linear))
       (and b (resource? (cdr b)) (cdr b))))
   ;; An unpack borrows the package and binds a fresh receiver. Keep
   ;; the receiver itself (not just the layout) alongside every loaded
@@ -1415,15 +1437,16 @@
               (unless (and (pair? init) (list? init) (named? (car init) 'row))
                 (row-error of "expected row"))
               (plan! of slot (cdr init) (+ depth 1))]
-             [(and (place? of) (composite? layout))
+             [(and (composite? layout) (or (linear-handle? of) (place? of)))
               ;; A stored ownership obligation moves from a named local.
               (unless (and owned? (id? init)) (bad-linear))
-              (if (and (place-maybe? of) (named? init 'none)
+              (if (and (place? of) (place-maybe? of) (named? init 'none)
                        (not (assq init vars)) (not (lookup init)))
                   (write! 'none)
                   (begin
                     (unless (assq init vars) (bad-linear))
-                    (write! (take-as! (value init vars) vars (place-of of)))))]
+                    (write! (take-as! (value init vars) vars
+                                      (if (place? of) (place-of of) of)))))]
              [(place? of)
               (unless (and (layout-def? (place-of of)) (not (place-maybe? of)))
                 (unsupported))
@@ -1458,10 +1481,75 @@
         (if owned?
             (make-resource l (append init (list p)) 'constructed)
             (scoped l p (list init))))))
+  ;; Consume one concrete record, snapshot the listed fields, and put
+  ;; each linear part on the same live list as a manual let binding.
+  (define (split-owned x vars)
+    (unless (and (>= (length x) 4)
+                 (list? (cadr x)) (= (length (cadr x)) 2)
+                 (id? (caadr x)) (list? (caddr x)))
+      (bad-linear))
+    (let* ([v (take! (resource-id (cadadr x) vars) vars)]
+           [l (resource-type v)] [id (resource-code v)]
+           [plan (composite? l)] [seen (make-eq-hashtable)]
+           [scope vars])
+      ;; Binding identities, field operators and linear resources
+      ;; have disjoint keys, even when the source spellings coincide.
+      (define (own type code)
+        (let ([p (bind type code 'own)])
+          (hashtable-set! seen p #t)
+          p))
+      (define (name! name meaning)
+        (when (hashtable-contains? seen name)
+          (schwa-error "S6005: duplicate split binding ~a" (id-name name)))
+        (hashtable-set! seen name #t)
+        (set! scope (cons (cons name meaning) scope)))
+      (define (load-field b)
+        (expansion-charge! 3 1)
+        (unless (and (list? b) (= (length b) 2) (for-all id? b))
+          (bad-linear))
+        (let* ([who (sym (layout-def-name l) "." (id-name (car b)))]
+               [f (lib-ref home who)] [name (cadr b)]
+               [slot (hashtable-ref *field-places* f #f)])
+          (unless (and slot (eq? (car slot) l)
+                       (not (hashtable-contains? seen f)))
+            (schwa-error "S6005: unknown or repeated split field ~a" who))
+          (hashtable-set! seen f #t)
+          (let* ([of (place-of (cdr slot))]
+                 [linear? (or (linear-handle? of)
+                              (and (place? of) plan (not (place-maybe? of))))]
+                 [local (if linear? (private 'part) name)])
+            (when (or (cdr (hashtable-ref *field-makers* f #f))
+                      (not (or linear? (owned-field? of))))
+              (bad-linear))
+            (name! name (if linear?
+                            (own (if (place? of) (place-of of) of) local)
+                            'scalar))
+            (list local (list (private who) id)))))
+      (when (package-of l) (bad-package))
+      (unless (and (layout-def? l) (eq? (layout-def-lib l) home)
+                   (not (layout-base l)) (not (sealed-tag l)))
+        (bad-linear))
+      (name! (caadr x) (make-storage (own l id)))
+      (let ([bs (map-in-order load-field (caddr x))])
+        (when plan
+          (for-each
+           (lambda (f)
+             (expansion-charge! 3 1)
+             (unless (hashtable-contains? seen f)
+               (schwa-error "S6005: missing linear field ~a" (op-name f))))
+           (release-plan-links plan)))
+        (unless (null? bs) (effect! 'read #f 'split-owned))
+        (let ([forms (sequence (cdddr x) scope)])
+          (when (exists (lambda (v) (hashtable-contains? seen v)) live)
+            (unspent))
+          (carry forms (lambda (code) `(let ,bs ,@code)))))))
   ;; Emit a shared body just once, at its own definition. The same
   ;; call is valid for explicit disposal and for a scope's restoration.
   (define (release t code)
     (let* ([plan (composite? t)] [f (release-helper plan)])
+      (when (and plan (release-plan-obligation plan))
+        (schwa-error "S6005: cannot free ~a with outstanding ~a"
+                     (layout-def-name t) (release-plan-obligation plan)))
       (when (and plan (> (release-plan-depth plan) 128))
         (limit-hit "inline depth" 128))
       (cond
@@ -1493,12 +1581,14 @@
                         ,@(map child (release-plan-links plan)) ,free)
                       free)])
         (if (eq? code id) body `(let ([,id ,code]) ,body)))))
-  (define (dispose! v)
+  (define (dispose! v storage-only?)
     (let ([t (resource-type v)])
       (unless (layout-def? t) (bad-linear))
       (effect! 'release #f 'free!)
       (effect! 'write #f 'free!)
-      (release t (resource-code v))))
+      (if storage-only?
+          (direct t (resource-code v) #f)
+          (release t (resource-code v)))))
   ;; The designated consumer receives this exact binding on every exit.
   ;; M6D verifies the edge, including the no-throw/no-host obligation.
   (define (cleanup p name vars)
@@ -1526,7 +1616,7 @@
                 (lambda (id)
                   (let* ([p (bind (resource-type v) id 'auto)]
                          [restore (if (named? (caddr b) 'free!)
-                                      (dispose! p)
+                                      (dispose! p #f)
                                       (cleanup p (caddr b) vars))]
                          [before hazards]
                          [scope (cons (cons (car b) p) vars)]
@@ -1570,6 +1660,8 @@
       (unless (eq? (resource-type p) layout)
         (if (opened? p) (bad-package) (outside)))
       (cond
+        [(linear-handle? of)
+         (make-resource of code (make-projection root #f))]
         [(and (composite? layout) (place? of))
          (make-resource (place-of of) code
                         (make-projection root (place-maybe? of)))]
@@ -1672,9 +1764,13 @@
         [(unpack) (unpack x vars)]
         [(call) (invoke x vars)]
         [(new new-owned) (construct x vars)]
+        [(split-owned) (split-owned x vars)]
         [(free!)
          (unless (= (length x) 2) (bad-linear))
-         (cost 'call x (dispose! (take! (value (cadr x) vars) vars)))]
+         (let* ([arg (cadr x)] [b (and (id? arg) (assq arg vars))]
+                [mem? (and b (storage? (cdr b)))]
+                [v (if mem? (storage-obligation (cdr b)) (value arg vars))])
+           (cost 'call x (dispose! (take! v vars) mem?)))]
         [(with-cleanup)
          (carry (with-cleanup x vars)
                 (lambda (code) (cost 'call x (cons 'begin code))))]
@@ -1813,6 +1909,7 @@
               [(scalar) x]
               [else
                (let ([v (cdr d)])
+                 (when (storage? v) (bad-linear))
                  (when (and (resource? v) (eq? (resource-mode v) 'own)
                             (not (memq v live)))
                    (schwa-error "S6005: linear value already consumed"))

@@ -4,13 +4,13 @@
 
 (library (schwa checked)
   (layer 20)
-  (import (ggg base) (ggg heap) (ggg atoms) (schwa observe) (schwa words)
+  (import (ggg base) (ggg heap) (ggg atoms) (ggg map) (schwa observe) (schwa words)
           (schwa forms) (schwa fail) (schwa defs) (schwa macro)
           (schwa effects))
   (export checked-public? checked-name! checked-definition! checked-body
           checked-expression checked-number inline-body
           check-public! slice-form resource-type local-owner bad-package scalar?
-          owner-field? bad-owner plan-release!
+          owner-field? token bad-owner plan-release!
           construction new-fields! init-field!))
 
 (macro (first x) (form-car x))
@@ -88,7 +88,8 @@
                 (and (= w w-mut) (resource-type t)))
         (bad-owner t line))
       (unless (and (one-of w w-@ w-@?) (rest t)) (return))
-      (set! t (second t)))))
+      (set! t (second t))))
+  (when (token t) (bad-owner t line)))
 
 (func (bad-package [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6006") (see-rejected (i32 x)))
@@ -217,8 +218,8 @@
              (bad-package f line))
            (when (>= (form-length f) 2)
              (let ([t (second f)])
-               (when (token t) (bad-owner f line))
-               (unless (owner-field? t) (raw-storage! t line))))
+               (when (= (form-kind t) kind-pair)
+                 (unless (owner-field? t) (raw-storage! t line)))))
            (when (and (>= (form-length f) 2)
                       (or (slice-form (second f)) (owner-form? (second f))))
              (refuse f line "S4000: a view cannot be stored"))
@@ -243,8 +244,7 @@
            (return))))]
     [(w-buffer)
      (when (>= (form-length form) 3)
-       (raw-storage! (third form) line)
-       (when (token (third form)) (bad-owner form line)))
+       (raw-storage! (third form) line))
      (unless (and (= (form-length form) 4)
                   (= (form-kind (third (rest form))) kind-int))
        (refuse form line "S4000: checked needs a literal buffer count"))
@@ -457,10 +457,12 @@
 (func (bind-child [vars (@? local)] [v (@ evidence)]
                   [name (@ form)] [id (@ form)]) -> (@ local)
   (let ([p (sure (evidence.parent v))]
-        [state (evidence.state v)] [mode (if (= state shared) 1 2)])
+        [state (evidence.state v)] [mode (if (= state shared) 1 2)]
+        [t (evidence.resource v)])
     (use-resource! p vars mode name)
     (remember (temporary vars p mode) name
-              (resource (at-like (evidence.resource v) (+ 4 mode) 0)
+              (resource (if (nominal? t) (handle-loan t (= mode 2))
+                            (at-like t (+ 4 mode) 0))
                         id state))))
 
 (func (take! [vars (@? local)] [p (@? evidence)] [t i32] [x (@? form)])
@@ -1274,14 +1276,14 @@
                    [x (@? form)])
   (let ([vars (construction.vars c)] [code (@? form) none] [t (field.type f)])
     (cond
-      [(and (at-type? t) (resource-mode t))
-       ;; Move only a named owner. A local named none still denotes
+      [(resource-mode t)
+       ;; Move only a named owner or handle. A local named none still denotes
        ;; that binding, even in an optional initializer.
        (unless (and (construction.heap c) (form-id? x)) (linear-error x))
        (if (find vars x)
          (then
            (let ([(arg p) (value x vars)])
-             (take! vars p (at-like t 7 0) x)
+             (take! vars p (if (nominal? t) t (at-like t 7 0)) x)
              (set! code arg)))
          (else
            (unless (and (at-maybe? t) (= (form-atom x) w-none)
@@ -1353,14 +1355,26 @@
 ;; saturating at four. A large release gets one private checked function
 ;; with the ordinary body (free! p). Only its own root expands directly.
 (func (plan-release! [l (@ layout-def)] [line i32])
-  (while-some (e (layout-def.children l) (owned-field.next e))
-    (expression-work!)
-    (let ([t (field.type (owned-field.field e))]
-          [child ((@ layout-def) (nth-layout t))])
-      (set! (layout-def.depth l)
-            (max (layout-def.depth l) (+ 1 (layout-def.depth child))))
-      (set! (layout-def.weight l)
-            (min 4 (+ (layout-def.weight l) 1 (layout-def.weight child))))))
+  ;; A ticket anywhere in the subtree rules out structural release.
+  ;; Keep the existing list of linear fields for split completeness.
+  (let ([optional 0])
+    (while-some (e (layout-def.children l) (owned-field.next e))
+      (expression-work!)
+      (let ([t (field.type (owned-field.field e))])
+        (if (nominal? t)
+          (set! (layout-def.obligation l) (def.atom (owned-field.field e)))
+          (let ([child ((@ layout-def) (nth-layout t))])
+            (when (at-maybe? t) (set! optional 1))
+            (when (layout-def.obligation child)
+              (set! (layout-def.obligation l) (layout-def.obligation child)))
+            (set! (layout-def.depth l)
+                  (max (layout-def.depth l) (+ 1 (layout-def.depth child))))
+            (set! (layout-def.weight l)
+                  (min 4 (+ (layout-def.weight l) 1 (layout-def.weight child))))))))
+    (when (layout-def.obligation l)
+      (when (layout-def.package l) (bad-package (definition-id l) line))
+      (when optional (bad-owner (definition-id l) line))
+      (return)))
   (when (and (= (layout-def.weight l) 4) (<= (layout-def.depth l) 128))
     (let ([atom (name-atom (join-text "release'"
                             (atom-str (sure c-atoms) (def.atom l))))]
@@ -1368,6 +1382,75 @@
       (set! (layout-def.helper l) atom)
       (lib-define! atom (fn-unary atom line p (record-place l 7) 0
                                   (i32 body)) line))))
+
+;; Split one unborrowed local into fresh obligations in a single step.
+;; The allocation keeps the owner's private address. Only free! can
+;; consume its storage right (t-void), which has no value expression.
+(func (split-owned [x (@? form)] [vars (@? local)]) -> ((@? form) (@? evidence))
+  (unless (and (>= (form-length x) 4) (= (form-length (second x)) 2)
+               (form-id? (first (second x))) (form-id? (second (second x)))
+               (form-list? (third x)))
+    (linear-error x))
+  (let ([head (second x)] [mem (first head)]
+        [(id proof) (value (second head) vars)])
+    (unless (and proof (= (resource-mode (evidence.resource (sure proof))) 3))
+      (linear-error head))
+    (let ([v (sure proof)] [l (sure (evidence.record v))]
+          [fields (third x)] [seen (map-of c-who i32)]
+          [base (atom-str (sure c-atoms) (def.atom l))]
+          [right (resource t-void (sure id) live)]
+          [scope (remember vars mem right)]
+          [bindings (pair none none)] [last bindings])
+      (when (or (layout-def.package l) (package-base l)) (invalid-package x))
+      (when (or (!= (def.lib l) (base-lib)) (layout-def.base l))
+        (linear-error head))
+      (use-resource! v vars 3 head)
+      (use! (i32 l))
+      (set! (evidence.count right) (number (layout-def.size l)))
+      (map-put! seen (i32 mem) 1)
+      ;; Snapshot in pattern order, before any user code can release
+      ;; the allocation. Omitted scalars need no loads.
+      (when fields (effect! fx-read -1 w-split-owned))
+      (while-some (ps fields (rest ps))
+        (expression-work!)
+        (let ([b (first ps)])
+          (unless (and (= (form-length b) 2) (form-id? (first b))
+                       (form-id? (second b)))
+            (linear-error b))
+          (let ([name (second b)]
+                [suffix (form-name (sure c-forms) (first b))]
+                [key (name-atom (dotted base suffix 0))]
+                [d (lib-ref (def.lib l) key)])
+            (unless (and (is? field d)
+                         (= (field.layout (sure-is field d)) (i32 l))
+                         (not (map-has? seen (i32 d)))
+                         (not (map-has? seen (i32 name))))
+              (linear-fail b "S6005: unknown or duplicate split field or binding"))
+            (map-put! seen (i32 d) 1)
+            (map-put! seen (i32 name) 1)
+            (use! (i32 d))
+            (let ([f (sure-is field d)] [t (field.type f)]
+                  [part (if (resource-mode t) (private "part") (sure name))]
+                  [entry (row (row part (row (definition-id f) id)))])
+              (when (or (< (field.load f) 0) (at-maybe? t)
+                        (and (at-type? t) (not (resource-mode t))))
+                (linear-error b))
+              (set! scope (remember scope name
+                            (if (resource-mode t) (resource t part live) none)))
+              (form-set-cdr! last entry)
+              (set! last entry)))))
+      (while-some (e (layout-def.children l) (owned-field.next e))
+        (expression-work!)
+        (unless (map-has? seen (i32 (owned-field.field e)))
+          (linear-fail x
+            (join-text "S6005: missing linear field "
+                       (atom-str (sure c-atoms) (def.atom (owned-field.field e)))))))
+      (let ([(code p) (sequence (rest (after x)) scope)])
+        (when (outstanding? scope vars) (unspent x))
+        (values (pair (sym w-let) (pair (rest bindings) code)) p)))))
+
+(func (free-storage [id (@? form)] [bytes (@ form)]) -> (@ form)
+  (row (runtime "owned-free!") (row (private "i32") id) bytes))
 
 (func (release-tree [l (@ layout-def)] [id (@? form)]) -> (@ form)
   (let ([atom (layout-def.helper l)])
@@ -1384,7 +1467,7 @@
                    (effect! fx-read -1 w-free!)
                    (row (definition-id (sure (package.bytes meta))) obj))
                  (else (number (layout-def.size l))))]
-        [call (row (runtime "owned-free!") (row (private "i32") obj) bytes)])
+        [call (free-storage obj bytes)])
     (when links
       (effect! fx-read -1 w-free!)
       (let ([start (row (private "begin"))] [last start])
@@ -1410,6 +1493,10 @@
   (effect! fx-write -1 w-free!)
   (let ([l ((@ layout-def) (nth-layout t))])
     (use! (i32 l))
+    (when (layout-def.obligation l)
+      (linear-fail id
+        (join-text "S6005: cannot free " (atom-str (sure c-atoms) (def.atom l))
+                   " with outstanding " (atom-str (sure c-atoms) (layout-def.obligation l)))))
     (when (> (layout-def.depth l) 128) (expansion-limit "inline depth" 128))
     (release-tree l id)))
 
@@ -1456,7 +1543,8 @@
                    (<u (field.offset f) (layout-def.size (sure prefix)))))
       (invalid-package x))
     (unless (and (= (form-length slot) 2)
-                 (>= (field.store f) 0) (not (at-type? (field.type f))))
+                 (>= (field.store f) 0) (not (at-type? (field.type f)))
+                 (not (resource-mode (field.type f))))
       (linear-error x))
     (let ([a (second slot)] [p (@? evidence) none])
       (if (form-id? a)
@@ -1464,6 +1552,7 @@
           (let ([(unused v) (value a vars)])
             (unless (and v (evidence.parent (sure v))) (linear-error x))
             (set! p v)))
+      (when (and p (= (evidence.resource (sure p)) t-void)) (linear-error x))
       (unless (and p (evidence.resource (sure p))
                    (= (i32 (evidence.record (sure p))) (field.layout f)))
         (outside x))
@@ -1482,7 +1571,7 @@
   (unless (and (= (form-length x) 2) (!= (field.store f) -2)) (outside x))
   (let ([head (first x)] [a (second x)] [l (field.layout f)]
         [t (field.type f)] [embedded (= (field.load f) -1)]
-        [child (and (at-type? t) (resource-mode t))]
+        [child (resource-mode t)]
         [word (and (not embedded)
                    (or (nominal? t) (one-of t t-i32 t-i64 t-f32 t-f64)))])
     (when (sealed-tag ((@ layout-def) l))
@@ -1684,8 +1773,18 @@
       [(w-unpack) (values (open-package x vars) none)]
       [(w-call) (values (dispatch x vars) none)]
       [(w-new-owned) (construct x vars 1)]
+      [(w-split-owned) (split-owned x vars)]
       [(w-free!)
        (unless (= (form-length x) 2) (linear-error x))
+       (when-some (b (find vars (second x)))
+         (when-some (p (local.proof b))
+           (when (= (evidence.resource p) t-void)
+             (use-resource! p vars 3 x)
+             (effect! fx-release -1 op)
+             (effect! fx-write -1 op)
+             (return (values (cost vars x (free-storage (evidence.base p)
+                                                        (evidence.count p)))
+                             none)))))
        (let ([(code p) (yield-value (second x) vars)])
          (unless p (linear-error x))
          (values (cost vars x (release (evidence.resource (sure p)) code))
@@ -1890,6 +1989,7 @@
        (when (local.region b) (lifetime x))
        (when-some (p (local.proof b))
          (when (evidence.resource p)
+           (when (= (evidence.resource p) t-void) (linear-error x))
            (when (= (evidence.state p) spent)
              (linear-fail x "S6005: linear value already consumed"))
            (return (values (evidence.base p) p)))
@@ -1940,7 +2040,9 @@
           [(resource-mode t)
            (let ([state (case (resource-mode t)
                           [(1) shared] [(2) exclusive] [else live])])
-             (set! vars (remember vars name (resource t name state))))]
+             (set! vars (remember vars (if (= (resource-mode t) 3)
+                                        (sym (form-atom name)) name)
+                                  (resource t name state))))]
           [(owner-param? t)
            (let ([p (root (i32 name) name name 0 3)])
              (set! (evidence.view p) 0)

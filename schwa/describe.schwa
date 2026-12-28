@@ -145,6 +145,8 @@
            (attribute! "alias" (type-name (alias-def.type a))))]
       [(l layout-def)
        (when (layout-def.package l) (attribute! "existential" "true"))
+       (when (layout-def.obligation l)
+         (attribute! "linearField" (atom-str (sure c-atoms) (layout-def.obligation l))))
        (attribute! "size" (string-of (int (layout-def.size l))))]
       [(f field)
        (let ([name (def-name ((@ layout-def) (field.layout f)))])
@@ -154,10 +156,11 @@
          (attribute! "checkedEffects" (effect-names s 0)))
        (attribute! "offset" (string-of (int (field.offset f))))
        (let ([t (field.type f)])
-         (when (and (at-type? t) (resource-mode t))
+         (when (resource-mode t)
            (attribute! "storageType" (type-name t))
            (attribute! "projection" "borrow")
-           (set! t (if (at-maybe? t) (at-or-none t) (at-sure t))))
+           (set! t (if (nominal? t) (handle-loan t 0)
+                       (if (at-maybe? t) (at-or-none t) (at-sure t)))))
          (describe-result! (if (= (field.load f) -1) (field.gives f) t)))]
       [(m memdef)
        (when (memdef.gpu m) (attribute! "only" "shader"))]

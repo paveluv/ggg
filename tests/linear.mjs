@@ -403,7 +403,7 @@ function diagnostics() {
   const boundary = /S(?:4000|500[124]|600[125])/;
   for (const decl of [
     '(const saved (wrap ticket 7))', '(alias copy ticket)',
-    '(layout box [t ticket])', '(layout box [t ticket 2])',
+    '(layout box [t ticket 2])',
     '(buffer stored ticket 2)',
     '(layout box [child (@own point) 2])',
     '(tag (send [t ticket]))',

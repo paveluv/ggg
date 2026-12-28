@@ -265,12 +265,22 @@ ${examples(checkedDescription, ['with-cleanup'])}
 A record place uses \`(@ point)\` for shared access, \`(@mut point)\` for
 exclusive access and \`(@own point)\` for ownership. Moving a record
 into an owned field consumes its named owner. Reading the field borrows.
-Match an optional child with \`if-some\`. Cleanup releases children
+Match an optional child with \`if-some\`. Structural release frees children
 in reverse field order before releasing the parent.
 
 \`\`\`scheme
 ${checkedDescription('new-owned').exampleContext}
 ${examples(checkedDescription, ['new-owned'])}
+\`\`\`
+
+A linear handle moves into a heap record. Use \`split-owned\` to consume
+the whole record and bind its fields. Each linear field must move
+or be consumed. Release the storage once with \`free!\`. An enclosing
+owner also needs explicit disposal. Register it with \`with-cleanup\`.
+
+\`\`\`scheme
+${checkedDescription('split-owned').exampleContext}
+${examples(checkedDescription, ['split-owned'])}
 \`\`\`
 
 An existential record keeps its callback in the same allocation. Use

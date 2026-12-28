@@ -216,6 +216,13 @@ Here `storageType` is `(@own? point)`, `projection` is `borrow` and
 `returns` is `(@? point)` for a shared receiver. Use `if-some` to
 borrow the child. The field occupies four bytes at offset four.
 
+For [linear fields](language.md#linear-fields-and-split-owned), run
+`./schwa-tool describe examples/linear-fields.schwa connection.auth --jsonl`.
+The field stores a `ticket` and lends a `(borrow ticket)` through a
+shared connection. Describe `http` to see `linearField` identify
+`connection.auth` as an obligation that prevents structural release.
+Describe `split-owned` for a tested example of consuming the record.
+
 For [existential records](language.md#checked-existential-records),
 run `./schwa-tool describe examples/streams.schwa stream.turn --jsonl`.
 The result includes `slot`, `offsetBytes` and the slot's `checkedEffects`

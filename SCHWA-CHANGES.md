@@ -11,9 +11,97 @@ nominal handles and checked callbacks (M5C), scoped slice parameters
 the M6 review changes (M6R), effects (M6D), linear resources and
 explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
-of linear handles, checked opaque records and drawing scopes. See the
+of linear handles, checked opaque records, drawing scopes and linear
+fields (LF1). See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Linear fields
+
+[LF1](schwa-review/ROADMAP.md#lf1-linear-fields-and-consuming-decomposition)
+lets a checked heap record carry a linear handle. Both compilers
+consume the entire owner in `split-owned`. They snapshot the fields
+and keep the right to release the original storage in the linear
+checker. A direct or nested ticket rules out implicit structural
+release. The layout pass records one affected field for diagnostics.
+There is no new client metadata, tag, flag or allocation.
+
+The [two-layer example](examples/linear-fields.schwa) and the
+[hand-written WAT](tests/reference-linear-fields.wat) each pass
+12,000 cancellations and 12,000 detachments followed by further use.
+The [tests](tests/linear-fields.mjs) check the rolling receipt and the
+full free interval after each operation. They also cover 60 rejected
+programs, loans, shadowing the original owner, reuse before reading
+snapshots and rollback after an edit to a nested field. The tool
+reports the loan type of a projection and identifies the field
+blocking release.
+
+**The zero-overhead test is still open.** Both compilers emit the
+same 724 bytes against the 708-byte reference. The reference uses
+[the shared heap](tests/reference-release-heap.wat) after the receipt
+buffer. Nine of eleven bodies match. `dispose!` is 30 bytes against 20 and
+`detach` is 19 against 13. LF2 must eliminate three temporary locals
+while preserving snapshot order, then require complete byte equality
+and trace release order separately. Keep the reference fixed.
+The repeated-layout [mission probe](schwa-review/check-mission.mjs) retains the 517, 705, 809,
+915, 1,020, 1,126 and 1,338-byte series through depth 16.
+
+### Cost against the drawing build
+
+Baseline `26d6a61`. Compiler sources under `schwa/` grew by 112 lines.
+Static data grew from 144,032 to 144,192 bytes. Chez and two successive
+self-builds reproduce the same core. Tailwind and tiny are unchanged
+byte for byte at 63,550 and 71 bytes.
+
+| Metric | Drawing | LF1 | Change |
+|---|---:|---:|---:|
+| Core bytes | 384,423 | 385,808 | +1,385 (+0.36%) |
+| REPL bytes | 334,569 | 335,954 | +1,385 (+0.41%) |
+| Tool backend bytes | 396,488 | 397,930 | +1,442 (+0.36%) |
+| Self-build requests | 1,244,689 | 1,247,966 | +3,277 |
+| Requested bytes | 39,364,120 | 39,463,824 | +99,704 |
+| Rounded bytes | 39,785,248 | 39,886,288 | +101,040 |
+| Peak arena bytes | 40,842,632 | 40,979,424 | +136,792 |
+
+The [arena probe](tools/compiler-arena.mjs) on frozen compiler input
+used five fewer requests and 688 more rounded bytes. Tailwind used 11
+more requests and 608 more rounded bytes. Both peaks were unchanged.
+Since M0 (`acb3890`), the core grew 40,628 bytes (+11.77%). It remains
+3,036 bytes below E2.
+
+The first implementation compared parameter names by loading their
+atoms even in ordinary code. Three of four fixed-input median
+comparisons crossed the 1% review threshold, with considerable
+variation. The final implementation restored the original identity
+comparison and assigns private names to checked owners only after
+duplicate checking. This keeps the original address valid under
+shadowing and costs 35 core bytes relative to the first implementation.
+
+The final [fresh builds](tools/compiler-growth.mjs) used 61 alternating
+pairs after three warmup pairs. [Fixed builds](schwa-review/cleanup-cost.mjs)
+used 101 alternating pairs after five warmup pairs with cached Wasm
+modules and fresh instances. Both compilers emitted the same 384,423
+bytes on frozen drawing sources. CPUs 9 and 15 ran sequentially on a
+Threadripper PRO 9965WX with Node 26.14.0. Other workloads shared the
+machine. The change column compares the two medians. The last column
+takes the median of changes within each pair.
+
+| Input | CPU | Median ms, before → LF1 | Change | p95 ms, before → LF1 | Paired change |
+|---|---:|---:|---:|---:|---:|
+| Self | 9 | 155.87 → 157.42 | +0.99% | 224.00 → 231.19 | +1.03% |
+| Self | 15 | 136.11 → 136.13 | +0.02% | 143.17 → 141.00 | +0.08% |
+| Fixed | 9 | 54.115 → 55.085 | +1.79% | 84.699 → 86.565 | +0.09% |
+| Fixed | 15 | 49.451 → 49.136 | −0.64% | 60.243 → 57.990 | −0.13% |
+| Tailwind | 9 | 65.71 → 63.78 | −2.92% | 83.97 → 69.93 | −0.17% |
+| Tailwind | 15 | 58.64 → 58.94 | +0.50% | 62.17 → 64.96 | −0.06% |
+| Tiny | 9 | 20.45 → 20.82 | +1.80% | 23.12 → 23.13 | +0.65% |
+| Tiny | 15 | 19.65 → 20.02 | +1.89% | 20.92 → 21.55 | +1.12% |
+
+Self-build stayed inside the 1.5% target. CPU 9 crossed the 1%
+fixed-input review threshold. The quieter confirmation on CPU 15
+and both paired medians give no consistent direction for that change.
+Tiny increased by 0.37 ms on both CPUs. Recheck cold start and the
+fixed input before attributing the extra time to a compiler phase.
 
 ## Drawing scope
 

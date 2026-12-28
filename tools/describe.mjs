@@ -150,6 +150,14 @@ export function descriptions(read, locate) {
     return {
       ...details,
       ...properties(resolved.kind, operations, only),
+      ...(info.projection === 'borrow' ? {
+        mutations: 'Access lends the field. The stored binding is fixed.',
+        invalidation: 'The loan keeps the parent live.',
+      } : {}),
+      ...(info.linearField ? {
+        constraints: 'Structural release would discard ' + info.linearField +
+          '. Use a consuming procedure or split-owned.',
+      } : {}),
       ...(info.checkedEffects ? {
         effectsPartial: false,
         effectsScope: 'Checked effects through calls and declared bounds. ' +

@@ -1,7 +1,6 @@
 // node tests/release-parity.mjs [compiler.wasm]
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { build, cleanup, dir, instantiate, run } from './checked-build.mjs';
+import { build, cleanup, instantiate, releaseReference } from './checked-build.mjs';
 
 const make = `(layout point [x i32])
 (layout box [child (@own point)])
@@ -24,20 +23,6 @@ const shared = make + `(tag (lost))
 (func (run [x i32] [fail i32]) -> i32
   (with-cleanup ([b (make x) dispose]) (read-x b fail)))
 (expose "run" run)`;
-
-// Assemble the hand-written allocator and the chosen caller together.
-function reference(name) {
-  const file = part =>
-    readFileSync('tests/reference-release-' + part + '.wat', 'utf8');
-  const wat = dir + '/' + name + '.wat', wasm = dir + '/' + name + '.wasm';
-  const include = '  ;; Include reference-release-heap.wat here.';
-  writeFileSync(wat, file(name).replace(include, () => file('heap')));
-  const r = run('scheme', ['-q'], `(load "meta/load.ss")
-(assemble-file "${wat}" "${wasm}")`);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stderr, '');
-  return readFileSync(wasm);
-}
 
 function exercise(bytes, mayThrow) {
   const e = instantiate(bytes);
@@ -62,7 +47,7 @@ function exercise(bytes, mayThrow) {
 
 try {
   for (const [name, source] of [['shared', shared], ['direct', direct]]) {
-    const target = reference(name);
+    const target = releaseReference('release-' + name);
     const checked = build(source);
     assert.deepEqual(checked, target);
     exercise(checked, name === 'shared');

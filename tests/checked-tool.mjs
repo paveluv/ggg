@@ -27,6 +27,14 @@ for (const [field, mark, offset] of [['start', '', 0], ['end', '?', 4]]) {
   assert.equal(d.offsetBytes, offset);
 }
 
+const fields = 'examples/linear-fields.schwa';
+const [auth] = ask(0, 'describe', fields, 'connection.auth');
+assert.equal(auth.storageType, 'ticket');
+assert.equal(auth.returns, '(borrow ticket)');
+assert.equal(auth.projection, 'borrow');
+assert.equal(ask(0, 'describe', fields, 'http')[0].linearField, 'connection.auth');
+assert.match(ask(0, 'describe', fields, 'split-owned')[0].signature, /storage owner/);
+
 const streams = 'examples/streams.schwa';
 const [stream] = ask(0, 'describe', streams, 'stream');
 assert.equal(stream.existential, true);

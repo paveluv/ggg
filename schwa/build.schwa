@@ -156,13 +156,17 @@
                        (cond
                          [record record]
                          [mode (inc! extra) (slice-base mode)]
-                         [(and (lib.checked (sure c-lib)) (owner-form? x))
-                          (set! (^ (+ ((@ (@ form)) names) i))
-                                (form-ident (sure c-forms)
-                                            (form-atom (form-car one)) 0))
-                          (owner-type)]
+                         [(and safe (owner-form? x)) (owner-type)]
                          [else (type-named x line)]))))
         (set! p (form-cdr p)))
+      ;; Keep source identities until all duplicate checks are done.
+      ;; A split still needs its owner's address under a scalar shadow.
+      (when (lib.checked (sure c-lib))
+        (for (i 0 params)
+          (let ([t (^ (+ ((@ i32) types) i))])
+            (when (or (= (resource-mode t) 3) (owner-param? t))
+              (let ([slot (+ ((@ (@ form)) names) i)])
+                (set! (^ slot) (form-ident (sure c-forms) (form-atom (^ slot)) 0)))))))
       (when extra
         (set! (values params names types)
               (lower-slices params ((@ (@ form)) names) ((@ i32) types) extra)))
@@ -1869,8 +1873,9 @@
 (func (has-owners? [fields (@? form)]) -> i32
   (while-some (tail fields (form-cdr tail))
     (let ([f (form-car tail)])
-      (when (and (>= (form-length f) 2) (owner-field? (form-car (form-cdr f))))
-        (return 1))))
+      (when (>= (form-length f) 2)
+        (let ([t (form-car (form-cdr f))])
+          (when (or (owner-field? t) (token t)) (return 1))))))
   0)
 
 ;; Owned links must target completed layouts. Check edits too, where
@@ -1885,7 +1890,8 @@
     (when (= (def.atom base) name) (return 1)))
   (while-some (p (layout-def.children l) (owned-field.next p))
     (let ([t (field.type (owned-field.field p))])
-      (when (circular? ((@ layout-def) (nth-layout t)) name seen (+ depth 1))
+      (when (and (at-type? t)
+                 (circular? ((@ layout-def) (nth-layout t)) name seen (+ depth 1)))
         (return 1))))
   0)
 
@@ -1922,11 +1928,11 @@
        (unless (form-id? type) (bad-word l f line))
        (set! t (type-of-name type))
        (unless (and (nominal? t) (is? alias-def (nominal-def t))
-                    (not (resource-mode t)))
+                    (or (not (resource-mode t)) (not (packaged? l))))
          (bad-word l f line))])
     (when (or t special) (set! type (form-symbol (sure c-forms) w-i32)))
     (let ([(end size) (word-field! l who type t at line)])
-      (when (at-type? t)
+      (when (resource-mode t)
         (let ([p (mem-new c-who owned-field)])
           (set! (owned-field.field p) (sure-is field (lib-ref c-lib who)))
           (set! (owned-field.next p) (layout-def.children l))
