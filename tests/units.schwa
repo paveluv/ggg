@@ -690,6 +690,14 @@
     (map-remove! m #x80000000)
     (check (not (map-has? m #x80000000)))
     (check (= (map-count m) 501))
+    (map-put! m #x80000000 9)
+    (map-clear! m)
+    (check (= (map-count m) 0))
+    (check (= (map-next m 0) -1))
+    (check (not (map-has? m #x80000000)))
+    (map-put! m 7 88)
+    (check (= (map-get m 7 0) 88))
+    (check (= (map-count m) 1))
     (map-free! m)))
 
 (test atom-tables

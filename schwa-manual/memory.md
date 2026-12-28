@@ -98,11 +98,13 @@ A map says what its values are, numbers or places, four bytes each:
 (map-at defs atom)                   ; where it is: an (@? (@ def))
 (map-place! defs atom)               ; where it is to be: an (@ (@ def))
 (map-has? m key) (map-remove! m key) (map-count m)
+(map-clear! m)                       ; removes every key, keeps capacity
 (map-next m i) (map-key-at m i) (map-place-at m i)   ; going through it
 ```
 
 A `(map i32)` has `(map-get m key default)` and `(map-put! m key
-value)` too. An `atoms` has a layout of that name.
+value)` too. Clearing a map visits all its slots and invalidates all
+places in it. An `atoms` has a layout of that name.
 
 A text is a `(vec u8)` that strings and numbers are written into:
 

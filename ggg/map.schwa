@@ -7,6 +7,7 @@
 ;;;   (map-get m key default)       what it maps to, or default
 ;;;   (map-has? m key)
 ;;;   (map-remove! m key)
+;;;   (map-clear! m)         removes every key and keeps the room
 ;;;   (map-count m)
 ;;;   (map-tidy! m)          clears what is left in it of what was taken
 ;;;                          out, for who looks for places in memory
@@ -29,7 +30,7 @@
   (layer 0) (uninterruptible)
   (import (ggg heap))
   (export map map-free! map-put! map-get map-has? map-remove!
-          map-count map-next map-key-at map-value-at
+          map-clear! map-count map-next map-key-at map-value-at
           map-of map-at map-place! map-ref map-set! map-place-at
           map-tidy!))
 
@@ -201,6 +202,23 @@
 ;; if no other key's was moved there.
 (func (value-unset! [at (@ i32)])
   (mem-unset! ((@ u8) at) (size-of i32)))
+
+;; Remove all keys, retaining the table. As with map-remove!, a
+;; previously borrowed place is invalid. Clear stale values too so
+;; a scan for places cannot keep their targets alive.
+(func (map-clear! [m (@ (map V))])
+  (any V)
+  (for (i 0 (map.room m))
+    (let ([slot (map-slot-at m i)])
+      (set! (map-slot.key slot) map-none)
+      (static-if (built-for? checks)
+          (value-unset! (place-of (map-slot.value slot)))
+          (set! (map-slot.value slot) 0))))
+  (set! (map.count m) 0)
+  (set! (map.has-none m) 0)
+  (static-if (built-for? checks)
+      (value-unset! (place-of (map.none-value m)))
+      (set! (map.none-value m) 0)))
 
 ;; A free slot has the value of what was in it last: this clears those.
 (func (map-tidy! [m (@ (map V))])
