@@ -1,12 +1,12 @@
 # Schwa after M6E3B
 
-**Private existential records work in checked libraries.** All three
-delivery implementations reproduce their complete WAT with one client.
-The [recursive stream targets](#streams) remain open. Next test
-[ownership across libraries](#next-composition-tests).
+**Ownership crosses checked library boundaries.** One parcel library
+wraps three connection implementations. Each complete module matches
+its WAT. The [recursive stream targets](#streams) remain open. Next
+test [hiding a borrowed implementation](#next-composition-tests).
 See the [mission](../MISSION.md),
 [E3B decisions](M6E.md#m6e3b-structural-destruction)
-and [measurements](../SCHWA-CHANGES.md#private-existential-records).
+and [measurements](../SCHWA-CHANGES.md#ownership-across-libraries).
 
 | Order | Change | Exit test |
 |---|---|---|
@@ -23,8 +23,8 @@ and [measurements](../SCHWA-CHANGES.md#private-existential-records).
 | LF4 done | Consume a hidden receiver | 685-byte WAT, one dispatch |
 | Streams frozen | Recursive chains, two WAT targets | 777 and 782, gaps open |
 | Libraries done | Hide per-value dispatch | 755 bytes, same delivery client |
-| Next | Store an imported opaque owner | Wrapper settles child |
-| Loans | Hide a borrowed implementation | Eight-byte predicate |
+| Ownership done | Store an opaque child | 690, 717 and 849 bytes |
+| Next | Hide a borrowed implementation | Eight-byte predicate |
 | Tables | Preserve a chosen index layout | Both jobs targets |
 | Network | Review common links, depth and host | Ordered stream release |
 | CPU default | Make unchecked boundaries explicit | Audited application |
@@ -664,14 +664,24 @@ the result, size or speed matches.
    effect changes at the same Wasm ABI and preserve the last good program.
    See the [client exercise](../SCHWA-CHANGES.md#private-existential-records).
 
-2. **Ownership across libraries.** A separate wrapper should be able
-   to own an imported opaque connection, lend it to its public reader
-   and transfer it to its public consumer. Today the boundary
-   [test](../tests/point-library.mjs#L151) rejects this field. Require
-   the exact type and propagate its release and effect contract through
-   the wrapper, including after an edit. Only the wrapper may split its
-   own record. It cannot inspect or split its child. Decide separately
-   whether to let clients implement a library's existential interface.
+2. **Ownership across libraries. Complete.** The
+   [parcel library](../examples/lib/parcels.schwa) owns an imported
+   opaque connection, lends it to `received` and transfers it to
+   `finish!`. Only the parcel library may split the parcel. It cannot
+   inspect or split the child. Implementing another library's
+   existential interface remains a separate decision.
+
+   The [client](../examples/parcel.schwa) and wrapper stay the same
+   for flat, nested and dynamic connections. The natural spelling
+   reproduces the [reference](../tests/reference-parcel.wat) with each
+   of the three existing connection implementations. The
+   [comparison](../tests/parcel.mjs) checks all bytes, early returns,
+   exceptions and heap recovery. [Boundary tests](../tests/point-library.mjs)
+   require the same declaration through aliases, preserve optional and
+   shared release plans and count depth across imports. [Session
+   edits](../tests/point-session.mjs) check that child permissions,
+   effects and release eligibility reach the wrapper and its caller.
+   See the [client exercise](../SCHWA-CHANGES.md#ownership-across-libraries).
 
 3. **Hide a loan.** Test two dynamically selected predicates in a
    caller's existing frame. Freeze an eight-byte record with a callback
@@ -747,10 +757,10 @@ a header. Keep the pilot marker until this works on actual libraries.
 
 ## How to judge the next change
 
-[After private existentials](../SCHWA-CHANGES.md#private-existential-records)
-the core is 387,054 bytes, 1,790 below E2 and 41,874 (+12.13%) above M0.
+[After cross-library ownership](../SCHWA-CHANGES.md#ownership-across-libraries)
+the core is 387,084 bytes, 1,760 below E2 and 41,904 (+12.14%) above M0.
 Keep the 5,000-byte growth reference from E2. Compare the next change
-to the private existential implementation.
+to the cross-library ownership implementation.
 Retain the 1.5% self-build and 1% fixed-input review targets. Record
 core, REPL and tool separately, paired timings, peak arena usage and
 the repeated-layout series above. Report variability. Keep a running

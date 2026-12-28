@@ -1,0 +1,11 @@
+(module (examples parcel) (checked)
+  (import (examples lib parcels)))
+
+(func (deliver [id i32] [n i32] [header i32]) -> i32
+  (with-cleanup ([p (enclose (open-connection id n) header) send!])
+    (total p)))
+
+(func (report) -> i32 (settled))
+
+(expose "deliver" deliver)
+(expose "report" report)

@@ -220,6 +220,9 @@
                     (make-eq-hashtable)))
   (define (older? t depth)
     (cond
+      ;; An imported library cannot depend on this one. Its layout
+      ;; names may match ours without naming the same declaration.
+      [(not (eq? (layout-def-lib t) *lib*)) #t]
       [(eq? (layout-def-name t) (layout-def-name l)) #f]
       [(or (not seen) (hashtable-ref seen t #f)) #t]
       [else
@@ -240,13 +243,14 @@
     (let* ([t (cadr f)] [d (field-word t)])
       (cond
         [(and (child-field? t) (or (not base) (consumer-of base)))
-         (unless (and (= (length f) 2) (list? t) (= (length t) 2)
-                      (not (and prefix? (eq? (cadr t) (cadar fields))))
-                      (let ([child (record-layout t (car t))])
-                        (and child (eq? (layout-def-lib child) *lib*)
-                             (older? child 1))))
-           (bad-linear))
-         (list (car f) (list (if (eq? (car t) '@own) '@ '@?) (cadr t)))]
+         ;; Resolve the declaration once. Its opaque name grants no
+         ;; permission to use an ordinary place or inspect its fields.
+         (let ([child (record-layout t (car t))])
+           (unless (and child (= (length f) 2)
+                        (not (and prefix? (eq? (cadr t) (cadar fields))))
+                        (older? child 1))
+             (bad-linear))
+           (list (car f) (at-type child (eq? (car t) '@own?))))]
         [(and (= (length f) 2) (not (eq? (car f) 'exists))
               (or (memq t '(i32 i64 f32 f64))
                   (and (handledef? d)
@@ -360,7 +364,11 @@
            (expansion-charge! 3 1)
            (when (place-maybe? of) (set! optional? #t))
            (when (and p (release-plan-obligation p))
-             (set! obligation (release-plan-obligation p)))
+             ;; A foreign child's private ticket or slot stays hidden.
+             (set! obligation
+               (if (eq? (layout-def-lib (place-of of)) (layout-def-lib l))
+                   (release-plan-obligation p)
+                   (op-name f))))
            (set! cost (min 4 (+ cost 1 (if p (release-plan-cost p) 0))))
            (set! depth (max depth (+ 1 (if p (release-plan-depth p) 0))))
            #t)]

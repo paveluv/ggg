@@ -96,6 +96,18 @@ function borrowing() {
   const e = instantiate(build(code, undefined, use));
   for (let i = 0; i < 12000; i++) assert.equal(e.run(i), 2 * i);
   assert.equal(new DataView(e.memory.buffer).getInt32(32, true), 65536);
+
+  // The same private extent must also work below an ownership link.
+  const nested = instantiate(build(`
+(layout box [bytes i32] [kid (@own? src:box)])
+(func (run [n i32]) -> i32 (effects alloc read write release)
+  (let ([child (src:make n)])
+    (with-owned ([b (new-owned box [bytes 0] [kid child])])
+      (if-some (c (box.kid b)) (src:read c) -1))))
+(expose "run" run)`, undefined,
+    `(checked) (import (prefix (${name}) src:))`));
+  for (let i = 0; i < 12000; i++) assert.equal(nested.run(i), 2 * i);
+  assert.equal(new DataView(nested.memory.buffer).getInt32(32, true), 65536);
 }
 
 function privacy() {

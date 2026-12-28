@@ -9541,6 +9541,7 @@
                ;; a place, written out or by a name that a library gave
                ;; its type
                [place (cond
+                        [(place? type) type] ; checked ownership link
                         [(place-form? type)
                          (fluid-let ([*layout-in-hand* self])
                            (place-type-of type))]

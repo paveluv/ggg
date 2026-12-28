@@ -381,6 +381,7 @@ node tests/point-wat.mjs
 node tests/point-library.mjs
 node tests/point-session.mjs
 node tests/delivery.mjs
+node tests/parcel.mjs
 node tests/drawing.mjs
 node tests/turntable.mjs
 node tests/linear.mjs

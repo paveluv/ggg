@@ -10,7 +10,7 @@
           (schwa effects))
   (export checked-public? checked-name! checked-definition! checked-body
           checked-expression checked-number inline-body
-          check-public! slice-form resource-type local-owner bad-package scalar?
+          check-public! slice-form resource-type field-owner bad-package scalar?
           owner-field? token bad-owner plan-release!
           construction new-fields! init-field!))
 
@@ -72,9 +72,12 @@
       [(w-@own) (place-type (second x) 7 0)]
       [else 0])))
 
-;; Naming an imported place grants no right to build or embed it.
-(func (local-owner [name (@? form)]) -> i32
+;; Ownership can cross a library boundary. Construction and packing cannot.
+(func inline (local-owner [name (@? form)]) -> i32
   (place-type name 7 1))
+
+(func (field-owner [type (@? form)]) -> i32
+  (place-type (second type) (if (headed? type w-@own?) 8 7) 0))
 
 (func (bad-owner [x (@? form)] [line i32]) -> never
   (observing (see-rule "S6005") (see-rejected (i32 x)))
@@ -1379,13 +1382,17 @@
   (let ([optional 0])
     (while-some (e (layout-def.children l) (owned-field.next e))
       (expression-work!)
-      (let ([t (field.type (owned-field.field e))])
+      (let ([f (owned-field.field e)] [t (field.type f)])
         (if (nominal? t)
-          (set! (layout-def.obligation l) (def.atom (owned-field.field e)))
+          (set! (layout-def.obligation l) (def.atom f))
           (let ([child ((@ layout-def) (nth-layout t))])
             (when (at-maybe? t) (set! optional 1))
+            ;; Stop the explanation at the first opaque field.
             (when (layout-def.obligation child)
-              (set! (layout-def.obligation l) (layout-def.obligation child)))
+              (set! (layout-def.obligation l)
+                    (if (= (def.lib child) (def.lib l))
+                        (layout-def.obligation child)
+                        (def.atom f))))
             (set! (layout-def.depth l)
                   (max (layout-def.depth l) (+ 1 (layout-def.depth child))))
             (set! (layout-def.weight l)

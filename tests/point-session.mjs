@@ -95,7 +95,6 @@ async function imports(want) {
     '(buffer storage g:point 1)',
     '(data fake g:point (row [x 1] [y 2]))',
     '(layout nested [p g:point])',
-    '(layout owned [p (@own g:point)])',
     '(const pos (offset-of g:point.x))',
     '(func (bytes) -> i32 (size-of g:point))',
     '(func (raw [p (@ g:point)]) -> i32 (g:point.x p))',
@@ -107,6 +106,9 @@ async function imports(want) {
     '(signature (cb [p (@ g:point)]) (effects read))',
     '(tag (lost [p (@ g:point)]))',
   ]) await want(decl, /S4000|S5001|S6005/);
+  await want('(layout owned [p (@own g:point)])', /defined owned/);
+  await want(`(let ([p (g:make 42 9)])
+    (with-owned ([b (new-owned owned [p p])]) (g:read (owned.p b))))`, '42');
   await want('(layout clone (sub g:point) [z i32])',
              /S4000|is not \(sub layout\)/);
   await want('(g:read 16)', /S6005/);
@@ -118,9 +120,13 @@ async function imports(want) {
   await want(peek.replace('read)', 'read write)'), /redefined/);
   await want('(run)', '42');
 
+  // Distinguish a foreign namesake from a local cycle on replacement.
+  await want('(layout point [x i32])', /defined point/);
+  await want('(layout point [x (@own g:point)])', /redefined point/);
+  await want('(layout point [x (@own point)])', /S6005/);
   // Local points are read-only in a frame. The reader itself cannot
   // use its loan to form a longer-lived reference or leak raw bits.
-  await want('(layout point [x i32])', /defined point/);
+  await want('(layout point [x i32])', /redefined point/);
   await want('(layout box [p (@ point)])', /defined box/);
   await want('(tag (lost [n i32]))', /defined lost/);
   await want('(signature (cb [n i32]) -> i32 (effects))', /defined cb/);
@@ -225,6 +231,59 @@ async function promises(want, s) {
   await want('(many)', '44');
 }
 
+// A second point owns the first through a prefix. Only the child file
+// changes. The heap must still recover with the new release plan.
+const boxes = `(${dir.replace('/', ' ')} boxes)`;
+const wrapper = `(library ${boxes} (checked) (layer 1)
+  (import (prefix ${lib} src:)) (export point make read dispose!))
+(layout point [child (@own src:point)])
+(func (make [x i32] [y i32]) -> (@own point) (effects alloc write)
+  (let ([c (src:make x y)]) (new-owned point [child c])))
+(func (read [p (@ point)]) -> i32 (effects read)
+  (src:read (point.child p)))
+(func (dispose! [p (@own point)]) (effects read write release)
+  (split-owned (m p) ([child c])
+    (src:dispose! c)
+    (free! m)))`;
+
+async function across(want) {
+  await want(inspect, /defined inspect/);
+  await want(discard, /S6003: discard .*may read/);
+  await want(discard.replace('alloc write', 'alloc read write'), /defined/);
+  await want(`(func (many) -> i32
+    (let ([i 0]) (while (< i 10000) (discard) (inc! i)) (inspect)))`,
+    /defined many/);
+  await want('(many)', '42');
+}
+
+async function reloadAcross(want, s) {
+  await across(want);
+  // The same name on each side is not a cycle during redefinition.
+  await want(s.load(boxes), /loaded /);
+  publish(layered(false));
+  await want(s.load(lib), /loaded /);
+  await want('(many)', '43');
+  for (const [bad, reason] of [
+    [layered(false).replace('(effects read)', '(effects read write)'), /S6003/],
+    [layered(false).replace('(@ point)', '(@mut point)'), /S6005/],
+    [layered(false).replace('write release', 'write release alloc'), /S6003/],
+    [layered(true), denied],
+  ]) {
+    publish(bad);
+    await want(s.load(lib), reason);
+    await want('(many)', '43');
+  }
+  // Grant no new access to the child. Use the wrapper's public consumer.
+  await want('(func (discard) (g:dispose! (g:make 42 9)))', /redefined/);
+  await want(s.load(lib), /loaded /);
+  await want('(many)', '44');
+  await want('(free! (g:make 1 2))', denied);
+  publish(initial);
+  await want(s.load(lib), /loaded /);
+  await want('(many)', '42');
+  await want('(free! (g:make 1 2))', '');
+}
+
 const dynamic = readFileSync('tests/fixtures/dynamic/connections.schwa', 'utf8')
   .replace('(tests fixtures dynamic connections)', lib);
 const install = text => writeFileSync(`${dir}/points.schwa`, text);
@@ -311,6 +370,11 @@ try {
   await exercise(chezSession(['(checked)']), importDelivery);
   await exercise(schwaSession(['(checked)'], process.argv[2]), importDelivery);
   await exercise(wasm(), reloadDelivery);
+  publish(initial);
+  writeFileSync(`${dir}/boxes.schwa`, wrapper);
+  const boxed = ['(checked)', `(import (prefix ${boxes} g:))`];
+  await exercise(chezSession(boxed), across);
+  await exercise(schwaSession(boxed, process.argv[2]), reloadAcross);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

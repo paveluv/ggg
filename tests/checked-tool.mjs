@@ -94,6 +94,23 @@ const [finish] = ask(0, 'describe', delivery, 'finish!');
 assert.equal(finish.params[0].mode, 'consume');
 assert.deepEqual(finish.publishedEffects, ['read', 'write', 'release']);
 
+// The wrapper consumes one library's opaque type and returns its own.
+// Its public contract carries the obligation without naming either field.
+const parcel = 'examples/parcel.schwa';
+const [enclose] = ask(0, 'describe', parcel, 'enclose');
+assert.equal(enclose.params[0].mode, 'consume');
+assert.equal(enclose.params[0].typeLibrary, '(examples lib connections)');
+assert.equal(enclose.resultLibrary, '(examples lib parcels)');
+assert.equal(enclose.structuralRelease, false);
+assert.equal(enclose.cleanupEffects, undefined);
+const [outer] = ask(0, 'describe', parcel, 'parcel');
+assert.equal(outer.opaque, true);
+assert.equal(outer.structuralRelease, false);
+assert.doesNotMatch(JSON.stringify([enclose, outer]),
+                    /parcel\.body|ticket|connection\.auth|linearField/);
+assert.deepEqual(ask(0, 'describe', parcel, 'send!')[0].publishedEffects,
+                 ['read', 'write', 'release']);
+
 const drawing = 'examples/drawing.schwa';
 const [scope] = ask(0, 'describe', drawing, 'with-world');
 assert.equal(scope.definition.source, null);
@@ -271,14 +288,17 @@ try {
 
   // Re-exported layouts and inferred results publish the same cleanup
   // contract, with no dependency on the client's spelling of the type.
-  writeFileSync(dir + '/tree.schwa', `(library (${pkg} tree) (checked)
-  (export tree make))
+  writeFileSync(dir + '/leaf.schwa', `(library (${pkg} leaf) (checked)
+  (export leaf sprout))
 (layout leaf [x i32])
+(func (sprout) -> (@own leaf) (new-owned leaf [x 42]))`);
+  writeFileSync(dir + '/tree.schwa', `(library (${pkg} tree) (checked)
+  (layer 1) (import (${pkg} leaf)) (export tree make))
 (layout tree [kid (@own leaf)])
 (func (make) -> (@own tree)
-  (let ([x (new-owned leaf [x 42])]) (new-owned tree [kid x])))`);
+  (let ([x (sprout)]) (new-owned tree [kid x])))`);
   writeFileSync(dir + '/api.schwa', `(library (${pkg} api) (checked)
-  (layer 1) (import (${pkg} tree)) (export tree make))`);
+  (layer 2) (import (${pkg} tree)) (export tree make))`);
   writeFileSync(file, `(module (${pkg} input) (checked)
   (import (prefix (${pkg} api) a:)))
 (func (f) (with-owned ([p (a:make)]) (nop)))

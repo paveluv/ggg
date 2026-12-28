@@ -103,11 +103,15 @@ function release(use) {
   const e = instantiate(build(`
 (layout parent [a i32] [b i32])
 (layout pair [a i32] [b i32])
+(layout parcel [kid (@own t:p:pair)] [other (@own? b:pair)])
 (func (discard [p (@own t:p:pair)]) (effects read write release)
   (free! p))
 ` + entry(`(effects alloc read write release)
   (discard (t:p:both n))
-  (free! (b:both n))
+  (let ([x (a:both n)] [y (b:both n)])
+    (free! (new-owned parcel [kid x] [other y])))
+  (let ([x (a:both n)])
+    (free! (new-owned parcel [kid x] [other none])))
   (with-owned ([p (a:make n)] [q (b:make n)])
     (when (< n 0) (return 0))
     n)`), undefined, use));
@@ -119,6 +123,48 @@ function release(use) {
     assert.equal(heap.getInt32(36, true), 0);
   }
   console.log('direct and shared opaque releases use their own declarations');
+}
+
+// A wrapper gives the foreign owner its own name. The public
+// operations accept a second prefix for the very same declaration.
+function ownership(a) {
+  const wrapper = library('foreign', 'point enclose read change!', `
+(layout point [kid (@own src:point)] [other (@own? src:point)])
+(func (enclose [c (@own alias:point)]) -> (@own point)
+  (new-owned point [kid c] [other none]))
+(func (read [p (@ point)]) -> i32 (effects read)
+  (+ (alias:read-x (point.kid p))
+     (if-some (q (point.other p)) (src:read-x q) 0)))
+(func (change! [p (@mut point)]) (effects read write)
+  (alias:set-x! (point.kid p) 42))`, `(prefix ${a} src:) (prefix ${a} alias:)`);
+  const use = imports(`(prefix ${wrapper} w:) (only ${a} make-point)`);
+  const e = instantiate(build(entry(`(effects alloc read write release)
+    (with-owned ([p (w:enclose (make-point n 2))])
+      (let ([before (w:read p)]) (w:change! p) (+ before (w:read p))))`),
+    undefined, use));
+  for (let i = 0; i < 10000; i++) assert.equal(e.run(i), 42 + i);
+  assert.equal(new DataView(e.memory.buffer).getInt32(32, true), 65536);
+}
+
+// Imports do not restart the depth budget. A local namesake
+// adds one more ownership edge.
+function depth() {
+  let code = '(layout t0 [n i32])\n';
+  for (let i = 1; i <= 127; i++) {
+    code += `(layout t${i} [v (@own? t${i - 1})])\n`;
+  }
+  const chain = library('chain', 't127', code);
+  const use = imports(`(prefix ${chain} a:)`);
+  const wrap = '(layout t127 [v (@own? a:t127)])\n';
+  const run = t => entry(`(free! (new-owned ${t} [v none])) n`);
+  if (!args.includes('--diagnostics')) {
+    const e = instantiate(build(wrap + run('t127'), undefined, use));
+    for (let i = 0; i < 12000; i++) assert.equal(e.run(i), i);
+  }
+  if (!args.includes('--positive')) {
+    build(wrap + '(layout outer [v (@own? t127)])\n' + run('outer'),
+          /inline depth \(128\)/, use);
+  }
 }
 
 function diagnostics(a, b, treeImports) {
@@ -148,11 +194,21 @@ function diagnostics(a, b, treeImports) {
          + entry('n'), /S6005/);
   reject(entry('n'), /doesn.t export/, imports(`(only ${a} point.x)`));
   reject(entry('n'), /S4000/, imports(library('fields', 'point.x', points)));
-  // Importing a releasable point still cannot make it a local child.
-  const foreign = library('foreign', 'box', '(layout box [p (@own point)])', a);
-  reject(entry('n'), /S6005/, imports(foreign));
+  // Equal names and offsets do not grant interchangeable ownership.
+  const box = '(layout box [p (@own a:point)])\n';
+  for (const bad of [
+    '(func (bad [q (@own b:point)]) -> (@own box) (new-owned box [p q]))',
+    '(func (bad [x (@ box)]) (a:dispose! (box.p x)))',
+    '(func (bad [x (@ box)]) (a:set-x! (box.p x) 1))',
+    '(func (bad [x (@ box)]) -> (@own a:point) (box.p x))',
+    '(func (bad [x (@ box)]) -> i32 (b:read-x (box.p x)))',
+    `(func (bad [x (@own box)])
+       (split-owned (m x) ([p c]) (b:dispose! c) (free! m)))`,
+  ]) reject(box + bad + '\n' + entry('n'), /S6005/);
+  reject(box + '(func (bad [x (@own box)]) (effects write release) (free! x))\n'
+         + entry('n'), /S6003/);
   // Neither macro expansion nor a second alias grants construction
-  // or storage permissions for the hidden declaration.
+  // or raw storage permissions for the hidden declaration.
   reject(`(macro (construct T) (new-owned T [x 1] [y 2]))
 ` + entry('(with-owned ([p (construct a:point)]) (a:read-x p))'), /S6005/);
   reject('(buffer fake a:point 2)\n' + entry('n'), /S4000: private layout/);
@@ -195,8 +251,10 @@ try {
   const treeImports = trees();
   if (!args.includes('--diagnostics')) {
     connections(a, b);
+    ownership(a);
     release(treeImports);
   }
+  depth();
   if (!args.includes('--positive')) diagnostics(a, b, treeImports);
 } finally {
   cleanup();

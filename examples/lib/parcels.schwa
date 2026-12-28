@@ -1,0 +1,18 @@
+(library (examples lib parcels) (checked) (layer 1)
+  (import (examples lib connections))
+  (export parcel enclose total send! open-connection settled))
+
+;; The connection library owns its representation and ticket protocol.
+(layout parcel [body (@own connection)] [header i32])
+
+(func (enclose [c (@own connection)] [header i32]) -> (@own parcel)
+  (effects alloc write)
+  (new-owned parcel [body c] [header header]))
+
+(func (total [p (@ parcel)]) -> i32 (effects read)
+  (+ (received (parcel.body p)) (parcel.header p)))
+
+(func (send! [p (@own parcel)]) (effects read write release)
+  (split-owned (mem p) ([body c])
+    (finish! c)
+    (free! mem)))

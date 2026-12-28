@@ -262,14 +262,17 @@ these three parameter types specify the entire permission.
 Each argument is one address. Only the defining library can use the
 fields. A client with an exclusive loan may call an exported mutator
 if one exists. Neither a loan nor an owner reveals the size, field
-names or offsets. An imported type cannot appear in `new`, `new-owned`,
-a buffer, a static row, another layout or a representation query.
+names or offsets. A parent may hold an [owned field](#owned-fields)
+of an imported type. Its one word stores the child's address. The
+client cannot construct an imported record with `new` or `new-owned`,
+embed it by value, store a loan to it, put it in a buffer or static
+row, or query its representation.
 A prefix or re-export preserves identity. Another library's `point`
 is a different type, even if it has the same fields.
 
 A checked library can use numeric scalars, private linear handles
-and owned children of earlier local layouts in a nonempty record.
-It can also implement a private
+and owned children of earlier local or imported layouts in a nonempty
+record. It can also implement a private
 [existential record](#checked-existential-records).
 Only the defining library may extend its prefix, construct a concrete
 record, pack it or open it. This holds even when the opening ignores
@@ -327,6 +330,38 @@ The two cases share this prefix and reader inside the library.
 
 The client passes one address in all three implementations. It need
 not know whether the library reads a field or calls a function.
+
+The [parcel library](../examples/lib/parcels.schwa) takes the next step.
+It accepts a connection from its caller and owns it until dispatch.
+Its reader can lend the connection. Its consumer splits the parcel,
+hands the child to `finish!` and returns the parcel's own storage.
+
+```scheme
+(layout parcel [body (@own connection)] [header i32])
+
+(func (enclose [c (@own connection)] [header i32]) -> (@own parcel)
+  (effects alloc write)
+  (new-owned parcel [body c] [header header]))
+
+(func (total [p (@ parcel)]) -> i32 (effects read)
+  (+ (received (parcel.body p)) (parcel.header p)))
+
+(func (send! [p (@own parcel)]) (effects read write release)
+  (split-owned (mem p) ([body c])
+    (finish! c)
+    (free! mem)))
+```
+
+The [caller](../examples/parcel.schwa) manages one obligation.
+
+```scheme
+(with-cleanup ([p (enclose (open-connection id n) header) send!])
+  (total p))
+```
+
+An early return settles the ticket and releases both records.
+The connection's private layout and settlement procedure can change
+together. The wrapper needs only the connection's public contract.
 
 The points library can also build a plain point in a frame. Its
 inline `frame-x` uses the very same `read-x` as the heap client.
@@ -837,8 +872,10 @@ may be absent.
   (if-some (p (segment.end s)) (inc! (point.x p) by)))
 ```
 
-- Declare child layouts first. A field initializer consumes a named,
-  available owner of exactly the declared layout. Bind a computed
+- Declare or import child layouts first. A field initializer consumes
+  a named, available owner of exactly the declared layout. Aliases of
+  one declaration agree. A same-named layout in a different library
+  is a distinct type, even at the same size. Bind a computed
   child with `let` first. `none` is also valid for `@own?`. A scoped
   `with-owned` binding already has a cleanup and cannot move.
 - The link is fixed. Access lends the child for the expression,
@@ -856,7 +893,10 @@ may be absent.
   `with-owned` does the same on each exit.
   This adds `read` to the heap's `release write` effects. A nullable
   child uses one word and zero represents absence. Release supports
-  at most 128 nested ownership edges.
+  at most 128 nested ownership edges, including edges across imports.
+  An imported child keeps its release contract. When it requires a
+  consumer, the parent also needs one. Use a required link in that
+  case. Only structurally releasable trees support `@own?`.
 - The compiler expands up to three child links directly, counting
   nested and repeated links. At four it shares a private procedure
   for that layout. Each expanded link counts toward the inline limit.

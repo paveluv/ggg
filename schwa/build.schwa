@@ -1889,6 +1889,8 @@
 ;; an earlier version of the parent could be reachable via the child.
 (func (circular? [l (@ layout-def)] [name i32] [seen (@ (map i32))]
                  [depth i32]) -> i32
+  ;; Imports are acyclic. An imported namesake cannot be the old parent.
+  (unless (= (def.lib l) c-lib) (return 0))
   (when (and depth (= (def.atom l) name)) (return 1))
   (when (map-has? seen (i32 l)) (return 0))
   (map-put! seen (i32 l) 1)
@@ -1924,9 +1926,8 @@
        (unless (and (= (form-length type) 2)
                     (!= (form-car (form-cdr type)) witness))
          (bad-owner f line))
-       (set! t (local-owner (form-car (form-cdr type))))
-       (unless t (bad-owner f line))
-       (when (headed? type w-@own?) (set! t (at-like t 8 0)))]
+       (set! t (field-owner type))
+       (unless t (bad-owner f line))]
       [(and witness (headed? type w-fn))
        (set! t (read-slot l who (sure witness) (sure type) line))
        (set! slot 1)]

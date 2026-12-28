@@ -13,9 +13,144 @@ explicit cleanup (M6E1), existential records (M6E2), owned fields
 (M6E3A), bounded cleanup (M6E3B), checked function imports, loans
 of linear handles, checked opaque records, drawing scopes and linear
 fields (LF1 and LF2), opaque release contracts (LF3), consuming
-existential openings (LF4) and private existential records. See the
+existential openings (LF4), private existential records and ownership
+across libraries. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Ownership across libraries
+
+A checked module or library can own a record from another checked
+library. The new [parcel library](examples/lib/parcels.schwa) stores
+a connection and a header length. It borrows the child to call
+`received`. It splits its own record to pass the child to `finish!`.
+Only the connection library knows where the ticket lives, how to
+settle it and how many allocations to release.
+
+The [caller](examples/parcel.schwa) handles a single obligation.
+
+```scheme
+(with-cleanup ([p (enclose (open-connection id n) header) send!])
+  (total p))
+```
+
+The field uses the same `(@own connection)` type as an argument.
+Resolution keeps the original declaration through prefixes and
+re-exports. No new syntax or runtime metadata is needed. Building,
+splitting or opening the child still requires its defining library.
+Foreign implementations of an existential prefix remain out of scope.
+
+### Replacement and exact WAT
+
+The [independent WAT](tests/reference-parcel.wat) was committed first
+in `e694443`. It combines the existing heap and three connection
+references with the same eight-byte parcel, reader, consumer and
+client. The first word stores the child address and the second holds
+the header length. Counts and receipts wrap modulo 2³². Both compilers
+match every byte using the natural checked spelling.
+
+| Connection | WAT and Schwa | Compile ms | Delivery ns |
+|---|---:|---:|---:|
+| Flat | 690 bytes | 0.433 / 0.423 | 11.95 / 13.54 |
+| Nested | 717 bytes | 0.429 / 0.430 | 15.48 / 15.45 |
+| Dynamic | 849 bytes | 0.461 / 0.465 | 13.66 / 13.56 |
+
+The three parcel function bodies are identical at 24, 15 and 15 bytes.
+The client keeps the connection on the operand stack from construction
+through transfer, saves just the parcel in a local, and keeps the sum
+on the stack across cleanup. The dynamic case has four extra callbacks,
+so the 22-byte caller uses different function indices.
+
+Medians on CPUs 7 and 15 respectively. We swapped only the connection
+file under the same client and wrapper. We rotated the three versions
+for 123 timed compiler entries after 18 warmups per case, including
+file I/O and using fresh instances of a cached compiler. Before the
+compiler change we timed each assembled reference for 63 batches after
+12 warmups, rotating the starting version. Each batch made 131,072 JS
+calls with ticket 1 and header 7, alternating zero and odd counts.
+We checked the sum, receipt and heap after each batch. These timings
+characterize this workload. Exactness comes from the byte comparison.
+
+### Safety and client exercise
+
+- [Parcel tests](tests/parcel.mjs) check 72,000 calls across the three
+  implementations, including early returns and Schwa exceptions. Every
+  call settles its ticket once and restores the full free list. A
+  possibly throwing argument after the connection has moved is refused
+  because the parcel cleanup cannot yet run. Wasm traps still bypass
+  cleanup under the [host contract](MISSION.md).
+- [Ownership tests](tests/point-library.mjs) cover mutable loans,
+  same-named declarations, optional links, hidden release helpers and
+  the 128-edge depth limit across imports. The compiler stops checking
+  for local cycles at an acyclic import. It still counts the child's
+  full depth and release cost. A child requiring a consumer rules out
+  optional storage and structural release of its parent. Diagnostics
+  stop at the wrapper field. [Public descriptions](tests/checked-tool.mjs)
+  show the requirement and the originating libraries.
+- [Session tests](tests/point-session.mjs) replace the child behind an
+  unchanged wrapper. Changing its internal layout updates cleanup.
+  Changing a loan, widening a reader or consumer effect, or withdrawing
+  structural release invalidates the dependent code. Failed edits
+  preserve the running program. Switching the caller to the wrapper's
+  public consumer lets the new child load. Both engines exercise local
+  redefinition. File reload is specific to the self-hosted session.
+- An agent with only the public contract and caller doubled the result
+  and then added an early return of −9 for a negative total. Both
+  compilers accepted all six client and library combinations on the
+  first attempt, including a count that overflowed on addition. No
+  private source was needed. Both rejected all three extra `send!`
+  calls with `S6005` at line 8. As in the previous exercise, the message
+  could also identify the `with-cleanup` registration. This small
+  exercise does not establish a general success rate.
+
+### Compiler cost against private existential records
+
+Baseline `a74fd5a`. Schwa compiler sources grew by eight lines and
+326 bytes. Chez, the baseline bootstrap and successive self-builds
+agree. The core is 41,904 bytes above M0 (+12.14%) and 1,760 below E2.
+
+| Metric | Baseline | Ownership | Change |
+|---|---:|---:|---:|
+| Core bytes | 387,054 | 387,084 | +30 (+0.008%) |
+| REPL bytes | 337,131 | 337,161 | +30 (+0.009%) |
+| Tool backend bytes | 399,576 | 399,606 | +30 (+0.008%) |
+| Self-build requests | 1,250,788 | 1,250,831 | +43 |
+| Requested bytes | 39,545,076 | 39,545,824 | +748 |
+| Rounded bytes | 39,968,320 | 39,969,064 | +744 |
+| Peak arena bytes | 41,018,632 | 41,018,960 | +328 |
+
+Static sizes remain 144,416, 132,848 and 144,992 bytes respectively.
+All output bytes and [arena counters](tools/compiler-arena.mjs) match
+for eight frozen inputs from the baseline, covering self, Tailwind,
+tiny, linear fields, streams, predicate, delivery and jobs. The
+[repeated layouts](schwa-review/check-mission.mjs) still produce
+517, 705, 809, 915, 1,020, 1,126 and 1,338 bytes.
+
+Node 26.14.0 on two pinned CPUs of a shared Threadripper PRO 9965WX.
+[Fresh processes](tools/compiler-growth.mjs) ran 61 alternating pairs
+after three warmups. Paired change is the median within pairs.
+
+| Input | CPU | Median ms, old → new | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| Self | 7 | 134.75 → 134.89 | +0.10% | 137.16 → 137.18 | +0.03% |
+| Self | 15 | 134.36 → 134.18 | −0.13% | 140.76 → 140.05 | −0.04% |
+| Tailwind | 7 | 58.33 → 58.39 | +0.09% | 59.91 → 59.55 | −0.19% |
+| Tailwind | 15 | 58.31 → 58.34 | +0.06% | 60.32 → 60.55 | +0.29% |
+| Tiny | 7 | 20.35 → 20.43 | +0.39% | 21.51 → 21.90 | +1.00% |
+| Tiny | 15 | 20.49 → 20.33 | −0.81% | 21.63 → 21.22 | +0.43% |
+
+[Fixed input](schwa-review/cleanup-cost.mjs) timed compiler entry on
+frozen baseline compiler sources. We used fresh instances of cached
+modules with 201 alternating pairs after five warmups per CPU and
+construction order. All median changes stayed within 1%. They changed
+sign with construction order on both CPUs.
+
+| Built first | CPU | Median ms, old → new | Change | p95 ms | Paired |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 7 | 46.889 → 46.744 | −0.31% | 53.637 → 52.513 | −0.23% |
+| Baseline | 15 | 47.202 → 46.973 | −0.49% | 54.686 → 54.103 | −0.11% |
+| New | 7 | 45.962 → 46.343 | +0.83% | 50.230 → 52.012 | +0.88% |
+| New | 15 | 46.383 → 46.740 | +0.77% | 50.812 → 51.494 | +0.45% |
 
 ## Private existential records
 

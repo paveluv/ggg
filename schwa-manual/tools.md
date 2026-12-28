@@ -202,6 +202,14 @@ The client can use `finish!`, whose parameter mode is `consume` and
 whose `publishedEffects` are `read write release`. Neither the private
 field nor the underlying handle type appears in the contract.
 
+To follow an ownership transfer across libraries, run
+`./schwa-tool describe examples/parcel.schwa enclose --jsonl`.
+The first parameter consumes a connection. Its `typeLibrary` is
+`(examples lib connections)`. The returned owner has `resultLibrary`
+`(examples lib parcels)`. Its `structuralRelease` is false because
+the child needs explicit settlement. Describe `send!` for the parcel's
+consuming operation.
+
 For a function that [borrows slices](language.md#borrowing-slices),
 `describe` lists one parameter per source argument. Its `type` retains
 the full slice type, `mode` is `shared` or `exclusive`, and `unit` is
