@@ -74,7 +74,9 @@ function compile(path, source, name, ...flags) {
 }
 
 try {
-  overlay(main, [['(mistakes-said! 20)', '(track (i32 a))']],
+  // Track the output build's arena. --check creates its own arena.
+  const buildArena = '(let ([a (arena-new)]\n          [out (text-of none)])';
+  overlay(main, [[buildArena, '(track (i32 a))']],
           '(host-func (track [a i32]) "measure" "start")');
   overlay('ggg/heap.schwa', [
     ['(func (arena-alloc [a (@ arena)] [n i32]) -> i32', '(take (i32 a) n)'],

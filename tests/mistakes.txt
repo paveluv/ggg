@@ -1393,9 +1393,7 @@ line 3: f: if: its branches are i32 and (@? str): (or a b) is 1 or 0, and
 (some-or a b) is the place a, or b where a is none
   in (if c (or a b) b)
 > a list gone along by a name that a test gave
-line 5: f: g wants (@ grace), has (@? grace): a test found next to be a place
-here, and g is that variable, and (while-some (g next step) ...) goes on until
-there is none
+line 5: f: g is a read-only match. Bind a mutable copy with let
   in (set! g (grace.next g))
   in (if-some (g next) (then (set! g (grace.next g)) 1) (else 0))
 > strings joined that the code works out
