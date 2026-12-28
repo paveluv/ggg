@@ -1,6 +1,7 @@
 # Schwa implementation and measurements
 
-Branch `schwa/checked` starts at `acb3890`. It includes measurement
+The work started at `acb3890` and was rebased onto `fa5c287`. Earlier
+measurements refer to the original commits. The series includes measurement
 tools (M0), logical binding identities and snapshots (M1), single
 evaluation and bounded expansion (M2), local presence proofs (M3A),
 explicit source selection (M3B), read-only queries (M3C) and checked
@@ -17,6 +18,68 @@ existential openings (LF4), private existential records and ownership
 across libraries, followed by borrowed existential records. See the
 [language guide](schwa-manual/language.md) and
 [prelude](meta/prelude.schwa).
+
+## Rebase onto fa5c287
+
+Replayed 86 commits from the original branch ending at `5606ccf`.
+The new main already excluded the competing SAFETY compiler. The
+independent GPU test fix filters Dawn warnings. Both compilers still
+check ordinary branches, preserve read-only matches and evaluate an
+update target once. Checked files require named rows and unambiguous
+imports. Ordinary modules may use positional records. The frame macro
+takes a region binder in both modes. Tests now run the language card's
+checks in test bodies. The profiler tracks the output build's arena.
+
+### Cost against the original branch
+
+The new baseline is `ccb3e4c`. The same compiler built by Chez and by
+itself has identical bytes. Each of the 44 replayed commits changing
+`meta/`, `schwa/` or `ggg/` also passed that comparison. The frozen
+WAT files are unchanged. Both compilers agree on 708 diagnostic cases.
+
+| Bytes | Original | Rebased |
+|---|---:|---:|
+| Compiler | 387,301 | 401,542 |
+| REPL | 337,387 | 350,786 |
+| Tool | 399,887 | 413,655 |
+| Peak arena, own source | 41,020,320 | 45,271,104 |
+| Peak arena, original source | 41,020,320 | 41,741,216 |
+
+The compiler grew 14,241 bytes (3.68%). The Schwa sources in `schwa/`
+grew 49,466 bytes. On the original compiler source and libraries, the
+new compiler still emits exactly the old 387,301-byte module.
+
+Node 26.14.0 on a Threadripper PRO 9965WX. Each cell below gives the
+median and p95 in milliseconds. [Fresh processes](tools/compiler-growth.mjs)
+include startup, each tree's own sources and file I/O. Each CPU ran
+41 alternating pairs after three warmups.
+
+| Input | CPU | Original | Rebased |
+|---|---:|---:|---:|
+| Self | 19 | 136.10 / 140.43 | 152.06 / 155.88 |
+| Self | 24 | 134.05 / 142.82 | 150.19 / 159.58 |
+| Tailwind | 19 | 59.32 / 61.22 | 60.20 / 61.93 |
+| Tailwind | 24 | 58.24 / 60.84 | 59.38 / 62.40 |
+| Tiny | 19 | 20.65 / 22.07 | 21.39 / 23.26 |
+| Tiny | 24 | 20.75 / 24.47 | 21.16 / 24.95 |
+
+[Fixed source](schwa-review/cleanup-cost.mjs) uses the same runner,
+original source and libraries, cached Wasm modules and fresh instances.
+Each row used 61 alternating pairs after five warmups. The last column
+is the median of the percent changes within pairs.
+
+| CPU | Built first | Original | Rebased | Paired |
+|---|---|---:|---:|---:|
+| 19 | Original | 51.96 / 58.16 | 51.35 / 58.88 | +1.09% |
+| 19 | Rebased | 52.18 / 55.46 | 52.80 / 56.58 | +1.51% |
+| 24 | Original | 49.03 / 52.86 | 49.32 / 52.84 | +1.24% |
+| 24 | Rebased | 48.80 / 53.36 | 49.99 / 54.27 | +2.10% |
+
+Both measurements cross the review thresholds. Investigate the
+11.7–12.0% self-build increase separately from the fixed-source
+increase. Measure startup with identical host code, then profile the
+extra 720,896 peak arena bytes on fixed source. Keep the byte and
+diagnostic comparisons in place.
 
 ## Hiding a borrowed implementation
 

@@ -1,12 +1,18 @@
 # Schwa development handoff
 
 Continue on **`schwa/checked` in `~/git/ggg-schwa`**. Keep the separate
-`~/git/ggg` checkout untouched. The last implementation is `8ab171b`
-(borrowed existential records). The handoff commit changes documentation
-only. **Next work is exact function table layout.** No compiler change
-for that item has started.
+`~/git/ggg` checkout untouched. The branch includes main through
+`fa5c287`. Use `ccb3e4c` as the [baseline](#baseline-for-the-next-change).
+**Next work is exact function table layout.** No compiler change for
+that item has started.
 
 ## Restore on the other computer
+
+Check that the transferred branch includes `ccb3e4c` before continuing
+this line of work. Run `git merge-base --is-ancestor ccb3e4c HEAD` in
+the checkout. The archive made before the rebase contains the previous
+branch at `5606ccf`. Use the following steps only to restore that
+historical snapshot.
 
 The archive contains one directory, `ggg-schwa/`, with its own `.git/`,
 history, branches, sources and ignored `out/` directory. No other checkout
@@ -134,7 +140,7 @@ Keep these gaps open until they are actually solved.
 > exact function table layout. Freeze the independent WAT targets before
 > changing either compiler. Preserve the old jobs target, nullable values,
 > session behavior and safety checks. Measure compiler size, compilation
-> time and arena use against 8ab171b. Update the tests, manual, roadmap
+> time and arena use against ccb3e4c. Update the tests, manual, roadmap
 > and SCHWA-CHANGES.md. Commit locally. Leave ~/git/ggg untouched.
 
 Start with [jobs](examples/jobs.schwa), its
@@ -163,12 +169,16 @@ target. Decide whether syntax is needed only after comparing references.
 
 ## Baseline for the next change
 
-| Metric at 8ab171b | Bytes |
+| Metric at ccb3e4c | Bytes |
 |---|---:|
-| Compiler | 387,301 |
-| REPL | 337,387 |
-| Tool backend | 399,887 |
-| Self-build peak arena | 41,020,320 |
+| Compiler | 401,542 |
+| REPL | 350,786 |
+| Tool backend | 413,655 |
+| Self-build peak arena | 45,271,104 |
+
+The [rebase measurements](SCHWA-CHANGES.md#rebase-onto-fa5c287) crossed
+both time thresholds. Separate the cost of the larger input from the
+cost of the compiler on unchanged input when investigating.
 
 Make a separate baseline once. Set `base` again in later shells.
 The detached checkout needs only the local history.
@@ -177,7 +187,7 @@ The detached checkout needs only the local history.
 cd "$HOME/git/ggg-schwa"
 base=$(mktemp -d)
 git clone --quiet --no-local --no-checkout . "$base"
-git -C "$base" checkout --quiet --detach 8ab171b
+git -C "$base" checkout --quiet --detach ccb3e4c
 (cd "$base" && ./build repl && ./build tool)
 printf 'Baseline directory %s\n' "$base"
 ```
