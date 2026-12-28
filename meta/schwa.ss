@@ -2369,7 +2369,7 @@
          (branch? (car (last-pair forms)))))
   (expansion-charge! 3 1)
   (cond
-    [(number? form) #t]
+    [(or (number? form) (boolean? form) (char? form)) #t]
     [(id? form)
      (let-values ([(what lib) (resolve form vars)])
        (cond

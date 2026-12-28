@@ -2849,6 +2849,10 @@
     (+ (* 10 times-asked) big)))
 
 (test choices-of-numbers
+  ;; Schwa reads booleans and characters as integer literals.
+  (let ([c (chosen-once 3.0)])
+    (check (< (if c #t #f) (i64 8)))
+    (check (< (if c #\a #\b) (i64 100))))
   (check (= (chosen-late 1 2.0) 60.0))
   (check (= (chosen-late 0 2.0) 80.0))
   (check (= (chosen-wanted 0) 11.5))
